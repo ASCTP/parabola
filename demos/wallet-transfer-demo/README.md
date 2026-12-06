@@ -26,8 +26,8 @@ Point Freighter and MetaMask at the same network you select here before connecti
 
 ## Running it
 
-This app depends on `@asctp/parabola` via a pnpm workspace link (the package isn't published
-yet), which means the SDK must be built once before the demo can resolve real types/JS:
+This app depends on `@asctp/parabola` through a pnpm workspace link, so it runs against the SDK
+in this repository. Build the SDK once before the demo can resolve real types and JS:
 
 ```bash
 # from the repo root
@@ -65,3 +65,5 @@ Stellar testnet. That live testing surfaced and fixed several real bugs beyond w
 `../../scripts/testnet-smoke.mjs` alone would have caught, including an RPC read-after-write race
 in the Stellar burn path and a Vercel-specific build ordering issue; see the repo's commit history
 for specifics.
+
+If Parabola is useful to you, consider starring the [ASCTP/parabola](https://github.com/ASCTP/parabola) repository.
