@@ -11,7 +11,7 @@ export const arcTestnetChain = defineChain({
     default: { http: [ARC_TESTNET.rpcUrl] },
   },
   blockExplorers: {
-    default: { name: "Arcscan", url: ARC_TESTNET.explorerUrl },
+    default: { name: "Arc Explorer", url: ARC_TESTNET.explorerUrl },
   },
   testnet: true,
 });

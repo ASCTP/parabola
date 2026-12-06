@@ -14,9 +14,9 @@ export const STELLAR_DOMAIN = 27;
 
 export const ARC_TESTNET = {
   chainId: 5042002,
-  rpcUrl: "https://rpc.testnet.arc.network",
-  wsUrl: "wss://rpc.testnet.arc.network",
-  explorerUrl: "https://testnet.arcscan.app",
+  rpcUrl: "https://rpc.testnet.arc.io",
+  wsUrl: "wss://rpc.testnet.arc.io",
+  explorerUrl: "https://explorer.testnet.arc.io",
   tokenMessengerV2: "0x8FE6B999Dc680CcFDD5Bf7EB0974218be2542DAA",
   messageTransmitterV2: "0xE737e5cEBEEBa77EFE34D4aa090756590b1CE275",
   usdc: "0x3600000000000000000000000000000000000000",

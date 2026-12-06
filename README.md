@@ -556,7 +556,7 @@ Network configuration used internally:
 
 | | Mainnet | Testnet |
 | --- | --- | --- |
-| Arc RPC | `https://rpc.mainnet.arc.io` (chain ID `5042`) | `https://rpc.testnet.arc.network` (chain ID `5042002`) |
+| Arc RPC | `https://rpc.mainnet.arc.io` (chain ID `5042`) | `https://rpc.testnet.arc.io` (chain ID `5042002`) |
 | Stellar Soroban RPC | `https://mainnet.sorobanrpc.com` | `https://soroban-testnet.stellar.org` |
 | Iris API | `https://iris-api.circle.com/v2/` | `https://iris-api-sandbox.circle.com/v2/` |
 
