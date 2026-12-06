@@ -1,10 +1,8 @@
 # Parabola
 
-Parabola is a developer platform for the Arc&harr;Stellar USDC corridor. Today that means an SDK,
+Parabola is a developer platform for the Arc&harr;Stellar USDC corridor. It includes an SDK,
 a durable execution runtime, chain-event indexing, an operator CLI and HTTP API, provider
-conformance tooling, and signed webhook delivery with endpoint management and replay. Gas abstraction and additional CCTP domains
-are the direction it is headed as the corridor sees real usage. That is a lens on where this
-goes, not a committed timeline.
+conformance tooling, and signed webhook delivery with endpoint management and replay.
 
 The SDK is a TypeScript library for moving native USDC between Circle's Arc network and Stellar
 using CCTP V2. It exists because Stellar is the odd one out in Circle's CCTP ecosystem: inbound
@@ -272,7 +270,7 @@ try {
 
 ### Idempotency is yours to enforce at the raw SDK layer
 
-The stateless `transfer()` and `completeMint()` entry points do not dedupe. `completeMint()` will submit again for a burn that was already minted. The second submission is rejected on-chain, because CCTP refuses a re-used message, but you pay gas to learn that.
+The stateless `transfer()` and `completeMint()` entry points do not check whether a burn was already minted. A repeated `completeMint()` call is rejected by CCTP, which refuses a re-used message, and the rejected submission costs gas on the destination chain. The durable runtime with an idempotency key prevents repeats.
 
 Keep a ledger keyed on the burn hash and network, and return the recorded mint transaction hash for a repeat request instead of resubmitting. If you need to know whether a message was already received for a burn, check Circle's attestation plus the destination chain's own message state rather than calling `completeMint` again to find out.
 
@@ -308,7 +306,7 @@ await runtime.syncArcBurns({
 
 `execute()` claims a lease, persists each kernel progress boundary, and replays a completed record for a repeated key. `reconcile()` applies externally observed burn, attestation, or mint evidence without chain I/O. `syncArcBurns()`, `syncArcMints()`, `syncStellarBurns()`, and `syncStellarMints()` advance durable cursors, verify canonical hashes, and scan only the uncovered range.
 
-The file stores are single-host reference implementations. To coordinate several hosts, run one store authority with `createStoreServer()` and point workers at it with the remote stores:
+The file stores coordinate workers on one host. To coordinate several hosts, run one store authority with `createStoreServer()` and point workers at it with the remote stores:
 
 ```typescript
 import { createStoreServer } from "@asctp/parabola/api";
@@ -338,7 +336,7 @@ const cursors = new RemoteIndexerCursorStore({
 });
 ```
 
-The store server centralizes record access and lease claims, so every client observes the same lease. It is a coordination point, not a distributed database. Run one server per store authority, or wrap a shared backend with the same `TransferStore` and `IndexerCursorStore` contracts. It defaults to `127.0.0.1:8788`. Put the server behind your ingress and identity layer; bearer authentication is optional and does not provide TLS.
+The store server centralizes record access and lease claims, so every client observes the same lease. Run one server per store authority, or wrap a shared backend with the same `TransferStore` and `IndexerCursorStore` contracts. It defaults to `127.0.0.1:8788`. See [Operational notes](#operational-notes) for how to deploy it.
 
 The sync wrappers advance a cursor even when no candidates exist, so a transfer created after its burn block was scanned needs an explicit cursor reset or backfill.
 
@@ -390,7 +388,7 @@ parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
 
 ## Observability
 
-`@asctp/parabola/observability` defines the instrumentation boundary. `SettlementMetrics` and `SettlementLogger` are the contracts. `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` are reference implementations for tests, local processes, and structured stdout.
+`@asctp/parabola/observability` defines the instrumentation boundary. `SettlementMetrics` and `SettlementLogger` are the contracts. `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` cover tests, local processes, and structured stdout, and the contracts connect to the Prometheus, OpenTelemetry, or log pipeline you already run.
 
 ```typescript
 import { JsonLogger, MemoryMetrics } from "@asctp/parabola/observability";
@@ -472,7 +470,7 @@ app.post("/parabola/events", async (request, response) => {
 });
 ```
 
-Delivery is at least once. The dispatcher retries `408`, `429`, and `5xx` responses with exponential backoff, honors `Retry-After`, and stops after `maxAttempts`. Other `4xx` responses are terminal. Use `x-parabola-event-id` with `WebhookReplayGuard` to reject duplicates. `MemoryWebhookDeliveryStore` is for tests and single-process use. `FileWebhookDeliveryStore` is a single-host reference. `dispatchDue()` sends one batch of due deliveries, so call it on a timer or from your worker loop. `transferWebhookEvent()` maps a stored transfer record to `transfer.updated`, `transfer.minted`, `transfer.pending`, `transfer.recoverable`, or `transfer.failed`.
+Delivery is at least once. The dispatcher retries `408`, `429`, and `5xx` responses with exponential backoff, honors `Retry-After`, and stops after `maxAttempts`. Other `4xx` responses are terminal. Use `x-parabola-event-id` with `WebhookReplayGuard` to reject duplicates. `MemoryWebhookDeliveryStore` is for tests and single-process use. `FileWebhookDeliveryStore` coordinates one host. `dispatchDue()` sends one batch of due deliveries, so call it on a timer or from your worker loop. `transferWebhookEvent()` maps a stored transfer record to `transfer.updated`, `transfer.minted`, `transfer.pending`, `transfer.recoverable`, or `transfer.failed`.
 
 Endpoints are read from the store on each enqueue and delivery, so a change applies without rebuilding the dispatcher. `WebhookEndpointManager` validates URLs and secrets, rejects duplicate ids, and reports missing endpoints. `listFailed()` returns terminal deliveries, and `redeliver(id)` resets a failed delivery to pending with a fresh attempt budget:
 
@@ -562,18 +560,28 @@ Network configuration used internally:
 | Stellar Soroban RPC | `https://mainnet.sorobanrpc.com` | `https://soroban-testnet.stellar.org` |
 | Iris API | `https://iris-api.circle.com/v2/` | `https://iris-api-sandbox.circle.com/v2/` |
 
-## Known limitations
+## Operational notes
+
+This section collects what an integrator needs to know before running Parabola in production, and it is the one place these points are stated in full. The other documents link here.
+
+### Defaults and safety
 
 - **`network` defaults to mainnet.** With `network` omitted, `transfer()` moves real USDC and spends real Arc gas. Pass `network: "testnet"` for development against faucet funds. See [Choosing a network](#choosing-a-network).
-- **Raw `transfer()` and `completeMint()` do not dedupe.** A second `completeMint()` call for a burn that was already minted submits and is rejected on-chain, costing gas. Use the durable runtime with an idempotency key, or keep your own ledger keyed on the burn hash and network. See [Idempotency is yours to enforce at the raw SDK layer](#idempotency-is-yours-to-enforce-at-the-raw-sdk-layer).
-- **The reference file stores are single-host.** `FileTransferStore` and `FileIndexerCursorStore` coordinate within one host. `createStoreServer()` with `RemoteTransferStore` and `RemoteIndexerCursorStore` gives multiple clients one store and lease authority, but the server remains a single coordination point rather than a distributed database.
-- **The HTTP API and store server are operator surfaces, not public gateways.** They have optional bearer-token authentication and no per-route authorization, rate limiting, or TLS termination. Put them behind your own ingress and identity layer before exposing them beyond a trusted network.
-- **Webhook delivery is at least once and single-host by default.** The dispatcher retries transient failures, but a receiver can see the same event more than once and must verify the signature and deduplicate on the event id. `FileWebhookEndpointStore` and `FileWebhookDeliveryStore` coordinate one host. There is no hosted endpoint management UI or automatic dead-letter worker; use `WebhookEndpointManager` and `redeliver()` from your own operator path.
-- **The metrics and logger contracts are interfaces, not a backend.** `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` are reference implementations. Connect your own Prometheus, OpenTelemetry, or log pipeline through the exported contracts.
-- **The published tarball ships `dist/` only.** There is no `src/` in the package, so the documented surface is this README, `INTEGRATION.md`, `ARCHITECTURE.md`, and the type declarations. Questions those files do not answer have no second written source to fall back on.
-- **Stellar inbound transfers require `CctpForwarder`.** This is a protocol requirement, not a Parabola choice: Circle's CCTP does not support minting directly to a Stellar address, so every transfer landing on Stellar routes through `mint_and_forward`.
-- **No key custody.** Parabola never holds or transmits private keys. Completing a transfer's mint step on the destination chain requires a signer native to that chain (see `destinationSigner` above); Parabola cannot complete it for you without one.
-- **Stellar recipients need a USDC trustline first.** USDC on Stellar is a classic Stellar asset under the hood; any account receiving it for the first time must submit its own `changeTrust` operation before `mint_and_forward` can pay out to it, same as any other Stellar USDC transfer. Parabola cannot establish this on a recipient's behalf (it has no signing relationship with an arbitrary third-party recipient). If the recipient hasn't received USDC on Stellar before, they need to set up the trustline themselves first.
+- **Raw `transfer()` and `completeMint()` do not check whether a burn was already minted.** A repeated `completeMint()` call is rejected on-chain and costs gas. Use the durable runtime with an idempotency key, or keep your own ledger keyed on the burn hash and network. See [Idempotency is yours to enforce at the raw SDK layer](#idempotency-is-yours-to-enforce-at-the-raw-sdk-layer).
+- **Parabola never holds or transmits private keys.** Completing a transfer's mint step on the destination chain requires a signer native to that chain (see `destinationSigner` above), and the signer stays with the caller.
+
+### Stellar requirements
+
+- **Inbound Stellar transfers route through `CctpForwarder`.** Circle's CCTP does not support minting directly to a Stellar address, so every transfer landing on Stellar goes through `mint_and_forward`.
+- **Stellar recipients need a USDC trustline first.** USDC on Stellar is a classic Stellar asset under the hood, so an account receiving it for the first time must submit its own `changeTrust` operation before `mint_and_forward` can pay out to it, the same as for any other Stellar USDC transfer. Parabola has no signing relationship with an arbitrary third party recipient, so the recipient sets up the trustline themselves. `transfer()` and `completeMint()` check for it before submitting.
+
+### Deployment
+
+- **The file stores coordinate one host.** `FileTransferStore` and `FileIndexerCursorStore` suit a single machine. For several hosts, run `createStoreServer()` and point workers at it with `RemoteTransferStore` and `RemoteIndexerCursorStore`. The server is the lease authority for its store, so run one server per store.
+- **The HTTP API and store server are operator surfaces.** They have optional bearer-token authentication. Per-route authorization, rate limiting, and TLS termination belong to your ingress and identity layer, so place them behind it before exposing them beyond a trusted network.
+- **Webhook delivery is at least once.** The dispatcher retries transient failures, so a receiver can see the same event more than once and must verify the signature and deduplicate on the event id. `FileWebhookEndpointStore` and `FileWebhookDeliveryStore` coordinate one host, so use shared stores when several dispatchers run. Failed deliveries are inspected and replayed with `WebhookEndpointManager`, `listFailed()`, and `redeliver()` from your own operator path.
+- **Metrics and logging connect to your own stack.** `SettlementMetrics` and `SettlementLogger` are contracts. `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` cover tests and structured stdout, and your Prometheus, OpenTelemetry, or log pipeline plugs in through the same contracts.
+- **The npm package contains `dist/`, this README, and the license.** [INTEGRATION.md](https://github.com/ASCTP/parabola/blob/main/INTEGRATION.md) and [ARCHITECTURE.md](https://github.com/ASCTP/parabola/blob/main/ARCHITECTURE.md) are in the repository.
 
 ## References
 

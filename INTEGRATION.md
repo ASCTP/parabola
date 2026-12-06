@@ -153,7 +153,7 @@ const cursorStore = new RemoteIndexerCursorStore({
 });
 ```
 
-Every client calls the same server, so lease claims, renewals, and releases share one authority. The server is not a database. It is a coordination point in front of a `TransferStore` and an optional `IndexerCursorStore`. It listens on `127.0.0.1:8788` by default. Run one server per store authority, or give it a shared backend that implements those contracts. Put it behind your ingress and identity layer; bearer authentication is optional and does not provide TLS. A network failure surfaces as a `RemoteStoreError` with the HTTP status, or as the original fetch error when no response arrives.
+Every client calls the same server, so lease claims, renewals, and releases share one authority. The server sits in front of a `TransferStore` and an optional `IndexerCursorStore` and is the lease authority for them. It listens on `127.0.0.1:8788` by default. Run one server per store authority, or give it a shared backend that implements those contracts. The README's Operational notes cover ingress, authentication, and TLS. A network failure surfaces as a `RemoteStoreError` with the HTTP status, or as the original fetch error when no response arrives.
 
 ## Delivering transfer events to your own systems
 
@@ -193,7 +193,7 @@ await dispatcher.dispatchDue();
 
 Treat delivery as at least once. Verify `x-parabola-signature` against the raw request body before parsing it, reject timestamps outside your tolerance, then pass the event id to `WebhookReplayGuard` or your own durable dedupe table. The timestamp window blocks old captures. The event id blocks a replay inside the window. A process-local replay guard is enough for one receiver process. Multiple receiver processes need a shared dedupe store.
 
-`FileWebhookEndpointStore` and `FileWebhookDeliveryStore` are single-host, like the other reference stores. For more than one dispatcher process, use shared `WebhookEndpointStore` and `WebhookDeliveryStore` implementations. Endpoints are read on each enqueue and delivery, so manager changes apply without rebuilding the dispatcher. `dispatchDue()` sends one batch of due deliveries, so run it on a timer or at the end of your worker cycle. Failed deliveries stay in the store for inspection. Use `listFailed()` to read them and `redeliver(id)` to reset one to pending with a fresh attempt budget, then call `dispatchDue()` again.
+`FileWebhookEndpointStore` and `FileWebhookDeliveryStore` coordinate one host, like the other file stores. For more than one dispatcher process, use shared `WebhookEndpointStore` and `WebhookDeliveryStore` implementations. Endpoints are read on each enqueue and delivery, so manager changes apply without rebuilding the dispatcher. `dispatchDue()` sends one batch of due deliveries, so run it on a timer or at the end of your worker cycle. Failed deliveries stay in the store for inspection. Use `listFailed()` to read them and `redeliver(id)` to reset one to pending with a fresh attempt budget, then call `dispatchDue()` again.
 
 ## Network selection in a service
 
@@ -240,3 +240,5 @@ No user-key custody at all, ever -> Pattern B. Already have an operational walle
 ready to sign -> Pattern A is simpler, one fewer moving part. Nothing stops a single application
 from using both for different flows (e.g. Pattern A for automated payouts, Pattern B for
 user-initiated transfers).
+
+If Parabola is useful to you, consider starring the [ASCTP/parabola](https://github.com/ASCTP/parabola) repository.
