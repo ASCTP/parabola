@@ -7,7 +7,7 @@
 import { rpc, xdr } from "@stellar/stellar-sdk";
 
 const ARC_RPC_URL = {
-  testnet: "https://rpc.testnet.arc.network",
+  testnet: "https://rpc.testnet.arc.io",
   mainnet: "https://rpc.mainnet.arc.io",
 };
 const STELLAR_RPC_URL = {
