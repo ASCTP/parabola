@@ -422,6 +422,12 @@ section.block + section.block { border-top: 1px solid var(--rule); }
 
 .problem-item p { font-size: 0.94rem; margin: 0; max-width: none; color: var(--ink-soft); }
 
+.platform-row .problem-item:nth-child(3n + 1) { border-left: none; padding-left: 0; }
+.platform-row .problem-item:nth-child(n + 4) { border-top: 1px solid var(--rule); }
+.platform-row .problem-item:nth-child(4):hover .num { color: var(--burn); }
+.platform-row .problem-item:nth-child(5):hover .num { color: var(--attest); }
+.platform-row .problem-item:nth-child(6):hover .num { color: var(--mint); }
+
 /* ---------------------------------------------------------------- how it works: process strip */
 
 .flow-strip {
@@ -528,7 +534,20 @@ footer .footer-line {
 .footer-meta {
   padding-top: 24px;
   border-top: 1px solid var(--rule);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
 }
+
+footer .foot-link {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--slate);
+  text-decoration: none;
+}
+
+footer .foot-link:hover { color: var(--mint); }
 
 footer .foot-brand {
   font-family: var(--mono);
@@ -561,6 +580,8 @@ footer .foot-brand {
   .problem-row, .flow-strip { grid-template-columns: 1fr; }
   .problem-item { border-left: none; padding-left: 0; border-top: 1px solid var(--rule); padding-top: 24px; }
   .problem-item:first-child { border-top: none; padding-top: 0; }
+  .platform-row .problem-item:nth-child(n) { border-left: none; padding-left: 0; border-top: 1px solid var(--rule); padding-top: 24px; }
+  .platform-row .problem-item:first-child { border-top: none; padding-top: 0; }
   .flow-node:not(:first-child) { padding-left: 0; margin-top: 28px; }
   nav.top-links a:not(.cta) { display: none; }
 }

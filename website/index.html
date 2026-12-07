@@ -3,8 +3,18 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Parabola: the developer platform for the Arc⇄Stellar USDC corridor</title>
-    <meta name="description" content="Parabola moves native USDC between Circle's Arc network and Stellar via CCTP V2. The developer platform for one corridor, done properly." />
+    <title>Parabola | Developer platform for USDC between Arc and Stellar</title>
+    <meta name="description" content="Developer platform for USDC between Circle's Arc network and Stellar via CCTP V2. SDK, durable runtime, indexers, operator tools, and signed webhooks." />
+    <link rel="canonical" href="https://useparabola.vercel.app/" />
+    <meta name="theme-color" content="#0e1218" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Parabola" />
+    <meta property="og:title" content="Parabola | Developer platform for USDC between Arc and Stellar" />
+    <meta property="og:description" content="Developer platform for USDC between Circle's Arc network and Stellar via CCTP V2. SDK, durable runtime, indexers, operator tools, and signed webhooks." />
+    <meta property="og:url" content="https://useparabola.vercel.app/" />
+    <meta name="twitter:card" content="summary" />
+    <meta name="twitter:title" content="Parabola | Developer platform for USDC between Arc and Stellar" />
+    <meta name="twitter:description" content="Developer platform for USDC between Circle's Arc network and Stellar via CCTP V2. SDK, durable runtime, indexers, operator tools, and signed webhooks." />
     <link rel="icon" type="image/svg+xml" href="/src/assets/favicon.svg" />
     <link rel="preload" href="/src/assets/fonts/unbounded-extrabold.woff2" as="font" type="font/woff2" crossorigin />
   </head>
@@ -21,6 +31,7 @@
         </div>
         <nav class="top-links">
           <a href="#how-it-works">How it works</a>
+          <a href="#platform">Platform</a>
           <a class="cta" href="https://github.com/ASCTP/parabola" target="_blank" rel="noreferrer">GitHub</a>
         </nav>
       </div>
@@ -38,6 +49,7 @@
         <div class="cta-row hero-anim">
           <a class="btn primary" href="https://github.com/ASCTP/parabola" target="_blank" rel="noreferrer">View on GitHub &rarr;</a>
           <a class="btn ghost" href="https://github.com/ASCTP/parabola/blob/main/INTEGRATION.md" target="_blank" rel="noreferrer">Integration guide</a>
+          <a class="btn ghost" href="https://www.npmjs.com/package/@asctp/parabola" target="_blank" rel="noreferrer">npm</a>
         </div>
       </div>
     </section>
@@ -73,7 +85,7 @@
         <div class="wrap">
           <div class="section-head with-eyebrow">
             <div class="eyebrow">How it works</div>
-            <h2>Burn, attest, mint &mdash; behind one function</h2>
+            <h2>Burn, attest, and mint behind one function</h2>
           </div>
           <div class="flow-strip">
             <div class="flow-progress"><div class="flow-progress-fill"></div></div>
@@ -99,6 +111,47 @@
           <pre class="code-block"><span class="code-line"><span class="c">// one function, either direction</span></span><span class="code-line"><span class="k">const</span> result = <span class="k">await</span> transfer({</span><span class="code-line">  from: <span class="s">"arc"</span>,</span><span class="code-line">  to: <span class="s">"stellar"</span>,</span><span class="code-line">  amount: <span class="s">"10.50"</span>,</span><span class="code-line">  recipient: <span class="s">"GBZXN7PIRZ...QRXFDNMADI"</span>,</span><span class="code-line">  speed: <span class="s">"fast"</span>,</span><span class="code-line">  signer: arcSigner,</span><span class="code-line">  options: { maxFee: <span class="s">"0.05"</span>, destinationSigner },</span><span class="code-line">});</span></pre>
         </div>
       </section>
+
+      <section id="platform" class="block">
+        <div class="wrap">
+          <div class="section-head with-eyebrow">
+            <div class="eyebrow">The platform</div>
+            <h2>Everything around the transfer, in one package</h2>
+          </div>
+          <div class="problem-row platform-row">
+            <div class="problem-item">
+              <span class="num">01</span>
+              <h3>Settlement kernel</h3>
+              <p>A provider boundary that chain adapters implement, with a registry and a conformance harness that checks an adapter or a full set of dependencies against the contract.</p>
+            </div>
+            <div class="problem-item">
+              <span class="num">02</span>
+              <h3>Durable execution</h3>
+              <p>Idempotency keys, saved progress, leases between workers, and an evidence reconciler that repairs a record from a burn or mint hash. Memory, file, and remote stores.</p>
+            </div>
+            <div class="problem-item">
+              <span class="num">03</span>
+              <h3>Chain indexers</h3>
+              <p>Arc and Stellar burn and mint events matched against stored transfers, with reorg rewinds on Arc, ledger hash verification on Stellar, and persistent cursors.</p>
+            </div>
+            <div class="problem-item">
+              <span class="num">04</span>
+              <h3>Operator tools</h3>
+              <p>A command line tool and an authenticated HTTP API for listing, reconciling, resolving, and syncing, with metrics and structured logs.</p>
+            </div>
+            <div class="problem-item">
+              <span class="num">05</span>
+              <h3>Signed webhooks</h3>
+              <p>HMAC SHA256 signatures, retries with backoff, Retry-After support, a dead letter list with replay, and endpoint management.</p>
+            </div>
+            <div class="problem-item">
+              <span class="num">06</span>
+              <h3>Live validation</h3>
+              <p>A testnet smoke run drives a real transfer through the runtime, the HTTP API, both indexers, and a webhook receiver.</p>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <footer>
@@ -111,6 +164,7 @@
         </p>
         <div class="footer-meta">
           <span class="foot-brand">PARABOLA &middot; MIT LICENSED</span>
+          <a class="foot-link" href="https://github.com/ASCTP/parabola" target="_blank" rel="noreferrer">Star ASCTP/parabola on GitHub</a>
         </div>
       </div>
     </footer>

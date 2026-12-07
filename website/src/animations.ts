@@ -76,6 +76,7 @@ function sectionHeadReveals(): void {
   const variants: { selector: string; from: gsap.TweenVars }[] = [
     { selector: "#problem .section-head", from: { opacity: 0, y: 22 } },
     { selector: "#how-it-works .section-head", from: { opacity: 0, x: -34, skewX: -2 } },
+    { selector: "#platform .section-head", from: { opacity: 0, y: 22 } },
   ];
 
   for (const variant of variants) {
@@ -91,22 +92,22 @@ function sectionHeadReveals(): void {
 // --------------------------------------------------------------------- problem: tilted pop-in + hover
 
 function problemReveal(): void {
-  const container = document.querySelector("#problem .problem-row");
-  if (!container) return;
-  const items = gsap.utils.toArray<HTMLElement>(".problem-item", container);
+  for (const container of document.querySelectorAll<HTMLElement>(".problem-row")) {
+    const items = gsap.utils.toArray<HTMLElement>(".problem-item", container);
 
-  gsap.set(items, { opacity: 0, y: 30, scale: 0.94, rotateZ: -1.5, transformOrigin: "left center" });
-  runOrDefer(container, () => {
-    gsap.to(items, {
-      opacity: 1,
-      y: 0,
-      scale: 1,
-      rotateZ: 0,
-      duration: 0.65,
-      stagger: 0.14,
-      ease: "back.out(1.8)",
+    gsap.set(items, { opacity: 0, y: 30, scale: 0.94, rotateZ: -1.5, transformOrigin: "left center" });
+    runOrDefer(container, () => {
+      gsap.to(items, {
+        opacity: 1,
+        y: 0,
+        scale: 1,
+        rotateZ: 0,
+        duration: 0.65,
+        stagger: 0.14,
+        ease: "back.out(1.8)",
+      });
     });
-  });
+  }
 }
 
 // --------------------------------------------------------------------- code block: typing stream
