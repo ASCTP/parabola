@@ -1,6 +1,6 @@
 # Contributing to Parabola
 
-Thank you for considering a contribution to Parabola. Parabola is a TypeScript SDK for moving native USDC between Circle's Arc network and Stellar via CCTP V2, and contributions to the SDK, its tests, examples, and docs are welcome.
+Thank you for considering a contribution to Parabola. Parabola is a developer platform for native USDC settlement across chains via CCTP V2, starting with Circle's Arc network and Stellar, and contributions to the SDK, its tests, examples, and docs are welcome.
 
 This document is the single source of truth for contributing. Please read it in full before opening an issue or pull request.
 
@@ -40,6 +40,7 @@ Participation in this project is governed by the [Parabola Code of Conduct](CODE
 - Bug reports and bug fixes
 - Features that have been discussed and approved in a GitHub Discussion
 - Documentation: README, JSDoc, guides, inline comments
+- New chain adapters behind the provider contracts, once the chain has been discussed and approved in a GitHub Discussion. Constants must come from Circle's published documentation, and the adapter must pass the conformance harness
 - Demo app improvements (`demos/`) and the integration guide (`INTEGRATION.md`)
 - Additional test coverage for any module
 - Performance improvements with benchmarks
@@ -51,7 +52,7 @@ Participation in this project is governed by the [Parabola Code of Conduct](CODE
 - Features that have not been approved in a GitHub Discussion: PRs for unapproved features will be closed without review
 - PRs that bundle multiple unrelated changes: one PR per issue, always
 - New runtime dependencies beyond `viem` and `@stellar/stellar-sdk` without prior discussion, since Parabola is deliberately dependency-light
-- Support for chains other than Arc and Stellar, or CCTP V1: out of scope for this SDK
+- Support for CCTP V1: out of scope for this SDK
 
 If you are unsure whether a contribution fits, open a GitHub Discussion before writing any code.
 

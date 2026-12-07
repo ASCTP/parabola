@@ -291,6 +291,14 @@ h1 .accent-mint { color: var(--mint); }
   margin: 0;
 }
 
+.hero-sub {
+  font-size: 1.1rem;
+  color: var(--ink-soft);
+  margin: 0 0 28px;
+  max-width: 46ch;
+  text-align: center;
+}
+
 .cta-row {
   display: flex;
   justify-content: center;

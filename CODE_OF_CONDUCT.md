@@ -1,6 +1,6 @@
 # Code of Conduct
 
-Parabola serves developers building payment, remittance, and treasury tooling on Arc and Stellar. This document sets expectations for everyone who participates in the project: issues, pull requests, discussions, and any other project space.
+Parabola serves developers building payment, remittance, and treasury tooling on USDC, starting with Arc and Stellar. This document sets expectations for everyone who participates in the project: issues, pull requests, discussions, and any other project space.
 
 ## Expected Conduct
 

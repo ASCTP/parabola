@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "TypeScript SDK, durable runtime, indexers, operator tools, and signed webhooks for native USDC between Circle's Arc network and Stellar via CCTP V2",
+  "description": "Developer platform for native USDC settlement across chains on Circle's CCTP V2, starting with Arc and Stellar. SDK, durable runtime, indexers, operator tools, and signed webhooks",
   "type": "module",
   "repository": {
     "type": "git",

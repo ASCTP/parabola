@@ -1,8 +1,10 @@
 # Parabola
 
-Parabola is a developer platform for the Arc&harr;Stellar USDC corridor. It includes an SDK,
-a durable execution runtime, chain-event indexing, an operator CLI and HTTP API, provider
-conformance tooling, and signed webhook delivery with endpoint management and replay.
+Parabola is a developer platform for native USDC settlement across chains, built on Circle's
+CCTP V2. It starts with the Arc&harr;Stellar corridor, the first chain pair it supports. The
+platform includes an SDK, a durable execution runtime, chain-event indexing, an operator CLI
+and HTTP API, provider conformance tooling, and signed webhook delivery with endpoint
+management and replay.
 
 The SDK is a TypeScript library for moving native USDC between Circle's Arc network and Stellar
 using CCTP V2. It exists because Stellar is the odd one out in Circle's CCTP ecosystem: inbound
@@ -610,6 +612,10 @@ See [CONTRIBUTING.md's Testing Strategy](CONTRIBUTING.md#testing-strategy) for w
 Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the full workflow (issue templates, branch naming, commit convention, PR process), and the [Code of Conduct](CODE_OF_CONDUCT.md) that governs participation.
 
 For security vulnerabilities, see [SECURITY.md](SECURITY.md) rather than opening a public issue.
+
+## Vision
+
+Parabola is built so that a new CCTP chain arrives as a provider and not as a rewrite. The settlement kernel, durable runtime, indexers, operator tools, and webhooks are chain-agnostic and depend only on the provider contracts, and the conformance harness checks that a new adapter meets them. Arc and Stellar are the supported chains today. Each further chain pair will be added the same way, with its constants taken from Circle's published documentation.
 
 If Parabola is useful to you, consider starring the repository.
 

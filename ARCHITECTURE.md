@@ -151,7 +151,7 @@ The public error classes in `src/errors.ts` remain the contract for callers. The
 
 ## Scope
 
-Parabola supports Arc and Stellar. The file stores coordinate one host, and the store server gives remote clients one lease authority. Authorization, rate limiting, and TLS termination for the HTTP API and the store server belong to the ingress and identity layer in front of them. The metrics and logging contracts are integration points for the observability stack you already run. A distributed database, a hosted webhook management interface, and automatic dead-letter scheduling are left to the integrator.
+Parabola supports Arc and Stellar today. Further CCTP chains are added as providers behind the kernel contracts, with the conformance harness as the acceptance check. The file stores coordinate one host, and the store server gives remote clients one lease authority. Authorization, rate limiting, and TLS termination for the HTTP API and the store server belong to the ingress and identity layer in front of them. The metrics and logging contracts are integration points for the observability stack you already run. A distributed database, a hosted webhook management interface, and automatic dead-letter scheduling are left to the integrator.
 
 ## Verification
 
