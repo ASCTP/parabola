@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "TypeScript settlement kernel and operations layer for native USDC between Circle's Arc network and Stellar via CCTP V2",
+  "description": "TypeScript SDK, durable runtime, indexers, operator tools, and signed webhooks for native USDC between Circle's Arc network and Stellar via CCTP V2",
   "type": "module",
   "repository": {
     "type": "git",
@@ -13,7 +13,7 @@
   "bugs": {
     "url": "https://github.com/ASCTP/parabola/issues"
   },
-  "homepage": "https://github.com/ASCTP/parabola#readme",
+  "homepage": "https://useparabola.vercel.app/",
   "main": "./dist/index.cjs",
   "module": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -95,7 +95,13 @@
     "arc",
     "stellar",
     "circle",
-    "cross-chain"
+    "cross-chain",
+    "stablecoin",
+    "soroban",
+    "typescript",
+    "sdk",
+    "webhooks",
+    "indexer"
   ],
   "license": "MIT",
   "dependencies": {
