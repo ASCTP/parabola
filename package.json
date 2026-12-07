@@ -4,7 +4,7 @@
   "publishConfig": {
     "access": "public"
   },
-  "description": "Developer platform for native USDC settlement across chains on Circle's CCTP V2, starting with Arc and Stellar. SDK, durable runtime, indexers, operator tools, and signed webhooks",
+  "description": "Settlement infrastructure for native USDC across chains on Circle's CCTP V2, beginning with Arc and Stellar. Includes an SDK, durable runtime, chain indexers, operator tooling, and signed webhooks",
   "type": "module",
   "repository": {
     "type": "git",

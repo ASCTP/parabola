@@ -1,6 +1,6 @@
 # Contributing to Parabola
 
-Thank you for considering a contribution to Parabola. Parabola is a developer platform for native USDC settlement across chains via CCTP V2, starting with Circle's Arc network and Stellar, and contributions to the SDK, its tests, examples, and docs are welcome.
+Thank you for considering a contribution to Parabola. Parabola is settlement infrastructure for native USDC across chains via CCTP V2, beginning with Circle's Arc network and Stellar, and contributions to the SDK, its tests, examples, and docs are welcome.
 
 This document is the single source of truth for contributing. Please read it in full before opening an issue or pull request.
 
