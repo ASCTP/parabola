@@ -3,7 +3,7 @@
 Parabola is settlement infrastructure for native USDC across chains, built on Circle's CCTP V2.
 It begins with the Arc&harr;Stellar corridor and ships as a platform: an SDK, a durable
 execution runtime, chain-event indexing, an operator CLI and HTTP API, provider conformance
-tooling, and signed webhook delivery with endpoint management and replay.
+tooling, and signed webhook delivery with endpoint management and replay. Full documentation is at [useparabola.vercel.app/docs](https://useparabola.vercel.app/docs/).
 
 The SDK is a TypeScript library for moving native USDC between Circle's Arc network and Stellar
 using CCTP V2. It exists because Stellar is the odd one out in Circle's CCTP ecosystem: inbound
@@ -19,7 +19,7 @@ different data models.
 npm install @asctp/parabola
 ```
 
-Parabola declares `@stellar/stellar-sdk@^16.2.0` and `viem@^2.21.0` as dependencies. You only need to think about the Stellar one: constructing a `StellarSigner` from a `Keypair` means naming that type in your own code, so import it from Parabola rather than installing a second copy.
+Parabola declares `@stellar/stellar-sdk@^17.4.0` and `viem@^2.21.0` as dependencies. You only need to think about the Stellar one: constructing a `StellarSigner` from a `Keypair` means naming that type in your own code, so import it from Parabola rather than installing a second copy.
 
 ```typescript
 import { Keypair } from "@asctp/parabola";
@@ -600,6 +600,7 @@ pnpm build            # tsup, emits ESM + CJS + type declarations to dist/
 pnpm test             # vitest (mocked, no network access)
 pnpm typecheck        # tsc --noEmit
 pnpm verify:addresses # confirms every address in src/constants.ts is live on-chain (both networks)
+pnpm docs:dev         # runs the documentation site locally (generated from the Markdown files in this repository)
 pnpm smoke            # real end-to-end transfer against live testnet (needs funded keys); NETWORK=mainnet moves real funds
 node dist/cli-entry.js --help # inspect the operator CLI after pnpm build
 ```

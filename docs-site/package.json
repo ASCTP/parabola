@@ -1,0 +1,20 @@
+{
+  "name": "parabola-docs",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Documentation site for Parabola.",
+  "type": "module",
+  "scripts": {
+    "sync": "node scripts/sync.mjs",
+    "api": "typedoc",
+    "dev": "pnpm sync && pnpm api && vitepress dev",
+    "build": "pnpm sync && pnpm api && vitepress build",
+    "preview": "vitepress preview"
+  },
+  "devDependencies": {
+    "typedoc": "^0.28.20",
+    "typedoc-plugin-markdown": "^4.14.1",
+    "typescript": "^5.9.3",
+    "vitepress": "^1.6.4"
+  }
+}

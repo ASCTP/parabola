@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && pnpm --filter parabola-docs build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit"
   },

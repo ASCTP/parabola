@@ -1,0 +1,8 @@
+node_modules/
+.vitepress/cache/
+.vitepress/dist/
+guide/
+concepts/
+reference/
+api/
+adr-entries.json
