@@ -1,0 +1,70 @@
+name: Canary
+
+on:
+  schedule:
+    - cron: "17 */6 * * *"
+    - cron: "43 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: canary-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  endpoints:
+    name: Endpoints and contract addresses
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '17 */6 * * *'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - name: Check public endpoints on both networks
+        run: pnpm check:endpoints both
+      - name: Verify contract addresses are live on-chain
+        run: pnpm verify:addresses
+
+  testnet-transfer:
+    name: Testnet transfer smoke
+    if: github.event_name == 'workflow_dispatch' || github.event.schedule == '43 5 * * 1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      ARC_PRIVATE_KEY: ${{ secrets.ARC_PRIVATE_KEY }}
+      STELLAR_SECRET_KEY: ${{ secrets.STELLAR_SECRET_KEY }}
+      SMOKE_AMOUNT: "0.10"
+    steps:
+      - name: Skip when testnet keys are not configured
+        id: keys
+        run: |
+          if [ -z "$ARC_PRIVATE_KEY" ] || [ -z "$STELLAR_SECRET_KEY" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "ARC_PRIVATE_KEY and STELLAR_SECRET_KEY are not set, skipping."
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/checkout@v5
+        if: steps.keys.outputs.configured == 'true'
+      - uses: pnpm/action-setup@v4
+        if: steps.keys.outputs.configured == 'true'
+      - uses: actions/setup-node@v4
+        if: steps.keys.outputs.configured == 'true'
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.keys.outputs.configured == 'true'
+        run: pnpm install --frozen-lockfile
+      - if: steps.keys.outputs.configured == 'true'
+        run: pnpm build
+      - name: Run the transfer smoke in both directions
+        if: steps.keys.outputs.configured == 'true'
+        run: pnpm smoke
