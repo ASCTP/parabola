@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Webhook delivery concurrency, per-endpoint rate limits, round-robin fairness, and adaptive failure backoff in `WebhookDispatcher` (`concurrency`, `perEndpointConcurrency`, `perEndpointRateLimit`, `adaptiveBackoff`, and `selectRoundRobinByEndpoint()`), plus `parabola_webhook_in_flight`, `parabola_webhook_queue_depth`, and `parabola_webhook_throttled_total` metrics.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
