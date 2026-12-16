@@ -30,7 +30,12 @@ import {
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
-import type { SettlementMetrics } from "./observability.js";
+import {
+  registerLogSecret,
+  type SettlementLogger,
+  type SettlementMetrics,
+  transferTraceId,
+} from "./observability.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
 
@@ -66,6 +71,7 @@ export interface ApiServerOptions {
   token?: string;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  logger?: SettlementLogger;
   onRequest?: (event: ApiRequestEvent) => void;
 }
 
@@ -328,17 +334,43 @@ export {
   type StoreServerOptions,
 } from "./store-server.js";
 
+function transferKeyFromPath(path: string): string | undefined {
+  const match = /^\/transfers\/([^/]+)$/.exec(path);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function headerTraceId(request: IncomingMessage): string | undefined {
+  const raw = request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return raw.trim();
+  }
+  return undefined;
+}
+
 export function createApiServer(options: ApiServerOptions): ApiServer {
   const runtime = options.runtime ?? createSettlementRuntime(options.store);
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const unregisterSecret = registerLogSecret(options.token);
 
   const server = createServer((request, response) => {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
-    const route = routeFor(requestPath(request));
+    const path = requestPath(request);
+    const route = routeFor(path);
+    const transferKey = transferKeyFromPath(path);
+    const traceId = transferKey
+      ? transferTraceId(transferKey)
+      : headerTraceId(request);
 
-    const observe = () => {
+    const observe = (error?: unknown) => {
       const status = response.statusCode;
       const durationMs = Date.now() - startedAt;
       options.metrics?.counter("parabola_api_requests_total", 1, {
@@ -355,18 +387,55 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           status: String(status),
         },
       );
+      if (error !== undefined) {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : "warn",
+          component: "api",
+          event: "api.request.failed",
+          message: `${method} ${route} failed with ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
+      } else {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+          component: "api",
+          event: "api.request.completed",
+          message: `${method} ${route} ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+          },
+        });
+      }
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, runtime).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
-        observe();
-        return;
-      }
-      sendJson(response, statusFor(error), { error: messageFor(error) });
-      observe();
-    });
+    void handle(request, response, options, runtime).then(
+      () => observe(),
+      (error) => {
+        if (response.headersSent) {
+          response.destroy();
+          observe(error);
+          return;
+        }
+        sendJson(response, statusFor(error), { error: messageFor(error) });
+        observe(error);
+      },
+    );
   });
 
   return {
@@ -396,6 +465,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       });
     },
     close() {
+      unregisterSecret();
       return new Promise((resolve, reject) => {
         if (!server.listening) {
           resolve();

@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import type { ArcSyncResult } from "./indexer/arc-sync.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import type { StellarSyncResult } from "./indexer/stellar-sync.js";
-import type { SettlementMetrics } from "./observability.js";
+import type { SettlementLogger, SettlementMetrics } from "./observability.js";
 import type { SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
 
@@ -40,6 +41,7 @@ export interface IndexerWorkerOptions {
   intervalMs?: number;
   signal?: AbortSignal;
   metrics?: SettlementMetrics;
+  logger?: SettlementLogger;
   onCycle?: (cycle: WorkerCycleResult) => void;
   onError?: (error: unknown, task: IndexerTaskName) => void;
 }
@@ -194,31 +196,59 @@ export function createIndexerWorker(
 
   async function runOnce(): Promise<WorkerCycleResult> {
     const startedAt = Date.now();
+    const cycleTraceId = `cycle_${randomUUID().slice(0, 12)}`;
     const settled = await Promise.allSettled(
       tasks.map(async (task) => {
         const taskStartedAt = Date.now();
         try {
           const result = await task.run();
+          const durationMs = Date.now() - taskStartedAt;
           options.metrics?.counter("parabola_indexer_task_total", 1, {
             task: task.name,
             status: "ok",
           });
           options.metrics?.histogram(
             "parabola_indexer_task_duration_ms",
-            Date.now() - taskStartedAt,
+            durationMs,
             { task: task.name },
           );
+          options.logger?.log({
+            time: new Date().toISOString(),
+            level: "info",
+            component: "worker",
+            event: "worker.task.completed",
+            message: `Indexer task ${task.name} completed`,
+            traceId: cycleTraceId,
+            context: {
+              task: task.name,
+              durationMs,
+            },
+          });
           return result;
         } catch (error) {
+          const durationMs = Date.now() - taskStartedAt;
           options.metrics?.counter("parabola_indexer_task_total", 1, {
             task: task.name,
             status: "error",
           });
           options.metrics?.histogram(
             "parabola_indexer_task_duration_ms",
-            Date.now() - taskStartedAt,
+            durationMs,
             { task: task.name },
           );
+          options.logger?.log({
+            time: new Date().toISOString(),
+            level: "error",
+            component: "worker",
+            event: "worker.task.failed",
+            message: `Indexer task ${task.name} failed`,
+            traceId: cycleTraceId,
+            context: {
+              task: task.name,
+              durationMs,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          });
           throw error;
         }
       }),
@@ -242,6 +272,19 @@ export function createIndexerWorker(
       "parabola_indexer_cycle_duration_ms",
       finishedAt - startedAt,
     );
+    options.logger?.log({
+      time: new Date(finishedAt).toISOString(),
+      level: failed === 0 ? "info" : "warn",
+      component: "worker",
+      event: "worker.cycle.completed",
+      message: `Indexer cycle completed (${results.length - failed}/${results.length} succeeded)`,
+      traceId: cycleTraceId,
+      context: {
+        taskCount: results.length,
+        failedCount: failed,
+        durationMs: finishedAt - startedAt,
+      },
+    });
 
     const cycle: WorkerCycleResult = {
       startedAt,
