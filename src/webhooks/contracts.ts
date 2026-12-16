@@ -1,4 +1,5 @@
 import type { TransferRecord } from "../execution/contracts.js";
+import type { CompactTimelineEntry } from "../execution/timeline.js";
 
 export type WebhookDeliveryStatus =
   | "pending"
@@ -81,6 +82,16 @@ export type TransferWebhookEventType =
   | "transfer.recoverable"
   | "transfer.failed";
 
-export interface TransferWebhookEvent extends WebhookEvent<TransferRecord> {
+export type TransferWebhookData = Omit<
+  TransferRecord,
+  "timeline" | "timelineTruncated" | "timelineTruncationNote"
+> & {
+  timeline?: CompactTimelineEntry[];
+  timelineTruncated?: boolean;
+  timelineTruncationNote?: string;
+};
+
+export interface TransferWebhookEvent
+  extends WebhookEvent<TransferWebhookData> {
   type: TransferWebhookEventType;
 }

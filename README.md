@@ -377,6 +377,7 @@ The CLI is published as the `parabola` bin:
 
 ```bash
 parabola list --store-dir .parabola/transfers
+parabola list --store-dir .parabola/transfers --show
 parabola reconcile --key order-123 --mint-tx 0x...
 parabola resolve --from arc --burn-tx 0x...
 parabola sync --arc-start-block 1000000 --arc-confirmations 12

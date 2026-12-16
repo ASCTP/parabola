@@ -1,4 +1,5 @@
 export type {
+  TransferWebhookData,
   TransferWebhookEvent,
   TransferWebhookEventType,
   WebhookDelivery,

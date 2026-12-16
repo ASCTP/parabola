@@ -182,6 +182,7 @@ export async function indexStellarBurns(
       const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
         idempotencyKey: record.idempotencyKey,
         evidence: { burnTxHash: match.transactionHash },
+        source: "indexer:stellar-burns",
       });
       summary.reconciled.push(outcome);
     } catch (err) {

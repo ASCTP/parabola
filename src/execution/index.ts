@@ -3,6 +3,9 @@ export type {
   TransferLease,
   TransferRecord,
   TransferStore,
+  TransferTimelineEntry,
+  TransferTimelineEvidence,
+  TransferTimelineSource,
 } from "./contracts.js";
 export {
   InvalidIdempotencyKeyError,
@@ -32,3 +35,13 @@ export {
   type TransferEvidence,
 } from "./reconciler.js";
 export { resultFromRecord } from "./record.js";
+export {
+  appendTimelineEntry,
+  compactTimeline,
+  DEFAULT_MAX_TIMELINE_ENTRIES,
+  migrateTransferRecord,
+  migrateTransferStore,
+  TRANSFER_RECORD_SCHEMA_VERSION,
+  type AppendTimelineOptions,
+  type CompactTimelineEntry,
+} from "./timeline.js";

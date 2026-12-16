@@ -6,7 +6,32 @@ import type {
   TransferResult,
 } from "../types.js";
 
+export type TransferTimelineSource =
+  | "executor"
+  | "reconciler"
+  | "indexer:arc-burns"
+  | "indexer:arc-mints"
+  | "indexer:stellar-burns"
+  | "indexer:stellar-mints"
+  | (string & {});
+
+export interface TransferTimelineEvidence {
+  burnTxHash?: string;
+  attestationHash?: string;
+  mintTxHash?: string;
+}
+
+export interface TransferTimelineEntry {
+  from?: TransferPhase;
+  to: TransferPhase;
+  timestamp: number;
+  source: TransferTimelineSource;
+  evidence?: TransferTimelineEvidence;
+  note?: string;
+}
+
 export interface TransferRecord {
+  schemaVersion?: number;
   idempotencyKey: string;
   phase: TransferPhase;
   from: ChainId;
@@ -23,6 +48,9 @@ export interface TransferRecord {
   mintTxHash?: string;
   error?: string;
   result?: TransferResult;
+  timeline?: TransferTimelineEntry[];
+  timelineTruncated?: boolean;
+  timelineTruncationNote?: string;
   createdAt: number;
   updatedAt: number;
 }
