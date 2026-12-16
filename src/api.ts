@@ -14,15 +14,22 @@ import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
-  optionalBigInt,
-  optionalString,
   readJson,
-  requireObject,
-  requiredBigInt,
-  requiredNumber,
-  requiredString,
   sendJson,
 } from "./http-json.js";
+import {
+  API_ROUTES,
+  arcIndexRequestSchema,
+  arcSyncRequestSchema,
+  createApiOpenApiDocument,
+  createStoreOpenApiDocument,
+  type OpenApiDocument,
+  reconcileRequestSchema,
+  type RouteSignature,
+  STORE_ROUTES,
+  stellarIndexRequestSchema,
+  stellarSyncRequestSchema,
+} from "./openapi.js";
 import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
@@ -207,14 +214,6 @@ function messageFor(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function requiredNetwork(body: Record<string, unknown>): Network {
-  const value = requiredString(body, "network");
-  if (value !== "mainnet" && value !== "testnet") {
-    throw new HttpRequestError(400, "network must be mainnet or testnet");
-  }
-  return value;
-}
-
 function methodNotAllowed(response: ServerResponse): void {
   sendJson(response, 405, { error: "Method not allowed" });
 }
@@ -227,6 +226,7 @@ function routeFor(path: string): string {
     path === "/livez" ||
     path === "/readyz" ||
     path === "/metrics" ||
+    path === "/openapi.json" ||
     path === "/transfers" ||
     path === "/inbox" ||
     path === "/simulate"
@@ -381,6 +381,15 @@ async function handle(
       return;
     }
     sendJson(response, 200, { status: "ok" });
+    return;
+  }
+
+  if (path === "/openapi.json") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    sendJson(response, 200, createApiOpenApiDocument());
     return;
   }
 
@@ -551,16 +560,12 @@ async function handle(
       return;
     }
     const idempotencyKey = decodeURIComponent(reconcileMatch[1] as string);
-    const body = requireObject(
+    const evidence = reconcileRequestSchema.parse(
       await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
     );
     const outcome = await runtime.reconcile({
       idempotencyKey,
-      evidence: {
-        burnTxHash: optionalString(body, "burnTxHash"),
-        attestationHash: optionalString(body, "attestationHash"),
-        mintTxHash: optionalString(body, "mintTxHash"),
-      },
+      evidence,
     });
     sendJson(response, 200, outcome);
     return;
@@ -574,16 +579,14 @@ async function handle(
     }
     const chain = indexMatch[1] as "arc" | "stellar";
     const kind = indexMatch[2] as "burns" | "mints";
-    const body = requireObject(
-      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
+    const rawBody = await readJson(
+      request,
+      options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
     );
 
     if (chain === "arc") {
       const indexOptions = {
-        network: requiredNetwork(body),
-        fromBlock: requiredBigInt(body, "fromBlock"),
-        toBlock: requiredBigInt(body, "toBlock"),
-        rpcUrl: optionalString(body, "rpcUrl"),
+        ...arcIndexRequestSchema.parse(rawBody),
         inboxStore: options.inboxStore,
         onInboxEvent: options.onInboxEvent,
       };
@@ -596,10 +599,7 @@ async function handle(
     }
 
     const indexOptions = {
-      network: requiredNetwork(body),
-      startLedger: requiredNumber(body, "startLedger"),
-      endLedger: requiredNumber(body, "endLedger"),
-      rpcUrl: optionalString(body, "rpcUrl"),
+      ...stellarIndexRequestSchema.parse(rawBody),
       inboxStore: options.inboxStore,
       onInboxEvent: options.onInboxEvent,
     };
@@ -619,18 +619,14 @@ async function handle(
     }
     const chain = syncMatch[1] as "arc" | "stellar";
     const kind = syncMatch[2] as "burns" | "mints";
-    const body = requireObject(
-      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
+    const rawBody = await readJson(
+      request,
+      options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
     );
 
     if (chain === "arc") {
       const syncOptions = {
-        network: requiredNetwork(body),
-        startBlock: requiredBigInt(body, "startBlock"),
-        confirmations: requiredNumber(body, "confirmations"),
-        reorgWindow: optionalBigInt(body, "reorgWindow"),
-        rpcUrl: optionalString(body, "rpcUrl"),
-        stream: optionalString(body, "stream"),
+        ...arcSyncRequestSchema.parse(rawBody),
         cursorStore: options.cursorStore,
         inboxStore: options.inboxStore,
         onInboxEvent: options.onInboxEvent,
@@ -644,10 +640,7 @@ async function handle(
     }
 
     const syncOptions = {
-      network: requiredNetwork(body),
-      startLedger: requiredNumber(body, "startLedger"),
-      rpcUrl: optionalString(body, "rpcUrl"),
-      stream: optionalString(body, "stream"),
+      ...stellarSyncRequestSchema.parse(rawBody),
       cursorStore: options.cursorStore,
       inboxStore: options.inboxStore,
       onInboxEvent: options.onInboxEvent,
@@ -770,9 +763,12 @@ export {
   type AuthOptions,
 } from "./auth.js";
 export {
+  API_ROUTES as OPENAPI_API_ROUTES,
   createApiOpenApiDocument,
-  type ApiOpenApiDocument,
-  type OpenApiDocumentOptions,
+  createStoreOpenApiDocument,
+  STORE_ROUTES,
+  type OpenApiDocument as OpenApiSpecDocument,
+  type RouteSignature,
 };
 export type { ApiEventsOptions, TransferEventRoute };
 export {

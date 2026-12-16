@@ -35,14 +35,9 @@ import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   readJson,
-  requireObject,
-  requiredBigInt,
-  requiredNumber,
-  requiredPositiveInteger,
-  requiredString,
   sendJson,
 } from "./http-json.js";
-import type { IndexerCursor, IndexerCursorStore } from "./indexer/cursor.js";
+import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   InboxEventNotFoundError,
   IndexerCursorError,
@@ -73,6 +68,14 @@ import {
   clientAddressFor,
   sendAuthFailure,
 } from "./auth.js";
+import {
+  createStoreOpenApiDocument,
+  leaseRequestSchema,
+  parseIndexerCursorRequest,
+  parseTransferRecordRequest,
+  releaseLeaseRequestSchema,
+  STORE_ROUTES,
+} from "./openapi.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
@@ -168,6 +171,7 @@ function routeFor(path: string): string {
     path === "/readyz" ||
     path === "/metrics" ||
     path === "/events" ||
+    path === "/openapi.json" ||
     path === "/transfers" ||
     path === "/transfers/durations" ||
     path === "/inbox"
@@ -222,40 +226,30 @@ function sendNoContent(response: ServerResponse): void {
   response.end();
 }
 
-function requireTransferRecord(body: Record<string, unknown>): TransferRecord {
-  const idempotencyKey = requiredString(body, "idempotencyKey");
-  const createdAt = requiredNumber(body, "createdAt");
-  const updatedAt = requiredNumber(body, "updatedAt");
+function parseValidatedTransferRecord(raw: unknown): TransferRecord {
+  const parsed = parseTransferRecordRequest(raw);
   const { metadata, tags } = validateTransferMetadataAndTags(
-    body.metadata,
-    body.tags,
+    parsed.metadata,
+    parsed.tags,
   );
   const upgraded = transferSchemaRegistry.upgrade({
-    ...body,
+    ...parsed,
     ...(metadata === undefined ? {} : { metadata }),
     ...(tags === undefined ? {} : { tags }),
-    idempotencyKey,
-    createdAt,
-    updatedAt,
   });
   return upgraded.record as TransferRecord;
 }
 
-function requireCursor(body: Record<string, unknown>): IndexerCursor {
-  const upgraded = cursorSchemaRegistry.upgrade(body);
-  const record = upgraded.record as Record<string, unknown>;
+function parseValidatedCursor(raw: unknown) {
+  const parsed = parseIndexerCursorRequest(raw);
+  const upgraded = cursorSchemaRegistry.upgrade(
+    parsed as unknown as Record<string, unknown>,
+  );
   return {
-    schemaVersion: record.schemaVersion as number,
-    stream: requiredString(record, "stream"),
-    blockNumber: requiredBigInt(record, "blockNumber"),
-    blockHash: requiredString(
-      record,
-      "blockHash",
-    ) as IndexerCursor["blockHash"],
-    updatedAt: requiredNumber(record, "updatedAt"),
+    ...parsed,
+    schemaVersion: upgraded.record.schemaVersion as number,
   };
 }
-
 interface StoreEventBroadcaster {
   readonly hasNativeSubscribe: boolean;
   activeCount(): number;
@@ -407,6 +401,15 @@ async function handle(
     return;
   }
 
+  if (path === "/openapi.json") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    sendJson(response, 200, createStoreOpenApiDocument());
+    return;
+  }
+
   if (path === "/livez") {
     if (request.method !== "GET") {
       methodNotAllowed(response);
@@ -439,7 +442,6 @@ async function handle(
       return;
     }
   }
-
   if (authGuard !== undefined) {
     const auth = await authGuard.verify(
       clientAddressFor(request),
@@ -492,8 +494,8 @@ async function handle(
       return;
     }
     if (request.method === "POST") {
-      const record = requireTransferRecord(
-        requireObject(await readJson(request, maxBodyBytes)),
+      const record = parseTransferRecordRequest(
+        await readJson(request, maxBodyBytes),
       );
       const created = await options.transferStore.create(record);
       if (created) {
@@ -566,32 +568,32 @@ async function handle(
     }
     const idempotencyKey = decodeSegment(actionMatch[1] as string);
     const action = actionMatch[2] as "claim" | "renew" | "release";
-    const body = requireObject(await readJson(request, maxBodyBytes));
+    const rawBody = await readJson(request, maxBodyBytes);
 
     if (action === "claim") {
+      const lease = leaseRequestSchema.parse(rawBody);
       const claim = await options.transferStore.claim(
         idempotencyKey,
-        requiredString(body, "owner"),
-        requiredPositiveInteger(body, "leaseMs"),
+        lease.owner,
+        lease.leaseMs,
       );
       sendJson(response, 200, claim);
       return;
     }
 
     if (action === "renew") {
+      const lease = leaseRequestSchema.parse(rawBody);
       const renewed = await options.transferStore.renew(
         idempotencyKey,
-        requiredString(body, "owner"),
-        requiredPositiveInteger(body, "leaseMs"),
+        lease.owner,
+        lease.leaseMs,
       );
       sendJson(response, 200, { renewed });
       return;
     }
 
-    await options.transferStore.release(
-      idempotencyKey,
-      requiredString(body, "owner"),
-    );
+    const release = releaseLeaseRequestSchema.parse(rawBody);
+    await options.transferStore.release(idempotencyKey, release.owner);
     sendNoContent(response);
     return;
   }
@@ -610,8 +612,8 @@ async function handle(
     }
 
     if (request.method === "PUT") {
-      const record = requireTransferRecord(
-        requireObject(await readJson(request, maxBodyBytes)),
+      const record = parseTransferRecordRequest(
+        await readJson(request, maxBodyBytes),
       );
       if (record.idempotencyKey !== idempotencyKey) {
         throw new HttpRequestError(
@@ -665,8 +667,8 @@ async function handle(
     }
 
     if (request.method === "PUT") {
-      const cursor = requireCursor(
-        requireObject(await readJson(request, maxBodyBytes)),
+      const cursor = parseIndexerCursorRequest(
+        await readJson(request, maxBodyBytes),
       );
       if (cursor.stream !== stream) {
         throw new HttpRequestError(400, "stream must match the request path");
@@ -747,6 +749,8 @@ async function handle(
 
   sendJson(response, 404, { error: "Not found" });
 }
+
+export { STORE_ROUTES };
 
 export function createStoreServer(options: StoreServerOptions): StoreServer {
   const authGuard =
