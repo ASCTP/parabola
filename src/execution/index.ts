@@ -106,4 +106,6 @@ export {
   migrateTransferStore,
   type AppendTimelineOptions,
   type CompactTimelineEntry,
+  type MigrateTransferStoreOptions,
+  type MigrateTransferStoreResult,
 } from "./timeline.js";

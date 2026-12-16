@@ -25,10 +25,7 @@ import {
 } from "./errors.js";
 import { validateTransferMetadataAndTags } from "./metadata.js";
 import { resultFromRecord } from "./record.js";
-import {
-  appendTimelineEntry,
-  TRANSFER_RECORD_SCHEMA_VERSION,
-} from "./timeline.js";
+import { appendTimelineEntry } from "./timeline.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
 

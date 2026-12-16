@@ -546,6 +546,7 @@ async function handle(
       ...(record.timelineTruncated
         ? {
             timelineTruncated: true,
+            timelineOmittedCount: record.timelineOmittedCount,
             timelineTruncationNote: record.timelineTruncationNote,
           }
         : {}),

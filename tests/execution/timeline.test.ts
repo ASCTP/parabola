@@ -7,7 +7,10 @@ import { createApiServer, type ApiServer } from "../../src/api.js";
 import { main, type CliIo } from "../../src/cli.js";
 import { ARC_DOMAIN, stellarConfig } from "../../src/constants.js";
 import { TransferError } from "../../src/errors.js";
-import type { TransferRecord } from "../../src/execution/contracts.js";
+import type {
+  TransferRecord,
+  TransferStore,
+} from "../../src/execution/contracts.js";
 import { executeTransfer } from "../../src/execution/executor.js";
 import { FileTransferStore } from "../../src/execution/file-store.js";
 import { MemoryTransferStore } from "../../src/execution/memory-store.js";
@@ -313,8 +316,24 @@ describe("transfer phase-transition timeline", () => {
       "attempt-5",
     ]);
     expect(record.timelineTruncated).toBe(true);
+    expect(record.timelineOmittedCount).toBe(2);
     expect(record.timelineTruncationNote).toBe(
       "Timeline truncated to the latest 3 entries (2 earlier transition(s) omitted)",
+    );
+
+    // Rewording the human note must not break numeric omitted-count tracking.
+    record.timelineTruncationNote = "custom note";
+    appendTimelineEntry(record, {
+      from: "recoverable",
+      to: "burned",
+      source: "reconciler",
+      timestamp: 6_000,
+      note: "attempt-6",
+      maxEntries: 3,
+    });
+    expect(record.timelineOmittedCount).toBe(3);
+    expect(record.timelineTruncationNote).toBe(
+      "Timeline truncated to the latest 3 entries (3 earlier transition(s) omitted)",
     );
   });
 
@@ -331,17 +350,15 @@ describe("transfer phase-transition timeline", () => {
     const store = new FileTransferStore(dir);
     const loaded = await store.get("old-v1");
     expect(loaded).toBeDefined();
-    expect(loaded?.schemaVersion).toBeUndefined();
+    expect(loaded?.schemaVersion).toBe(TRANSFER_RECORD_SCHEMA_VERSION);
     expect(loaded?.timeline).toBeUndefined();
 
-    const firstMigration = await migrateTransferStore(store);
-    expect(firstMigration).toEqual({ total: 1, migrated: 1 });
-    const migrated = await store.get("old-v1");
-    expect(migrated?.schemaVersion).toBe(TRANSFER_RECORD_SCHEMA_VERSION);
-    expect(migrated?.timeline).toBeUndefined();
+    const upgraded = migrateTransferRecord(oldRecord);
+    expect(upgraded.schemaVersion).toBe(TRANSFER_RECORD_SCHEMA_VERSION);
+    expect(upgraded.timeline).toBeUndefined();
 
     const secondMigration = await migrateTransferStore(store);
-    expect(secondMigration).toEqual({ total: 1, migrated: 0 });
+    expect(secondMigration).toEqual({ total: 1, migrated: 0, skipped: 0 });
 
     const outcome = await reconcileTransfer(store, {
       idempotencyKey: "old-v1",
@@ -371,6 +388,107 @@ describe("transfer phase-transition timeline", () => {
     expect(cloned.timeline).not.toBe(outcome.record.timeline);
     expect(cloned.result?.burnTxHash).toBe("0xnew-burn");
     expect(compactTimeline(outcome.record.timeline)).toHaveLength(1);
+  });
+
+  it("claims leases during migration, skips busy records, and preserves concurrent updates", async () => {
+    const records = new Map<string, TransferRecord>([
+      ["busy-v1", legacyRecord({ idempotencyKey: "busy-v1" })],
+      ["raced-v1", legacyRecord({ idempotencyKey: "raced-v1" })],
+      [
+        "already-upgraded",
+        legacyRecord({ idempotencyKey: "already-upgraded" }),
+      ],
+    ]);
+    const leases = new Map<string, string>([["busy-v1", "active-worker"]]);
+
+    let updatedDuringMigration = false;
+    const racingStore: TransferStore = {
+      async get(key) {
+        const record = records.get(key);
+        return record ? structuredClone(record) : undefined;
+      },
+      async list() {
+        return [...records.values()].map((record) => structuredClone(record));
+      },
+      async create(record) {
+        if (records.has(record.idempotencyKey)) {
+          return false;
+        }
+        records.set(record.idempotencyKey, structuredClone(record));
+        return true;
+      },
+      async put(record) {
+        records.set(record.idempotencyKey, structuredClone(record));
+      },
+      async delete(key) {
+        records.delete(key);
+      },
+      async renew(key, owner) {
+        return leases.get(key) === owner;
+      },
+      async release(key, owner) {
+        if (leases.get(key) === owner) {
+          leases.delete(key);
+        }
+      },
+      async claim(key, owner, leaseMs) {
+        const existingOwner = leases.get(key);
+        if (existingOwner && existingOwner !== owner) {
+          return {
+            status: "busy",
+            record: records.get(key)
+              ? structuredClone(records.get(key))
+              : undefined,
+            lease: {
+              idempotencyKey: key,
+              owner: existingOwner,
+              expiresAt: Date.now() + leaseMs,
+            },
+          };
+        }
+        if (key === "raced-v1" && !updatedDuringMigration) {
+          updatedDuringMigration = true;
+          const live = records.get("raced-v1");
+          if (live) {
+            live.phase = "burned";
+            live.burnTxHash = "0xconcurrent-burn";
+            live.updatedAt = 9_999;
+          }
+        }
+        if (key === "already-upgraded") {
+          const live = records.get("already-upgraded");
+          if (live) {
+            live.schemaVersion = TRANSFER_RECORD_SCHEMA_VERSION;
+          }
+        }
+        leases.set(key, owner);
+        return {
+          status: "claimed",
+          record: records.get(key)
+            ? structuredClone(records.get(key))
+            : undefined,
+          lease: {
+            idempotencyKey: key,
+            owner,
+            expiresAt: Date.now() + leaseMs,
+          },
+        };
+      },
+    };
+
+    const summary = await migrateTransferStore(racingStore);
+    expect(summary).toEqual({ total: 3, migrated: 1, skipped: 1 });
+
+    // Busy record was skipped and untouched.
+    const busy = records.get("busy-v1");
+    expect(busy?.schemaVersion).toBeUndefined();
+
+    // Concurrent update between list() and claim() was preserved, not overwritten.
+    const raced = records.get("raced-v1");
+    expect(raced?.schemaVersion).toBe(TRANSFER_RECORD_SCHEMA_VERSION);
+    expect(raced?.phase).toBe("burned");
+    expect(raced?.burnTxHash).toBe("0xconcurrent-burn");
+    expect(raced?.updatedAt).toBe(9_999);
   });
 
   it("exposes timeline in API transfer detail, CLI list --show, and optional webhooks", async () => {
