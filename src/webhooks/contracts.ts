@@ -1,4 +1,5 @@
 import type { TransferRecord } from "../execution/contracts.js";
+import type { TraceContext } from "../observability.js";
 
 export type WebhookDeliveryStatus =
   | "pending"
@@ -19,6 +20,7 @@ export interface WebhookEvent<T = unknown> {
   type: string;
   createdAt: number;
   data: T;
+  traceContext?: TraceContext;
 }
 
 export interface WebhookDelivery {
@@ -35,6 +37,7 @@ export interface WebhookDelivery {
   deliveredAt?: number;
   responseStatus?: number;
   lastError?: string;
+  traceContext?: TraceContext;
   event: WebhookEvent;
 }
 

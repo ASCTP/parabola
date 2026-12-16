@@ -2,6 +2,11 @@ import { rpc } from "@stellar/stellar-sdk";
 import type { Hex } from "viem";
 import { stellarConfig } from "../constants.js";
 import type { TransferStore } from "../execution/contracts.js";
+import {
+  runInSpan,
+  type SettlementTracer,
+  type TraceContext,
+} from "../observability.js";
 import type { Network } from "../types.js";
 import type { IndexerCursor, IndexerCursorStore } from "./cursor.js";
 import type {
@@ -29,6 +34,8 @@ export interface StellarSyncOptions {
   stream?: string;
   ledgerReader?: StellarLedgerReader;
   eventReader?: StellarEventReader;
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
 }
 
 export interface StellarSyncResult {
@@ -97,85 +104,129 @@ async function syncStellarIndexer(
     throw new RangeError("startLedger must be a non-negative integer");
   }
 
-  const reader =
-    options.ledgerReader ??
-    stellarLedgerReader(options.network, options.rpcUrl);
-  const latest = await reader.getLatestLedger();
-  const tip = latest.sequence;
-  if (tip < options.startLedger) {
-    return {
-      summary: emptySummary(),
-      fromLedger: options.startLedger,
-      toLedger: tip,
-    };
-  }
-
-  const existing = await options.cursorStore.get(stream);
-  let fromLedger = options.startLedger;
-
-  if (existing) {
-    const cursorSequence = Number(existing.blockNumber);
-    if (cursorSequence > tip) {
-      throw new IndexerCursorError(
-        `Cursor ledger ${cursorSequence} for ${stream} is ahead of the latest ledger ${tip}`,
+  return runInSpan(
+    options.tracer,
+    "parabola.indexer.sync",
+    {
+      "parabola.chain": "stellar",
+      "parabola.network": options.network,
+      "parabola.indexer.stream": stream,
+    },
+    options.parentTraceContext,
+    async (syncSpan) => {
+      const reader =
+        options.ledgerReader ??
+        stellarLedgerReader(options.network, options.rpcUrl);
+      const latest = await runInSpan(
+        options.tracer,
+        "parabola.chain.read",
+        {
+          "parabola.chain": "stellar",
+          "parabola.network": options.network,
+          "parabola.chain.operation": "get_latest_ledger",
+        },
+        syncSpan.context,
+        () => reader.getLatestLedger(),
       );
-    }
+      const tip = latest.sequence;
+      if (tip < options.startLedger) {
+        return {
+          summary: emptySummary(),
+          fromLedger: options.startLedger,
+          toLedger: tip,
+        };
+      }
 
-    const cursorLedger = await reader.getLedger(cursorSequence);
-    if (!cursorLedger) {
-      throw new IndexerCursorError(
-        `Cursor ledger ${cursorSequence} for ${stream} was not found on ${options.network}`,
-      );
-    }
-    if (
-      normalizeLedgerHash(cursorLedger.hash).toLowerCase() !==
-      existing.blockHash.toLowerCase()
-    ) {
-      throw new IndexerCursorError(
-        `Cursor ledger ${cursorSequence} for ${stream} no longer matches the canonical ledger`,
-      );
-    }
+      const existing = await options.cursorStore.get(stream);
+      let fromLedger = options.startLedger;
 
-    if (cursorSequence === tip) {
-      return {
-        summary: emptySummary(),
-        fromLedger: tip + 1,
-        toLedger: tip,
-        cursor: existing,
+      if (existing) {
+        const cursorSequence = Number(existing.blockNumber);
+        if (cursorSequence > tip) {
+          throw new IndexerCursorError(
+            `Cursor ledger ${cursorSequence} for ${stream} is ahead of the latest ledger ${tip}`,
+          );
+        }
+
+        const cursorLedger = await runInSpan(
+          options.tracer,
+          "parabola.chain.read",
+          {
+            "parabola.chain": "stellar",
+            "parabola.network": options.network,
+            "parabola.chain.operation": "get_ledger",
+          },
+          syncSpan.context,
+          () => reader.getLedger(cursorSequence),
+        );
+        if (!cursorLedger) {
+          throw new IndexerCursorError(
+            `Cursor ledger ${cursorSequence} for ${stream} was not found on ${options.network}`,
+          );
+        }
+        if (
+          normalizeLedgerHash(cursorLedger.hash).toLowerCase() !==
+          existing.blockHash.toLowerCase()
+        ) {
+          throw new IndexerCursorError(
+            `Cursor ledger ${cursorSequence} for ${stream} no longer matches the canonical ledger`,
+          );
+        }
+
+        if (cursorSequence === tip) {
+          return {
+            summary: emptySummary(),
+            fromLedger: tip + 1,
+            toLedger: tip,
+            cursor: existing,
+          };
+        }
+        fromLedger = cursorSequence + 1;
+      }
+
+      const summary = await index(store, {
+        network: options.network,
+        startLedger: fromLedger,
+        endLedger: tip,
+        rpcUrl: options.rpcUrl,
+        reader: options.eventReader,
+        tracer: options.tracer,
+        parentTraceContext: syncSpan.context,
+      });
+
+      const tipLedger = await runInSpan(
+        options.tracer,
+        "parabola.chain.read",
+        {
+          "parabola.chain": "stellar",
+          "parabola.network": options.network,
+          "parabola.chain.operation": "get_ledger",
+        },
+        syncSpan.context,
+        () => reader.getLedger(tip),
+      );
+      if (!tipLedger) {
+        throw new IndexerCursorError(
+          `Tip ledger ${tip} for ${stream} was not found on ${options.network}`,
+        );
+      }
+
+      const cursor: IndexerCursor = {
+        stream,
+        blockNumber: BigInt(tip),
+        blockHash: normalizeLedgerHash(tipLedger.hash),
+        updatedAt: Date.now(),
       };
-    }
-    fromLedger = cursorSequence + 1;
-  }
+      await options.cursorStore.put(cursor);
 
-  const summary = await index(store, {
-    network: options.network,
-    startLedger: fromLedger,
-    endLedger: tip,
-    rpcUrl: options.rpcUrl,
-    reader: options.eventReader,
-  });
-
-  const tipLedger = await reader.getLedger(tip);
-  if (!tipLedger) {
-    throw new IndexerCursorError(
-      `Tip ledger ${tip} for ${stream} was not found on ${options.network}`,
-    );
-  }
-
-  const cursor: IndexerCursor = {
-    stream,
-    blockNumber: BigInt(tip),
-    blockHash: normalizeLedgerHash(tipLedger.hash),
-    updatedAt: Date.now(),
-  };
-  await options.cursorStore.put(cursor);
-
-  return {
-    summary,
-    fromLedger,
-    toLedger: tip,
-    cursor,
-  };
+      return {
+        summary,
+        fromLedger,
+        toLedger: tip,
+        cursor,
+      };
+    },
+  );
 }
 
 export async function syncStellarBurns(

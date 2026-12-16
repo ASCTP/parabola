@@ -34,7 +34,8 @@ import {
 } from "./indexer/stellar-sync.js";
 import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
-import { defaultSettlementDependencies } from "./providers/default.js";
+import type { SettlementTracer } from "./observability.js";
+import { createDefaultSettlementDependencies } from "./providers/default.js";
 import type {
   ResolveBurnParams,
   ResolvedBurn,
@@ -53,6 +54,7 @@ export {
 
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  tracer?: SettlementTracer;
 }
 
 export interface SettlementRuntime {
@@ -78,12 +80,17 @@ export function createSettlementRuntime(
   store: TransferStore,
   options: SettlementRuntimeOptions = {},
 ): SettlementRuntime {
+  const tracer = options.tracer;
   const kernel =
-    options.kernel ?? createSettlementKernel(defaultSettlementDependencies);
+    options.kernel ??
+    createSettlementKernel(createDefaultSettlementDependencies({ tracer }));
 
   return {
     execute(params, executeOptions) {
-      return executeTransfer(kernel, store, params, executeOptions);
+      return executeTransfer(kernel, store, params, {
+        tracer,
+        ...executeOptions,
+      });
     },
     reconcile(reconcileOptions) {
       return reconcileTransfer(store, reconcileOptions);
@@ -92,28 +99,28 @@ export function createSettlementRuntime(
       return kernel.resolveBurn(params);
     },
     indexArcBurns(indexOptions) {
-      return indexArcBurns(store, indexOptions);
+      return indexArcBurns(store, { tracer, ...indexOptions });
     },
     indexArcMints(indexOptions) {
-      return indexArcMints(store, indexOptions);
+      return indexArcMints(store, { tracer, ...indexOptions });
     },
     indexStellarBurns(indexOptions) {
-      return indexStellarBurns(store, indexOptions);
+      return indexStellarBurns(store, { tracer, ...indexOptions });
     },
     indexStellarMints(indexOptions) {
-      return indexStellarMints(store, indexOptions);
+      return indexStellarMints(store, { tracer, ...indexOptions });
     },
     syncArcBurns(syncOptions) {
-      return syncArcBurns(store, syncOptions);
+      return syncArcBurns(store, { tracer, ...syncOptions });
     },
     syncArcMints(syncOptions) {
-      return syncArcMints(store, syncOptions);
+      return syncArcMints(store, { tracer, ...syncOptions });
     },
     syncStellarBurns(syncOptions) {
-      return syncStellarBurns(store, syncOptions);
+      return syncStellarBurns(store, { tracer, ...syncOptions });
     },
     syncStellarMints(syncOptions) {
-      return syncStellarMints(store, syncOptions);
+      return syncStellarMints(store, { tracer, ...syncOptions });
     },
   };
 }

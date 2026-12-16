@@ -1,4 +1,5 @@
 import type { TransferPhase } from "../kernel/state.js";
+import type { TraceContext } from "../observability.js";
 import type {
   ChainId,
   Network,
@@ -23,6 +24,8 @@ export interface TransferRecord {
   mintTxHash?: string;
   error?: string;
   result?: TransferResult;
+  /** Trace context captured when the transfer started so resumed workers continue the same trace. */
+  traceContext?: TraceContext;
   createdAt: number;
   updatedAt: number;
 }

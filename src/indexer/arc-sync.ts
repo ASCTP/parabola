@@ -2,6 +2,11 @@ import { BlockNotFoundError, createPublicClient, http, type Hex } from "viem";
 import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { arcConfig } from "../constants.js";
 import type { TransferStore } from "../execution/contracts.js";
+import {
+  runInSpan,
+  type SettlementTracer,
+  type TraceContext,
+} from "../observability.js";
 import type { Network } from "../types.js";
 import { indexArcBurns } from "./arc-burns.js";
 import { indexArcMints } from "./arc-mints.js";
@@ -27,6 +32,8 @@ export interface ArcSyncOptions {
   cursorStore: IndexerCursorStore;
   stream?: string;
   reader?: ArcBlockReader;
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
 }
 
 export interface ArcSyncResult {
@@ -101,101 +108,147 @@ async function syncArcIndexer(
     throw new RangeError("reorgWindow must not be negative");
   }
 
-  const reader =
-    options.reader ?? arcBlockReader(options.network, options.rpcUrl);
-  const latest = await reader.getBlockNumber();
-  const tip = latest - BigInt(options.confirmations);
-  if (tip < options.startBlock) {
-    return {
-      summary: emptySummary(),
-      fromBlock: options.startBlock,
-      toBlock: tip,
-      rewound: false,
-    };
-  }
-
-  const existing = await options.cursorStore.get(stream);
-  let fromBlock = options.startBlock;
-  let rewound = false;
-
-  if (existing) {
-    if (existing.blockNumber > tip) {
-      fromBlock = rewindFrom(
-        existing,
-        options.reorgWindow ?? 0n,
-        options.startBlock,
+  return runInSpan(
+    options.tracer,
+    "parabola.indexer.sync",
+    {
+      "parabola.chain": "arc",
+      "parabola.network": options.network,
+      "parabola.indexer.stream": stream,
+    },
+    options.parentTraceContext,
+    async (syncSpan) => {
+      const reader =
+        options.reader ?? arcBlockReader(options.network, options.rpcUrl);
+      const latest = await runInSpan(
+        options.tracer,
+        "parabola.chain.read",
+        {
+          "parabola.chain": "arc",
+          "parabola.network": options.network,
+          "parabola.chain.operation": "get_block_number",
+        },
+        syncSpan.context,
+        () => reader.getBlockNumber(),
       );
-      if (fromBlock > tip) {
-        fromBlock = tip;
-      }
-      rewound = true;
-    } else {
-      const cursorBlock = await reader.getBlock(existing.blockNumber);
-      if (!cursorBlock) {
-        throw new IndexerCursorError(
-          `Cursor block ${existing.blockNumber} for ${stream} was not found on ${options.network}`,
-        );
-      }
-      if (cursorBlock.hash.toLowerCase() !== existing.blockHash.toLowerCase()) {
-        fromBlock = rewindFrom(
-          existing,
-          options.reorgWindow ?? 0n,
-          options.startBlock,
-        );
-        rewound = true;
-      } else if (existing.blockNumber === tip) {
+      const tip = latest - BigInt(options.confirmations);
+      if (tip < options.startBlock) {
         return {
           summary: emptySummary(),
-          fromBlock: tip + 1n,
+          fromBlock: options.startBlock,
           toBlock: tip,
-          cursor: existing,
           rewound: false,
         };
-      } else {
-        fromBlock = existing.blockNumber + 1n;
       }
-    }
-  }
 
-  if (fromBlock > tip) {
-    return {
-      summary: emptySummary(),
-      fromBlock,
-      toBlock: tip,
-      cursor: existing,
-      rewound,
-    };
-  }
+      const existing = await options.cursorStore.get(stream);
+      let fromBlock = options.startBlock;
+      let rewound = false;
 
-  const summary = await index(store, {
-    network: options.network,
-    fromBlock,
-    toBlock: tip,
-    rpcUrl: options.rpcUrl,
-  });
+      if (existing) {
+        if (existing.blockNumber > tip) {
+          fromBlock = rewindFrom(
+            existing,
+            options.reorgWindow ?? 0n,
+            options.startBlock,
+          );
+          if (fromBlock > tip) {
+            fromBlock = tip;
+          }
+          rewound = true;
+        } else {
+          const cursorBlock = await runInSpan(
+            options.tracer,
+            "parabola.chain.read",
+            {
+              "parabola.chain": "arc",
+              "parabola.network": options.network,
+              "parabola.chain.operation": "get_block",
+            },
+            syncSpan.context,
+            () => reader.getBlock(existing.blockNumber),
+          );
+          if (!cursorBlock) {
+            throw new IndexerCursorError(
+              `Cursor block ${existing.blockNumber} for ${stream} was not found on ${options.network}`,
+            );
+          }
+          if (
+            cursorBlock.hash.toLowerCase() !== existing.blockHash.toLowerCase()
+          ) {
+            fromBlock = rewindFrom(
+              existing,
+              options.reorgWindow ?? 0n,
+              options.startBlock,
+            );
+            rewound = true;
+          } else if (existing.blockNumber === tip) {
+            return {
+              summary: emptySummary(),
+              fromBlock: tip + 1n,
+              toBlock: tip,
+              cursor: existing,
+              rewound: false,
+            };
+          } else {
+            fromBlock = existing.blockNumber + 1n;
+          }
+        }
+      }
 
-  const tipBlock = await reader.getBlock(tip);
-  if (!tipBlock) {
-    throw new IndexerCursorError(
-      `Tip block ${tip} for ${stream} was not found on ${options.network}`,
-    );
-  }
+      if (fromBlock > tip) {
+        return {
+          summary: emptySummary(),
+          fromBlock,
+          toBlock: tip,
+          cursor: existing,
+          rewound,
+        };
+      }
 
-  const cursor: IndexerCursor = {
-    stream,
-    blockNumber: tip,
-    blockHash: tipBlock.hash,
-    updatedAt: Date.now(),
-  };
-  await options.cursorStore.put(cursor);
+      const summary = await index(store, {
+        network: options.network,
+        fromBlock,
+        toBlock: tip,
+        rpcUrl: options.rpcUrl,
+        tracer: options.tracer,
+        parentTraceContext: syncSpan.context,
+      });
 
-  return {
-    summary,
-    fromBlock,
-    toBlock: tip,
-    cursor,
-    rewound,
-  };
+      const tipBlock = await runInSpan(
+        options.tracer,
+        "parabola.chain.read",
+        {
+          "parabola.chain": "arc",
+          "parabola.network": options.network,
+          "parabola.chain.operation": "get_block",
+        },
+        syncSpan.context,
+        () => reader.getBlock(tip),
+      );
+      if (!tipBlock) {
+        throw new IndexerCursorError(
+          `Tip block ${tip} for ${stream} was not found on ${options.network}`,
+        );
+      }
+
+      const cursor: IndexerCursor = {
+        stream,
+        blockNumber: tip,
+        blockHash: tipBlock.hash,
+        updatedAt: Date.now(),
+      };
+      await options.cursorStore.put(cursor);
+
+      return {
+        summary,
+        fromBlock,
+        toBlock: tip,
+        cursor,
+        rewound,
+      };
+    },
+  );
 }
 
 export async function syncArcBurns(

@@ -1,3 +1,5 @@
+import { randomBytes } from "node:crypto";
+
 export type MetricKind = "counter" | "gauge" | "histogram";
 
 export type MetricLabels = Record<string, string>;
@@ -432,5 +434,347 @@ export class MemoryLogger implements SettlementLogger {
 
   reset(): void {
     this.records.length = 0;
+  }
+}
+
+export type SpanAttributeValue = string | number | boolean;
+
+export type SpanAttributes = Record<string, SpanAttributeValue>;
+
+export interface TraceContext {
+  traceId: string;
+  spanId: string;
+  traceFlags?: number;
+  traceState?: string;
+}
+
+export interface SettlementSpan {
+  readonly context: TraceContext;
+  setAttribute(key: string, value: SpanAttributeValue): void;
+  recordError(error: unknown): void;
+  end(): void;
+  inject(headers: Record<string, string>): void;
+  toTraceparent(): string;
+}
+
+export interface SettlementTracer {
+  startSpan(
+    name: string,
+    attributes?: SpanAttributes,
+    parent?: TraceContext | SettlementSpan,
+  ): SettlementSpan;
+  inject?(context: TraceContext, headers: Record<string, string>): void;
+  extract?(
+    headers: Record<string, string | undefined>,
+  ): TraceContext | undefined;
+}
+
+export interface RecordedSpan {
+  name: string;
+  context: TraceContext;
+  parentSpanId?: string;
+  attributes: SpanAttributes;
+  errors: string[];
+  startedAt: number;
+  endedAt?: number;
+  ended: boolean;
+}
+
+const TRACE_ID_RE = /^[0-9a-f]{32}$/;
+const SPAN_ID_RE = /^[0-9a-f]{16}$/;
+const ZERO_TRACE_ID = "00000000000000000000000000000000";
+const ZERO_SPAN_ID = "0000000000000000";
+const TRACEPARENT_RE =
+  /^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})$/;
+
+const SENSITIVE_KEY_RE =
+  /(secret|private|password|passwd|token|authorization|cookie|signature|mnemonic|seed|api[_-]?key|signer)/i;
+const ALLOWED_KEY_SUFFIX_RE = /idempotency[_-]?key$/i;
+const STELLAR_SECRET_RE = /\bS[A-Z2-7]{55}\b/;
+const BEARER_VALUE_RE = /^\s*bearer\s+\S+/i;
+
+export function isValidTraceContext(
+  context: TraceContext | undefined,
+): context is TraceContext {
+  if (!context) {
+    return false;
+  }
+  const traceId = context.traceId.toLowerCase();
+  const spanId = context.spanId.toLowerCase();
+  return (
+    TRACE_ID_RE.test(traceId) &&
+    traceId !== ZERO_TRACE_ID &&
+    SPAN_ID_RE.test(spanId) &&
+    spanId !== ZERO_SPAN_ID
+  );
+}
+
+export function formatTraceparent(context: TraceContext): string {
+  if (!isValidTraceContext(context)) {
+    return "";
+  }
+  const flags = (context.traceFlags ?? 1) & 0xff;
+  const flagsHex = flags.toString(16).padStart(2, "0");
+  return `00-${context.traceId.toLowerCase()}-${context.spanId.toLowerCase()}-${flagsHex}`;
+}
+
+export function parseTraceparent(header: string): TraceContext | undefined {
+  const match = TRACEPARENT_RE.exec(header.trim().toLowerCase());
+  if (!match) {
+    return undefined;
+  }
+  const version = match[1] as string;
+  const traceId = match[2] as string;
+  const spanId = match[3] as string;
+  const flagsHex = match[4] as string;
+  if (
+    version === "ff" ||
+    traceId === ZERO_TRACE_ID ||
+    spanId === ZERO_SPAN_ID
+  ) {
+    return undefined;
+  }
+  return {
+    traceId,
+    spanId,
+    traceFlags: Number.parseInt(flagsHex, 16),
+  };
+}
+
+export function injectTraceContext(
+  context: TraceContext | undefined,
+  headers: Record<string, string>,
+): Record<string, string> {
+  if (!isValidTraceContext(context)) {
+    return headers;
+  }
+  const traceparent = formatTraceparent(context);
+  if (traceparent) {
+    headers.traceparent = traceparent;
+  }
+  if (context.traceState) {
+    headers.tracestate = context.traceState;
+  }
+  return headers;
+}
+
+export function extractTraceContext(
+  headers: Record<string, string | undefined>,
+): TraceContext | undefined {
+  let traceparent: string | undefined;
+  let traceState: string | undefined;
+  for (const [key, value] of Object.entries(headers)) {
+    if (value === undefined) {
+      continue;
+    }
+    const lower = key.toLowerCase();
+    if (lower === "traceparent") {
+      traceparent = value;
+    } else if (lower === "tracestate") {
+      traceState = value;
+    }
+  }
+  if (!traceparent) {
+    return undefined;
+  }
+  const parsed = parseTraceparent(traceparent);
+  if (!parsed) {
+    return undefined;
+  }
+  return traceState ? { ...parsed, traceState } : parsed;
+}
+
+export function isSensitiveAttributeKey(key: string): boolean {
+  if (ALLOWED_KEY_SUFFIX_RE.test(key)) {
+    return false;
+  }
+  return SENSITIVE_KEY_RE.test(key);
+}
+
+function isSensitiveAttributeValue(value: SpanAttributeValue): boolean {
+  if (typeof value !== "string") {
+    return false;
+  }
+  return STELLAR_SECRET_RE.test(value) || BEARER_VALUE_RE.test(value);
+}
+
+export function sanitizeSpanAttribute(
+  key: string,
+  value: SpanAttributeValue,
+): SpanAttributeValue | undefined {
+  if (isSensitiveAttributeKey(key) || isSensitiveAttributeValue(value)) {
+    return undefined;
+  }
+  return value;
+}
+
+export function sanitizeSpanAttributes(
+  attributes: SpanAttributes | undefined,
+): SpanAttributes {
+  if (!attributes) {
+    return {};
+  }
+  const clean: SpanAttributes = {};
+  for (const [key, value] of Object.entries(attributes)) {
+    const safe = sanitizeSpanAttribute(key, value);
+    if (safe !== undefined) {
+      clean[key] = safe;
+    }
+  }
+  return clean;
+}
+
+export function resolveParentContext(
+  parent: TraceContext | SettlementSpan | undefined,
+): TraceContext | undefined {
+  if (!parent) {
+    return undefined;
+  }
+  const candidate = "context" in parent ? parent.context : parent;
+  return isValidTraceContext(candidate) ? { ...candidate } : undefined;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function randomHex(bytes: number): string {
+  let hex = randomBytes(bytes).toString("hex");
+  while (/^0+$/.test(hex)) {
+    hex = randomBytes(bytes).toString("hex");
+  }
+  return hex;
+}
+
+const NOOP_CONTEXT: TraceContext = Object.freeze({
+  traceId: ZERO_TRACE_ID,
+  spanId: ZERO_SPAN_ID,
+  traceFlags: 0,
+});
+
+export const noopSpan: SettlementSpan = {
+  context: NOOP_CONTEXT,
+  setAttribute() {},
+  recordError() {},
+  end() {},
+  inject() {},
+  toTraceparent() {
+    return "";
+  },
+};
+
+export const noopTracer: SettlementTracer = {
+  startSpan() {
+    return noopSpan;
+  },
+  inject(context, headers) {
+    injectTraceContext(context, headers);
+  },
+  extract(headers) {
+    return extractTraceContext(headers);
+  },
+};
+
+export class MemoryTracer implements SettlementTracer {
+  private readonly recorded: RecordedSpan[] = [];
+
+  startSpan(
+    name: string,
+    attributes?: SpanAttributes,
+    parent?: TraceContext | SettlementSpan,
+  ): SettlementSpan {
+    const parentContext = resolveParentContext(parent);
+    const context: TraceContext = {
+      traceId: parentContext?.traceId ?? randomHex(16),
+      spanId: randomHex(8),
+      traceFlags: parentContext?.traceFlags ?? 1,
+      ...(parentContext?.traceState
+        ? { traceState: parentContext.traceState }
+        : {}),
+    };
+    const entry: RecordedSpan = {
+      name,
+      context: { ...context },
+      ...(parentContext ? { parentSpanId: parentContext.spanId } : {}),
+      attributes: sanitizeSpanAttributes(attributes),
+      errors: [],
+      startedAt: Date.now(),
+      ended: false,
+    };
+    this.recorded.push(entry);
+
+    return {
+      context: { ...context },
+      setAttribute(key, value) {
+        if (entry.ended) {
+          return;
+        }
+        const safe = sanitizeSpanAttribute(key, value);
+        if (safe !== undefined) {
+          entry.attributes[key] = safe;
+        }
+      },
+      recordError(error) {
+        if (entry.ended) {
+          return;
+        }
+        entry.errors.push(errorMessage(error));
+      },
+      end() {
+        if (entry.ended) {
+          return;
+        }
+        entry.ended = true;
+        entry.endedAt = Date.now();
+      },
+      inject(headers) {
+        injectTraceContext(context, headers);
+      },
+      toTraceparent() {
+        return formatTraceparent(context);
+      },
+    };
+  }
+
+  inject(context: TraceContext, headers: Record<string, string>): void {
+    injectTraceContext(context, headers);
+  }
+
+  extract(
+    headers: Record<string, string | undefined>,
+  ): TraceContext | undefined {
+    return extractTraceContext(headers);
+  }
+
+  snapshot(): RecordedSpan[] {
+    return this.recorded.map((span) => ({
+      ...span,
+      context: { ...span.context },
+      attributes: { ...span.attributes },
+      errors: [...span.errors],
+    }));
+  }
+
+  reset(): void {
+    this.recorded.length = 0;
+  }
+}
+
+export async function runInSpan<T>(
+  tracer: SettlementTracer | undefined,
+  name: string,
+  attributes: SpanAttributes | undefined,
+  parent: TraceContext | SettlementSpan | undefined,
+  fn: (span: SettlementSpan) => Promise<T>,
+): Promise<T> {
+  const activeTracer = tracer ?? noopTracer;
+  const span = activeTracer.startSpan(name, attributes, parent);
+  try {
+    return await fn(span);
+  } catch (err) {
+    span.recordError(err);
+    throw err;
+  } finally {
+    span.end();
   }
 }
