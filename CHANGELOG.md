@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - A pluggable webhook transport contract at `@asctp/parabola/webhooks`. `WebhookTransport` separates event delivery and destination validation from scheduling, signing, retries, and dead-letter replay, while `HttpWebhookTransport` and `defaultWebhookTransports()` preserve the default `http` transport and `WebhookFetch` injection. Endpoints can select a transport via `transport` (default `"http"`), and `WebhookDispatcher` and `WebhookEndpointManager` accept a `transports` registry.
+- OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
 

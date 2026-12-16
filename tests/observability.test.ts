@@ -1,9 +1,17 @@
 import { describe, expect, it } from "vitest";
 import {
+  createOpenTelemetryMetrics,
   JsonLogger,
   MemoryLogger,
   MemoryMetrics,
   noopMetrics,
+  OpenTelemetryMetrics,
+  type OtelAttributes,
+  type OtelMeter,
+  type OtelMetricOptions,
+  type OtelObservableCallback,
+  PARABOLA_METRIC_DEFINITIONS,
+  RECOMMENDED_HISTOGRAM_BOUNDARIES,
 } from "../src/observability.js";
 
 describe("memory metrics", () => {
@@ -101,6 +109,288 @@ describe("logging", () => {
       noopMetrics.counter("requests");
       noopMetrics.gauge("inflight", 1);
       noopMetrics.histogram("latency_ms", 1);
+    }).not.toThrow();
+  });
+});
+
+interface RecordedInstrument {
+  kind: "counter" | "histogram" | "observableGauge";
+  name: string;
+  options?: OtelMetricOptions;
+}
+
+interface RecordedPoint {
+  name: string;
+  value: number;
+  attributes?: OtelAttributes;
+}
+
+function createFakeMeter(): {
+  meter: OtelMeter;
+  instruments: RecordedInstrument[];
+  counterAdds: RecordedPoint[];
+  histogramRecords: RecordedPoint[];
+  collectGauges(): RecordedPoint[];
+  activeCallbacks(): number;
+} {
+  const instruments: RecordedInstrument[] = [];
+  const counterAdds: RecordedPoint[] = [];
+  const histogramRecords: RecordedPoint[] = [];
+  const callbacks = new Map<string, Set<OtelObservableCallback>>();
+
+  const meter: OtelMeter = {
+    createCounter(name, options) {
+      instruments.push({ kind: "counter", name, options });
+      return {
+        add(value, attributes) {
+          counterAdds.push({ name, value, attributes });
+        },
+      };
+    },
+    createHistogram(name, options) {
+      instruments.push({ kind: "histogram", name, options });
+      return {
+        record(value, attributes) {
+          histogramRecords.push({ name, value, attributes });
+        },
+      };
+    },
+    createObservableGauge(name, options) {
+      instruments.push({ kind: "observableGauge", name, options });
+      const registered = new Set<OtelObservableCallback>();
+      callbacks.set(name, registered);
+      return {
+        addCallback(callback) {
+          registered.add(callback);
+        },
+        removeCallback(callback) {
+          registered.delete(callback);
+        },
+      };
+    },
+  };
+
+  return {
+    meter,
+    instruments,
+    counterAdds,
+    histogramRecords,
+    collectGauges() {
+      const observations: RecordedPoint[] = [];
+      for (const [name, set] of callbacks.entries()) {
+        for (const callback of set) {
+          callback({
+            observe(value, attributes) {
+              observations.push({ name, value, attributes });
+            },
+          });
+        }
+      }
+      return observations;
+    },
+    activeCallbacks() {
+      let total = 0;
+      for (const set of callbacks.values()) {
+        total += set.size;
+      }
+      return total;
+    },
+  };
+}
+
+describe("OpenTelemetry metrics adapter", () => {
+  it("maps known Parabola metrics with units, descriptions, and boundaries", () => {
+    const fake = createFakeMeter();
+    const metrics = createOpenTelemetryMetrics(fake.meter);
+
+    metrics.counter("parabola_api_requests_total", 1, {
+      method: "GET",
+      route: "/health",
+      status: "200",
+    });
+    metrics.counter("parabola_api_requests_total", 2, {
+      method: "POST",
+      route: "/sync/:chain/:kind",
+      status: "200",
+    });
+    metrics.histogram("parabola_api_request_duration_ms", 18, {
+      method: "GET",
+      route: "/health",
+      status: "200",
+    });
+    metrics.histogram("parabola_api_request_duration_ms", 42, {
+      method: "POST",
+      route: "/sync/:chain/:kind",
+      status: "200",
+    });
+    metrics.counter("parabola_store_requests_total", undefined, {
+      method: "GET",
+      route: "/transfers",
+      status: "200",
+    });
+    metrics.histogram("parabola_store_request_duration_ms", 7, {
+      method: "GET",
+      route: "/transfers",
+      status: "200",
+    });
+    metrics.counter("parabola_indexer_task_total", 1, {
+      task: "arc-burns",
+      status: "ok",
+    });
+    metrics.histogram("parabola_indexer_task_duration_ms", 220, {
+      task: "arc-burns",
+    });
+    metrics.counter("parabola_indexer_cycle_total", 1, { status: "ok" });
+    metrics.histogram("parabola_indexer_cycle_duration_ms", 310);
+    metrics.counter("parabola_webhook_enqueued_total", 1, {
+      event_type: "transfer.minted",
+      endpoint_id: "orders",
+    });
+    metrics.counter("parabola_webhook_delivery_attempt_total", 1, {
+      outcome: "delivered",
+    });
+    metrics.counter("parabola_webhook_delivery_total", 1, {
+      outcome: "delivered",
+    });
+    metrics.histogram("parabola_webhook_delivery_duration_ms", 95, {
+      outcome: "delivered",
+    });
+    metrics.counter("parabola_webhook_replay_total", 1, {
+      endpoint_id: "orders",
+    });
+
+    expect(fake.instruments).toHaveLength(
+      Object.keys(PARABOLA_METRIC_DEFINITIONS).length,
+    );
+    expect(fake.instruments[0]).toEqual({
+      kind: "counter",
+      name: "parabola_api_requests_total",
+      options: {
+        unit: "{request}",
+        description:
+          "Total HTTP requests handled by the Parabola operations API.",
+      },
+    });
+    expect(fake.instruments[1]).toEqual({
+      kind: "histogram",
+      name: "parabola_api_request_duration_ms",
+      options: {
+        unit: "ms",
+        description:
+          "Duration of HTTP requests handled by the Parabola operations API.",
+        advice: {
+          explicitBucketBoundaries: [
+            ...RECOMMENDED_HISTOGRAM_BOUNDARIES.apiRequestDurationMs,
+          ],
+        },
+      },
+    });
+    expect(fake.counterAdds).toHaveLength(9);
+    expect(fake.counterAdds[0]).toEqual({
+      name: "parabola_api_requests_total",
+      value: 1,
+      attributes: { method: "GET", route: "/health", status: "200" },
+    });
+    expect(fake.counterAdds[2]).toEqual({
+      name: "parabola_store_requests_total",
+      value: 1,
+      attributes: { method: "GET", route: "/transfers", status: "200" },
+    });
+    expect(fake.histogramRecords).toHaveLength(6);
+  });
+
+  it("bridges gauge calls through observable gauges reporting latest values", () => {
+    const fake = createFakeMeter();
+    const metrics = new OpenTelemetryMetrics(fake.meter, {
+      definitions: {
+        parabola_inflight_transfers: {
+          name: "parabola_inflight_transfers",
+          kind: "gauge",
+          unit: "{transfer}",
+          description: "Transfers currently in progress.",
+        },
+      },
+    });
+
+    const mutableLabels = { network: "mainnet", chain: "arc" };
+    metrics.gauge("parabola_inflight_transfers", 3, mutableLabels);
+    mutableLabels.chain = "stellar";
+    metrics.gauge("parabola_inflight_transfers", 7, {
+      chain: "arc",
+      network: "mainnet",
+    });
+    metrics.gauge("parabola_inflight_transfers", 2, {
+      network: "testnet",
+      chain: "stellar",
+    });
+    metrics.gauge("custom_unlabeled_gauge", 99);
+
+    expect(fake.instruments).toEqual([
+      {
+        kind: "observableGauge",
+        name: "parabola_inflight_transfers",
+        options: {
+          unit: "{transfer}",
+          description: "Transfers currently in progress.",
+        },
+      },
+      {
+        kind: "observableGauge",
+        name: "custom_unlabeled_gauge",
+        options: undefined,
+      },
+    ]);
+
+    expect(fake.collectGauges()).toEqual([
+      {
+        name: "parabola_inflight_transfers",
+        value: 7,
+        attributes: { chain: "arc", network: "mainnet" },
+      },
+      {
+        name: "parabola_inflight_transfers",
+        value: 2,
+        attributes: { network: "testnet", chain: "stellar" },
+      },
+      {
+        name: "custom_unlabeled_gauge",
+        value: 99,
+        attributes: undefined,
+      },
+    ]);
+
+    expect(fake.activeCallbacks()).toBe(2);
+    metrics.dispose();
+    expect(fake.activeCallbacks()).toBe(0);
+    expect(fake.collectGauges()).toEqual([]);
+  });
+
+  it("works with the real @opentelemetry/api package when installed", async () => {
+    const packageName = "@opentelemetry/api";
+    let otelApi: { metrics: { getMeter(name: string): OtelMeter } } | undefined;
+    try {
+      otelApi = (await import(packageName)) as {
+        metrics: { getMeter(name: string): OtelMeter };
+      };
+    } catch {
+      return;
+    }
+
+    const meter = otelApi.metrics.getMeter("@asctp/parabola");
+    const adapter = createOpenTelemetryMetrics(meter);
+    expect(() => {
+      adapter.counter("parabola_api_requests_total", 1, {
+        method: "GET",
+        route: "/health",
+        status: "200",
+      });
+      adapter.histogram("parabola_api_request_duration_ms", 12, {
+        method: "GET",
+        route: "/health",
+        status: "200",
+      });
+      adapter.gauge("parabola_inflight_transfers", 1, { network: "testnet" });
+      adapter.dispose();
     }).not.toThrow();
   });
 });
