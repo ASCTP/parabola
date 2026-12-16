@@ -6,6 +6,14 @@ import type {
   TransferRunOptions,
 } from "../kernel/contracts.js";
 import { TransferProgressError } from "../kernel/errors.js";
+import {
+  isValidTraceContext,
+  noopTracer,
+  runInSpan,
+  type SettlementTracer,
+  type SpanAttributes,
+  type TraceContext,
+} from "../observability.js";
 import type {
   CompleteMintParams,
   TransferParams,
@@ -26,6 +34,34 @@ export interface ExecuteTransferOptions {
   idempotencyKey: string;
   owner?: string;
   leaseMs?: number;
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
+}
+
+function recordTraceAttributes(
+  record: Pick<
+    TransferRecord,
+    "from" | "to" | "network" | "idempotencyKey" | "burnTxHash" | "mintTxHash"
+  >,
+  extra?: SpanAttributes,
+): SpanAttributes {
+  const attributes: SpanAttributes = {
+    "parabola.route": `${record.from}->${record.to}`,
+    "parabola.from": record.from,
+    "parabola.to": record.to,
+    "parabola.network": record.network,
+    "parabola.idempotency_key": record.idempotencyKey,
+  };
+  if (record.burnTxHash) {
+    attributes["parabola.tx.burn"] = record.burnTxHash;
+  }
+  if (record.mintTxHash) {
+    attributes["parabola.tx.mint"] = record.mintTxHash;
+  }
+  if (extra) {
+    Object.assign(attributes, extra);
+  }
+  return attributes;
 }
 
 export interface ExecuteTransferOutcome {
@@ -195,63 +231,85 @@ async function resumeTransfer(
   params: TransferParams,
   owner: string,
   leaseMs: number,
+  tracer: SettlementTracer,
+  parentTraceContext?: TraceContext,
 ): Promise<ExecuteTransferOutcome> {
   const destinationSigner = params.options?.destinationSigner;
   if (!destinationSigner) {
     throw new TransferConflictError("recoverable", record);
   }
 
-  const resumeParams = {
-    from: record.from,
-    to: record.to,
-    burnTxHash: record.burnTxHash,
-    network: record.network,
-    signer: destinationSigner,
-    options: params.options,
-  } as unknown as CompleteMintParams;
+  const resumeParent = record.traceContext ?? parentTraceContext;
+  return runInSpan(
+    tracer,
+    "parabola.transfer.resume",
+    recordTraceAttributes(record, { "parabola.transfer.resumed": true }),
+    resumeParent,
+    async (span) => {
+      const spanContext = isValidTraceContext(span.context)
+        ? span.context
+        : record.traceContext;
+      if (!record.traceContext && spanContext) {
+        record.traceContext = spanContext;
+      }
 
-  let completed: Awaited<ReturnType<typeof kernel.completeMint>>;
-  try {
-    completed = await kernel.completeMint(resumeParams, {
-      onProgress: progressWriter(store, record, owner, leaseMs),
-    });
-  } catch (err) {
-    rethrowProgressError(err, record);
-    record.phase = "recoverable";
-    record.error = err instanceof Error ? err.message : String(err);
-    record.updatedAt = Date.now();
-    await persistFailure(store, record);
-    throw err;
-  }
+      const resumeParams = {
+        from: record.from,
+        to: record.to,
+        burnTxHash: record.burnTxHash,
+        network: record.network,
+        signer: destinationSigner,
+        options: params.options,
+      } as unknown as CompleteMintParams;
 
-  const result: TransferResult = {
-    status: "success",
-    transferMode: record.transferMode ?? "standard",
-    burnTxHash: record.burnTxHash ?? "",
-    attestationHash: completed.attestationHash,
-    mintTxHash: completed.mintTxHash,
-    fee: record.fee ?? "0",
-    durationMs: Date.now() - record.createdAt,
-  };
-  record.phase = "minted";
-  record.attestationHash = completed.attestationHash;
-  record.mintTxHash = completed.mintTxHash;
-  record.result = result;
-  delete record.error;
-  record.updatedAt = Date.now();
+      let completed: Awaited<ReturnType<typeof kernel.completeMint>>;
+      try {
+        completed = await kernel.completeMint(resumeParams, {
+          onProgress: progressWriter(store, record, owner, leaseMs),
+          traceContext: spanContext,
+          idempotencyKey: record.idempotencyKey,
+        });
+      } catch (err) {
+        rethrowProgressError(err, record);
+        record.phase = "recoverable";
+        record.error = err instanceof Error ? err.message : String(err);
+        record.updatedAt = Date.now();
+        await persistFailure(store, record);
+        throw err;
+      }
 
-  try {
-    await store.put(record);
-  } catch (err) {
-    throw new TransferPersistenceError(
-      "Failed to persist recovered transfer state",
-      record,
-      result,
-      { cause: err },
-    );
-  }
+      const result: TransferResult = {
+        status: "success",
+        transferMode: record.transferMode ?? "standard",
+        burnTxHash: record.burnTxHash ?? "",
+        attestationHash: completed.attestationHash,
+        mintTxHash: completed.mintTxHash,
+        fee: record.fee ?? "0",
+        durationMs: Date.now() - record.createdAt,
+      };
+      record.phase = "minted";
+      record.attestationHash = completed.attestationHash;
+      record.mintTxHash = completed.mintTxHash;
+      record.result = result;
+      delete record.error;
+      record.updatedAt = Date.now();
+      span.setAttribute("parabola.tx.mint", completed.mintTxHash);
+      span.setAttribute("parabola.phase", record.phase);
 
-  return { record, result };
+      try {
+        await store.put(record);
+      } catch (err) {
+        throw new TransferPersistenceError(
+          "Failed to persist recovered transfer state",
+          record,
+          result,
+          { cause: err },
+        );
+      }
+
+      return { record, result };
+    },
+  );
 }
 
 async function resolveClaimedRecord(
@@ -261,6 +319,8 @@ async function resolveClaimedRecord(
   params: TransferParams,
   owner: string,
   leaseMs: number,
+  tracer: SettlementTracer,
+  parentTraceContext?: TraceContext,
 ): Promise<ExecuteTransferOutcome> {
   assertSameTransfer(record, params);
   const replayed = resultFromRecord(record);
@@ -268,7 +328,16 @@ async function resolveClaimedRecord(
     return replayTransfer(store, record, replayed);
   }
   if (isResumable(record)) {
-    return resumeTransfer(kernel, store, record, params, owner, leaseMs);
+    return resumeTransfer(
+      kernel,
+      store,
+      record,
+      params,
+      owner,
+      leaseMs,
+      tracer,
+      parentTraceContext,
+    );
   }
   if (record.phase === "recoverable") {
     throw new TransferConflictError("recoverable", record);
@@ -293,6 +362,7 @@ export async function executeTransfer(
   const leaseMs =
     options.leaseMs ??
     Math.max(DEFAULT_LEASE_MS, (params.options?.pollTimeout ?? 0) + 60_000);
+  const tracer = options.tracer ?? noopTracer;
 
   const observed = await store.get(idempotencyKey);
   if (observed) {
@@ -328,96 +398,128 @@ export async function executeTransfer(
         params,
         owner,
         leaseMs,
+        tracer,
+        options.parentTraceContext,
       );
     }
 
     const now = Date.now();
-    const record: TransferRecord = {
-      idempotencyKey,
-      phase: "planned",
-      from: params.from,
-      to: params.to,
-      network: params.network ?? "mainnet",
-      amount: params.amount,
-      recipient: params.recipient,
-      sourceAddress: sourceAddressFor(params),
-      createdAt: now,
-      updatedAt: now,
-    };
+    const network = params.network ?? "mainnet";
+    return await runInSpan(
+      tracer,
+      "parabola.transfer",
+      {
+        "parabola.route": `${params.from}->${params.to}`,
+        "parabola.from": params.from,
+        "parabola.to": params.to,
+        "parabola.network": network,
+        "parabola.idempotency_key": idempotencyKey,
+      },
+      options.parentTraceContext,
+      async (rootSpan) => {
+        const traceContext = isValidTraceContext(rootSpan.context)
+          ? rootSpan.context
+          : undefined;
+        const record: TransferRecord = {
+          idempotencyKey,
+          phase: "planned",
+          from: params.from,
+          to: params.to,
+          network,
+          amount: params.amount,
+          recipient: params.recipient,
+          sourceAddress: sourceAddressFor(params),
+          ...(traceContext ? { traceContext } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
 
-    if (!(await store.create(record))) {
-      const raced = await store.get(idempotencyKey);
-      if (!raced) {
-        throw new Error(
-          `Transfer ${idempotencyKey} disappeared from the store`,
-        );
-      }
-      return await resolveClaimedRecord(
-        kernel,
-        store,
-        raced,
-        params,
-        owner,
-        leaseMs,
-      );
-    }
-
-    record.phase = "burning";
-    record.updatedAt = Date.now();
-    try {
-      await store.put(record);
-    } catch (err) {
-      throw new TransferPersistenceError(
-        "Failed to persist transfer start",
-        record,
-        undefined,
-        { cause: err },
-      );
-    }
-
-    let result: TransferResult;
-    try {
-      result = await kernel.transfer(params, {
-        onProgress: progressWriter(store, record, owner, leaseMs),
-      });
-    } catch (err) {
-      rethrowProgressError(err, record);
-      if (err instanceof TransferError) {
-        record.phase = "recoverable";
-        record.burnTxHash = err.burnTxHash;
-        if (err.attestationHash !== undefined) {
-          record.attestationHash = err.attestationHash;
+        if (!(await store.create(record))) {
+          const raced = await store.get(idempotencyKey);
+          if (!raced) {
+            throw new Error(
+              `Transfer ${idempotencyKey} disappeared from the store`,
+            );
+          }
+          return await resolveClaimedRecord(
+            kernel,
+            store,
+            raced,
+            params,
+            owner,
+            leaseMs,
+            tracer,
+            options.parentTraceContext,
+          );
         }
-        record.error = err.message;
-      } else {
-        record.phase = "failed";
-        record.error = err instanceof Error ? err.message : String(err);
-      }
-      record.updatedAt = Date.now();
-      await persistFailure(store, record);
-      throw err;
-    }
 
-    record.phase = result.status === "success" ? "minted" : "pending";
-    record.result = result;
-    record.burnTxHash = result.burnTxHash;
-    record.attestationHash = result.attestationHash || undefined;
-    record.mintTxHash = result.mintTxHash || undefined;
-    record.updatedAt = Date.now();
-    delete record.error;
+        record.phase = "burning";
+        record.updatedAt = Date.now();
+        try {
+          await store.put(record);
+        } catch (err) {
+          throw new TransferPersistenceError(
+            "Failed to persist transfer start",
+            record,
+            undefined,
+            { cause: err },
+          );
+        }
 
-    try {
-      await store.put(record);
-    } catch (err) {
-      throw new TransferPersistenceError(
-        "Failed to persist completed transfer state",
-        record,
-        result,
-        { cause: err },
-      );
-    }
+        let result: TransferResult;
+        try {
+          result = await kernel.transfer(params, {
+            onProgress: progressWriter(store, record, owner, leaseMs),
+            traceContext,
+            idempotencyKey,
+          });
+        } catch (err) {
+          rethrowProgressError(err, record);
+          if (err instanceof TransferError) {
+            record.phase = "recoverable";
+            record.burnTxHash = err.burnTxHash;
+            rootSpan.setAttribute("parabola.tx.burn", err.burnTxHash);
+            if (err.attestationHash !== undefined) {
+              record.attestationHash = err.attestationHash;
+            }
+            record.error = err.message;
+          } else {
+            record.phase = "failed";
+            record.error = err instanceof Error ? err.message : String(err);
+          }
+          rootSpan.setAttribute("parabola.phase", record.phase);
+          record.updatedAt = Date.now();
+          await persistFailure(store, record);
+          throw err;
+        }
 
-    return { record, result };
+        record.phase = result.status === "success" ? "minted" : "pending";
+        record.result = result;
+        record.burnTxHash = result.burnTxHash;
+        record.attestationHash = result.attestationHash || undefined;
+        record.mintTxHash = result.mintTxHash || undefined;
+        record.updatedAt = Date.now();
+        delete record.error;
+        rootSpan.setAttribute("parabola.tx.burn", result.burnTxHash);
+        if (result.mintTxHash) {
+          rootSpan.setAttribute("parabola.tx.mint", result.mintTxHash);
+        }
+        rootSpan.setAttribute("parabola.phase", record.phase);
+
+        try {
+          await store.put(record);
+        } catch (err) {
+          throw new TransferPersistenceError(
+            "Failed to persist completed transfer state",
+            record,
+            result,
+            { cause: err },
+          );
+        }
+
+        return { record, result };
+      },
+    );
   } finally {
     await store.release(idempotencyKey, owner).catch(() => undefined);
   }

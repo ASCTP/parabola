@@ -1,5 +1,6 @@
 import type { rpc } from "@stellar/stellar-sdk";
 import type { ReconcileTransferOutcome } from "../execution/reconciler.js";
+import type { SettlementTracer, TraceContext } from "../observability.js";
 import type { Network } from "../types.js";
 
 export interface ArcBurnIndexOptions {
@@ -7,6 +8,8 @@ export interface ArcBurnIndexOptions {
   fromBlock: bigint;
   toBlock: bigint;
   rpcUrl?: string;
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
 }
 
 export interface StellarEventReader {
@@ -21,6 +24,8 @@ export interface StellarBurnIndexOptions {
   endLedger: number;
   rpcUrl?: string;
   reader?: StellarEventReader;
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
 }
 
 export interface ArcMintIndexOptions {
@@ -28,6 +33,8 @@ export interface ArcMintIndexOptions {
   fromBlock: bigint;
   toBlock: bigint;
   rpcUrl?: string;
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
 }
 
 export interface StellarMintIndexOptions {
@@ -36,6 +43,8 @@ export interface StellarMintIndexOptions {
   endLedger: number;
   rpcUrl?: string;
   reader?: StellarEventReader;
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
 }
 
 export interface IndexerSummary {

@@ -21,6 +21,7 @@ import type {
   FeeAdapter,
   SettlementDependencies,
 } from "../kernel/contracts.js";
+import type { SettlementTracer } from "../observability.js";
 import type {
   ArcSigner,
   ChainId,
@@ -170,53 +171,103 @@ const stellarChainAdapter: ChainAdapter = {
   },
 };
 
-const irisAttestationAdapter: AttestationAdapter = {
-  async read(request) {
-    const message = await getAttestation({
-      sourceDomain: domainFor(request.source),
-      transactionHash: request.transactionHash,
-      useSandbox: useSandbox(request.network),
-    });
-    return {
-      attestation: message.attestation,
-      message: message.message,
-      status: message.status,
-    };
-  },
+export interface DefaultSettlementDependenciesOptions {
+  tracer?: SettlementTracer;
+}
 
-  async poll(request) {
-    const message = await pollForAttestation({
-      sourceDomain: domainFor(request.source),
-      transactionHash: request.transactionHash,
-      useSandbox: useSandbox(request.network),
-      pollInterval: request.pollInterval,
-      pollTimeout: request.pollTimeout,
-    });
-    return {
-      attestation: message.attestation,
-      message: message.message,
-      status: message.status,
-    };
-  },
-};
+function createIrisAttestationAdapter(
+  tracer?: SettlementTracer,
+): AttestationAdapter {
+  return {
+    async read(request) {
+      const message = await getAttestation({
+        sourceDomain: domainFor(request.source),
+        transactionHash: request.transactionHash,
+        useSandbox: useSandbox(request.network),
+        ...(tracer
+          ? {
+              tracer,
+              parentTraceContext: request.traceContext,
+              route: request.route,
+              network: request.network,
+              idempotencyKey: request.idempotencyKey,
+            }
+          : {}),
+      });
+      return {
+        attestation: message.attestation,
+        message: message.message,
+        status: message.status,
+      };
+    },
 
-const irisFeeAdapter: FeeAdapter = {
-  fastTransferFeeBps(request) {
-    return fetchFastTransferFeeBps(
-      domainFor(request.from),
-      domainFor(request.to),
-      useSandbox(request.network),
-    );
-  },
-};
+    async poll(request) {
+      const message = await pollForAttestation({
+        sourceDomain: domainFor(request.source),
+        transactionHash: request.transactionHash,
+        useSandbox: useSandbox(request.network),
+        pollInterval: request.pollInterval,
+        pollTimeout: request.pollTimeout,
+        ...(tracer
+          ? {
+              tracer,
+              parentTraceContext: request.traceContext,
+              route: request.route,
+              network: request.network,
+              idempotencyKey: request.idempotencyKey,
+            }
+          : {}),
+      });
+      return {
+        attestation: message.attestation,
+        message: message.message,
+        status: message.status,
+      };
+    },
+  };
+}
+
+function createIrisFeeAdapter(tracer?: SettlementTracer): FeeAdapter {
+  return {
+    fastTransferFeeBps(request) {
+      if (!tracer) {
+        return fetchFastTransferFeeBps(
+          domainFor(request.from),
+          domainFor(request.to),
+          useSandbox(request.network),
+        );
+      }
+      return fetchFastTransferFeeBps(
+        domainFor(request.from),
+        domainFor(request.to),
+        useSandbox(request.network),
+        {
+          tracer,
+          parentTraceContext: request.traceContext,
+          route: `${request.from}->${request.to}`,
+          network: request.network,
+          idempotencyKey: request.idempotencyKey,
+        },
+      );
+    },
+  };
+}
 
 const chainAdapters = new ChainAdapterRegistry([
   arcChainAdapter,
   stellarChainAdapter,
 ]);
 
-export const defaultSettlementDependencies: SettlementDependencies = {
-  chains: chainAdapters.toRecord(),
-  attestations: irisAttestationAdapter,
-  fees: irisFeeAdapter,
-};
+export function createDefaultSettlementDependencies(
+  options: DefaultSettlementDependenciesOptions = {},
+): SettlementDependencies {
+  return {
+    chains: chainAdapters.toRecord(),
+    attestations: createIrisAttestationAdapter(options.tracer),
+    fees: createIrisFeeAdapter(options.tracer),
+    ...(options.tracer ? { tracer: options.tracer } : {}),
+  };
+}
+
+export const defaultSettlementDependencies: SettlementDependencies =
+  createDefaultSettlementDependencies();

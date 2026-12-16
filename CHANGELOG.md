@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Tracing contract and OpenTelemetry span adapter. `@asctp/parabola/observability` defines `SettlementTracer`, `SettlementSpan`, `TraceContext`, `MemoryTracer`, `noopTracer`, `runInSpan()`, and W3C `traceparent` propagation helpers (`formatTraceparent()`, `parseTraceparent()`, `injectTraceContext()`, `extractTraceContext()`). `@asctp/parabola/otel` exports `OpenTelemetryTracer` and `createOpenTelemetryTracer()` (alongside the OpenTelemetry metrics adapter) over minimal dependency-free OpenTelemetry interfaces. Transfers record their `traceContext` on `TransferRecord` so resumed transfers across workers continue the same trace, kernel/executor/Iris/indexer operations emit nested spans with secret-filtered attributes, and `WebhookDispatcher` propagates W3C `traceparent` headers on outbound deliveries.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

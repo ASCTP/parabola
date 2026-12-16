@@ -7,6 +7,7 @@ import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
 } from "../execution/reconciler.js";
+import { runInSpan } from "../observability.js";
 import { toRawAmount } from "../utils/amount.js";
 import {
   encodeStellarForwardHook,
@@ -150,56 +151,90 @@ export async function indexArcBurns(
     busy: [],
   };
 
-  const candidates = (await store.list()).filter((record) =>
-    isArcBurnCandidate(record, options.network),
-  );
-  if (candidates.length === 0) {
-    return summary;
-  }
-
-  const logs = await readArcBurns(options);
-  for (const record of candidates) {
-    if (!record.sourceAddress) {
-      summary.skipped.push(record.idempotencyKey);
-      continue;
-    }
-
-    const expected = expectedBurn(record);
-    const matches = logs.filter((log) =>
-      matchesBurn(record, expected, log.args),
-    );
-    if (matches.length === 0) {
-      summary.unmatched.push(record.idempotencyKey);
-      continue;
-    }
-    if (matches.length > 1) {
-      summary.ambiguous.push(record.idempotencyKey);
-      continue;
-    }
-
-    const match = matches[0];
-    if (!match) {
-      summary.unmatched.push(record.idempotencyKey);
-      continue;
-    }
-
-    try {
-      const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
-        idempotencyKey: record.idempotencyKey,
-        evidence: { burnTxHash: match.transactionHash },
-      });
-      summary.reconciled.push(outcome);
-    } catch (err) {
-      if (
-        err instanceof TransferConflictError &&
-        err.reason === "in_progress"
-      ) {
-        summary.busy.push(record.idempotencyKey);
-        continue;
+  return runInSpan(
+    options.tracer,
+    "parabola.indexer.arc_burns",
+    {
+      "parabola.chain": "arc",
+      "parabola.network": options.network,
+      "parabola.indexer.operation": "burns",
+    },
+    options.parentTraceContext,
+    async (indexSpan) => {
+      const candidates = (await store.list()).filter((record) =>
+        isArcBurnCandidate(record, options.network),
+      );
+      if (candidates.length === 0) {
+        return summary;
       }
-      throw err;
-    }
-  }
 
-  return summary;
+      const logs = await runInSpan(
+        options.tracer,
+        "parabola.chain.read",
+        {
+          "parabola.chain": "arc",
+          "parabola.network": options.network,
+          "parabola.chain.operation": "get_logs",
+        },
+        indexSpan.context,
+        () => readArcBurns(options),
+      );
+      for (const record of candidates) {
+        if (!record.sourceAddress) {
+          summary.skipped.push(record.idempotencyKey);
+          continue;
+        }
+
+        const expected = expectedBurn(record);
+        const matches = logs.filter((log) =>
+          matchesBurn(record, expected, log.args),
+        );
+        if (matches.length === 0) {
+          summary.unmatched.push(record.idempotencyKey);
+          continue;
+        }
+        if (matches.length > 1) {
+          summary.ambiguous.push(record.idempotencyKey);
+          continue;
+        }
+
+        const match = matches[0];
+        if (!match) {
+          summary.unmatched.push(record.idempotencyKey);
+          continue;
+        }
+
+        try {
+          const outcome: ReconcileTransferOutcome = await runInSpan(
+            options.tracer,
+            "parabola.indexer.reconcile",
+            {
+              "parabola.route": `${record.from}->${record.to}`,
+              "parabola.network": record.network,
+              "parabola.idempotency_key": record.idempotencyKey,
+              "parabola.tx.burn": match.transactionHash,
+            },
+            record.traceContext ?? indexSpan.context,
+            () =>
+              reconcileTransfer(store, {
+                idempotencyKey: record.idempotencyKey,
+                evidence: { burnTxHash: match.transactionHash },
+              }),
+          );
+          summary.reconciled.push(outcome);
+        } catch (err) {
+          if (
+            err instanceof TransferConflictError &&
+            err.reason === "in_progress"
+          ) {
+            summary.busy.push(record.idempotencyKey);
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      return summary;
+    },
+  );
 }

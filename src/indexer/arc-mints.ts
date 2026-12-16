@@ -7,6 +7,7 @@ import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
 } from "../execution/reconciler.js";
+import { runInSpan } from "../observability.js";
 import { toRawAmount } from "../utils/amount.js";
 import {
   evmAddressToBytes32,
@@ -155,49 +156,86 @@ export async function indexArcMints(
     busy: [],
   };
 
-  const candidates = (await store.list()).filter((record) =>
-    isArcMintCandidate(record, options.network),
-  );
-  if (candidates.length === 0) {
-    return summary;
-  }
-
-  const logs = await readArcMints(options);
-  for (const record of candidates) {
-    const expected = expectedMint(record);
-    const matches = logs.filter((log) => matchesMint(expected, log.args));
-    if (matches.length === 0) {
-      summary.unmatched.push(record.idempotencyKey);
-      continue;
-    }
-    if (matches.length > 1) {
-      summary.ambiguous.push(record.idempotencyKey);
-      continue;
-    }
-
-    const match = matches[0];
-    if (!match) {
-      summary.unmatched.push(record.idempotencyKey);
-      continue;
-    }
-
-    try {
-      const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
-        idempotencyKey: record.idempotencyKey,
-        evidence: { mintTxHash: match.transactionHash },
-      });
-      summary.reconciled.push(outcome);
-    } catch (err) {
-      if (
-        err instanceof TransferConflictError &&
-        err.reason === "in_progress"
-      ) {
-        summary.busy.push(record.idempotencyKey);
-        continue;
+  return runInSpan(
+    options.tracer,
+    "parabola.indexer.arc_mints",
+    {
+      "parabola.chain": "arc",
+      "parabola.network": options.network,
+      "parabola.indexer.operation": "mints",
+    },
+    options.parentTraceContext,
+    async (indexSpan) => {
+      const candidates = (await store.list()).filter((record) =>
+        isArcMintCandidate(record, options.network),
+      );
+      if (candidates.length === 0) {
+        return summary;
       }
-      throw err;
-    }
-  }
 
-  return summary;
+      const logs = await runInSpan(
+        options.tracer,
+        "parabola.chain.read",
+        {
+          "parabola.chain": "arc",
+          "parabola.network": options.network,
+          "parabola.chain.operation": "get_logs",
+        },
+        indexSpan.context,
+        () => readArcMints(options),
+      );
+      for (const record of candidates) {
+        const expected = expectedMint(record);
+        const matches = logs.filter((log) => matchesMint(expected, log.args));
+        if (matches.length === 0) {
+          summary.unmatched.push(record.idempotencyKey);
+          continue;
+        }
+        if (matches.length > 1) {
+          summary.ambiguous.push(record.idempotencyKey);
+          continue;
+        }
+
+        const match = matches[0];
+        if (!match) {
+          summary.unmatched.push(record.idempotencyKey);
+          continue;
+        }
+
+        try {
+          const outcome: ReconcileTransferOutcome = await runInSpan(
+            options.tracer,
+            "parabola.indexer.reconcile",
+            {
+              "parabola.route": `${record.from}->${record.to}`,
+              "parabola.network": record.network,
+              "parabola.idempotency_key": record.idempotencyKey,
+              ...(record.burnTxHash
+                ? { "parabola.tx.burn": record.burnTxHash }
+                : {}),
+              "parabola.tx.mint": match.transactionHash,
+            },
+            record.traceContext ?? indexSpan.context,
+            () =>
+              reconcileTransfer(store, {
+                idempotencyKey: record.idempotencyKey,
+                evidence: { mintTxHash: match.transactionHash },
+              }),
+          );
+          summary.reconciled.push(outcome);
+        } catch (err) {
+          if (
+            err instanceof TransferConflictError &&
+            err.reason === "in_progress"
+          ) {
+            summary.busy.push(record.idempotencyKey);
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      return summary;
+    },
+  );
 }

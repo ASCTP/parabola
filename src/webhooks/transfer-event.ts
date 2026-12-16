@@ -45,8 +45,14 @@ export function transferWebhookEvent(
     id,
     type: options.type ?? typeForPhase(record.phase),
     createdAt,
+    ...(record.traceContext
+      ? { traceContext: { ...record.traceContext } }
+      : {}),
     data: {
       ...record,
+      ...(record.traceContext
+        ? { traceContext: { ...record.traceContext } }
+        : {}),
       result: record.result ? { ...record.result } : undefined,
     },
   };
