@@ -4,6 +4,8 @@ import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
 import type { ChainId, Network } from "./types.js";
+import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
+import { FileWebhookDeliveryStore } from "./webhooks/file-store.js";
 import {
   createIndexerWorker,
   type ArcWorkerStreamOptions,
@@ -18,6 +20,7 @@ export interface CliIo {
 
 const DEFAULT_STORE_DIR = ".parabola/transfers";
 const DEFAULT_CURSOR_DIR = ".parabola/cursors";
+const DEFAULT_WEBHOOK_DIR = ".parabola/webhooks/deliveries";
 const DEFAULT_ARC_CONFIRMATIONS = 12;
 const DEFAULT_INTERVAL_MS = 15_000;
 
@@ -30,6 +33,7 @@ Commands:
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
+  webhooks   Inspect webhook delivery history
 
 Common options:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -61,6 +65,7 @@ sync:
 
 serve:
   --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --webhook-dir <path>    Webhook delivery store directory (optional)
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8787)
   --token <value>         Bearer token, or set PARABOLA_API_TOKEN
@@ -71,6 +76,12 @@ store:
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8788)
   --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+
+webhooks failed:
+  --webhook-dir <path>    Webhook delivery store directory (default: ${DEFAULT_WEBHOOK_DIR})
+  --limit <n>             Maximum failed deliveries to return
+  --show                  Include per-attempt delivery history
+  --json                  Print machine-readable JSON
 `;
 
 interface ParsedArgs {
@@ -468,6 +479,7 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "webhook-dir",
     "host",
     "port",
     "token",
@@ -479,15 +491,100 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const cursorStore = new FileIndexerCursorStore(
     stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
   );
+  const webhookDir = stringFlag(parsed, "webhook-dir");
+  const webhookDeliveryStore = webhookDir
+    ? new FileWebhookDeliveryStore(webhookDir)
+    : undefined;
   const api = createApiServer({
     store,
     cursorStore,
+    webhookDeliveryStore,
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
   });
 
   return await runUntilSignal(api, io);
+}
+
+async function webhooksCommand(
+  subcommand: string | undefined,
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<number> {
+  if (subcommand !== "failed") {
+    throw new Error(
+      subcommand
+        ? `Unknown webhooks subcommand: ${subcommand}`
+        : "Missing webhooks subcommand (expected: failed)",
+    );
+  }
+  assertKnownFlags(parsed, ["webhook-dir", "limit", "show", "json"]);
+
+  const store = new FileWebhookDeliveryStore(
+    stringFlag(parsed, "webhook-dir", DEFAULT_WEBHOOK_DIR) as string,
+  );
+  const limit = integerFlag(parsed, "limit");
+  const show = booleanFlag(parsed, "show");
+  const failed = (await store.listFailed(limit)).map(migrateWebhookDelivery);
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(failed));
+    return 0;
+  }
+
+  if (failed.length === 0) {
+    write(io, "No failed webhook deliveries.");
+    return 0;
+  }
+
+  write(io, "ID\tENDPOINT\tEVENT\tATTEMPTS\tSTATUS\tERROR\tUPDATED");
+  for (const delivery of failed) {
+    write(
+      io,
+      [
+        delivery.id,
+        delivery.endpointId,
+        delivery.eventId,
+        `${delivery.attempts}/${delivery.maxAttempts}`,
+        delivery.responseStatus !== undefined
+          ? `HTTP ${delivery.responseStatus}`
+          : "error",
+        delivery.lastError ?? "",
+        new Date(delivery.updatedAt).toISOString(),
+      ].join("\t"),
+    );
+
+    if (show) {
+      const history = delivery.attemptLog ?? [];
+      if (history.length === 0) {
+        write(io, "  attempts: (none recorded)");
+      } else {
+        for (const entry of history) {
+          const status =
+            entry.responseStatus !== undefined
+              ? `HTTP ${entry.responseStatus}`
+              : "network-error";
+          const detailParts = [
+            `  attempt #${entry.attempt}`,
+            new Date(entry.startedAt).toISOString(),
+            `${entry.durationMs}ms`,
+            entry.outcome,
+            status,
+          ];
+          if (entry.error) {
+            detailParts.push(`error=${entry.error}`);
+          }
+          if (entry.responseBody) {
+            detailParts.push(`body=${entry.responseBody}`);
+          }
+          write(io, detailParts.join(" | "));
+        }
+      }
+    }
+  }
+
+  return 0;
 }
 
 async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
@@ -547,6 +644,13 @@ export async function main(
     if (command === undefined || command === "help" || command === "--help") {
       write(io, USAGE.trimEnd());
       return 0;
+    }
+    if (command === "webhooks") {
+      const [subcommand, ...extra] = parsed.positionals;
+      if (extra.length > 0) {
+        throw new Error(`Unexpected argument: ${extra[0]}`);
+      }
+      return await webhooksCommand(subcommand, parsed, io);
     }
     if (parsed.positionals.length > 0) {
       throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);

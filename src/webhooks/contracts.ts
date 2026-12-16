@@ -21,6 +21,19 @@ export interface WebhookEvent<T = unknown> {
   data: T;
 }
 
+export type WebhookDeliveryAttemptOutcome = "delivered" | "retry" | "failed";
+
+export interface WebhookDeliveryAttempt {
+  attempt: number;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+  outcome: WebhookDeliveryAttemptOutcome;
+  responseStatus?: number;
+  responseBody?: string;
+  error?: string;
+}
+
 export interface WebhookDelivery {
   id: string;
   eventId: string;
@@ -35,6 +48,7 @@ export interface WebhookDelivery {
   deliveredAt?: number;
   responseStatus?: number;
   lastError?: string;
+  attemptLog?: WebhookDeliveryAttempt[];
   event: WebhookEvent;
 }
 
@@ -60,6 +74,7 @@ export interface WebhookHttpResponse {
   status: number;
   ok: boolean;
   headers: { get(name: string): string | null };
+  text?: () => Promise<string>;
 }
 
 export interface WebhookHttpRequest {

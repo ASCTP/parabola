@@ -1,12 +1,21 @@
 import type { SettlementLogger, SettlementMetrics } from "../observability.js";
+import {
+  appendAttemptLog,
+  DEFAULT_MAX_ATTEMPT_LOG_ENTRIES,
+  DEFAULT_MAX_RESPONSE_BODY_CHARS,
+  sanitizeAttemptText,
+} from "./attempt-history.js";
 import type {
   WebhookDelivery,
+  WebhookDeliveryAttempt,
+  WebhookDeliveryAttemptOutcome,
   WebhookDeliveryStatus,
   WebhookDeliveryStore,
   WebhookEndpoint,
   WebhookEndpointStore,
   WebhookEvent,
   WebhookFetch,
+  WebhookHttpResponse,
 } from "./contracts.js";
 import {
   assertWebhookEndpoint,
@@ -37,6 +46,8 @@ export interface WebhookDispatcherOptions {
   baseDelayMs?: number;
   maxDelayMs?: number;
   batchSize?: number;
+  maxAttemptLogEntries?: number;
+  maxResponseBodyChars?: number;
   metrics?: SettlementMetrics;
   logger?: SettlementLogger;
   now?: () => number;
@@ -59,7 +70,26 @@ export interface WebhookDispatchResult {
   deliveries: WebhookDeliveryResult[];
 }
 
-type DeliveryOutcome = "delivered" | "retry" | "failed";
+type DeliveryOutcome = WebhookDeliveryAttemptOutcome;
+
+async function readResponseBody(
+  response: WebhookHttpResponse,
+  maxChars: number,
+  secrets: readonly string[],
+): Promise<string | undefined> {
+  if (typeof response.text !== "function") {
+    return undefined;
+  }
+  try {
+    const raw = await response.text();
+    if (raw === "") {
+      return undefined;
+    }
+    return sanitizeAttemptText(raw, maxChars, secrets);
+  } catch {
+    return undefined;
+  }
+}
 
 function assertPositiveInteger(name: string, value: number): void {
   if (!Number.isInteger(value) || value <= 0) {
@@ -128,6 +158,8 @@ export class WebhookDispatcher {
   private readonly baseDelayMs: number;
   private readonly maxDelayMs: number;
   private readonly batchSize: number;
+  private readonly maxAttemptLogEntries: number;
+  private readonly maxResponseBodyChars: number;
   private readonly metrics?: SettlementMetrics;
   private readonly logger?: SettlementLogger;
   private readonly now: () => number;
@@ -155,6 +187,10 @@ export class WebhookDispatcher {
     this.baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
     this.maxDelayMs = options.maxDelayMs ?? DEFAULT_MAX_DELAY_MS;
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
+    this.maxAttemptLogEntries =
+      options.maxAttemptLogEntries ?? DEFAULT_MAX_ATTEMPT_LOG_ENTRIES;
+    this.maxResponseBodyChars =
+      options.maxResponseBodyChars ?? DEFAULT_MAX_RESPONSE_BODY_CHARS;
     this.metrics = options.metrics;
     this.logger = options.logger;
     this.now = options.now ?? Date.now;
@@ -165,6 +201,8 @@ export class WebhookDispatcher {
     assertPositiveInteger("baseDelayMs", this.baseDelayMs);
     assertPositiveInteger("maxDelayMs", this.maxDelayMs);
     assertPositiveInteger("batchSize", this.batchSize);
+    assertPositiveInteger("maxAttemptLogEntries", this.maxAttemptLogEntries);
+    assertPositiveInteger("maxResponseBodyChars", this.maxResponseBodyChars);
   }
 
   listEndpoints(): Promise<WebhookEndpoint[]> {
@@ -265,6 +303,7 @@ export class WebhookDispatcher {
         nextAttemptAt: now,
         createdAt: now,
         updatedAt: now,
+        attemptLog: [],
         event: cloneEvent(event),
       };
       if (!(await this.store.create(delivery))) {
@@ -324,12 +363,25 @@ export class WebhookDispatcher {
   ): Promise<WebhookDeliveryResult> {
     const endpoint = await this.endpointFor(delivery.endpointId);
     if (!endpoint || endpoint.enabled === false) {
+      const finishedAt = this.now();
       delivery.status = "failed";
       delivery.attempts += 1;
       delivery.lastError = endpoint
         ? "Webhook endpoint is disabled"
         : "Webhook endpoint is no longer configured";
-      delivery.updatedAt = this.now();
+      delivery.updatedAt = finishedAt;
+      delivery.attemptLog = appendAttemptLog(
+        delivery.attemptLog,
+        {
+          attempt: delivery.attempts,
+          startedAt: finishedAt,
+          finishedAt,
+          durationMs: 0,
+          outcome: "failed",
+          error: delivery.lastError,
+        },
+        this.maxAttemptLogEntries,
+      );
       await this.store.put(delivery);
       this.recordOutcome(delivery, "failed", 0);
       return this.resultFor(delivery);
@@ -349,6 +401,7 @@ export class WebhookDispatcher {
     );
     const timestamp = Math.floor(startedAt / 1_000);
     const signature = signWebhookPayload(endpoint.secret, timestamp, body);
+    const secrets = [endpoint.secret, signature];
     const headers: Record<string, string> = {
       "content-type": "application/json",
       "user-agent": this.userAgent,
@@ -367,15 +420,34 @@ export class WebhookDispatcher {
         body,
         signal: AbortSignal.timeout(this.timeoutMs),
       });
+      const responseBody = await readResponseBody(
+        response,
+        this.maxResponseBodyChars,
+        secrets,
+      );
       const finishedAt = this.now();
-      const duration = finishedAt - startedAt;
+      const duration = Math.max(0, finishedAt - startedAt);
 
       if (response.ok) {
+        const attemptEntry: WebhookDeliveryAttempt = {
+          attempt,
+          startedAt,
+          finishedAt,
+          durationMs: duration,
+          outcome: "delivered",
+          responseStatus: response.status,
+          ...(responseBody !== undefined ? { responseBody } : {}),
+        };
         delivery.status = "delivered";
         delivery.responseStatus = response.status;
         delivery.deliveredAt = finishedAt;
         delivery.updatedAt = finishedAt;
         delete delivery.lastError;
+        delivery.attemptLog = appendAttemptLog(
+          delivery.attemptLog,
+          attemptEntry,
+          this.maxAttemptLogEntries,
+        );
         await this.store.put(delivery);
         this.recordOutcome(delivery, "delivered", duration);
         return this.resultFor(delivery);
@@ -385,6 +457,7 @@ export class WebhookDispatcher {
       delivery.lastError = `HTTP ${response.status}`;
       const retry =
         isRetryableStatus(response.status) && attempt < delivery.maxAttempts;
+      const outcome: DeliveryOutcome = retry ? "retry" : "failed";
       if (retry) {
         delivery.status = "pending";
         delivery.nextAttemptAt =
@@ -394,15 +467,35 @@ export class WebhookDispatcher {
         delivery.status = "failed";
       }
       delivery.updatedAt = finishedAt;
+      delivery.attemptLog = appendAttemptLog(
+        delivery.attemptLog,
+        {
+          attempt,
+          startedAt,
+          finishedAt,
+          durationMs: duration,
+          outcome,
+          responseStatus: response.status,
+          ...(responseBody !== undefined ? { responseBody } : {}),
+          error: delivery.lastError,
+        },
+        this.maxAttemptLogEntries,
+      );
       await this.store.put(delivery);
-      this.recordOutcome(delivery, retry ? "retry" : "failed", duration);
+      this.recordOutcome(delivery, outcome, duration);
       return this.resultFor(delivery);
     } catch (err) {
       const finishedAt = this.now();
-      const duration = finishedAt - startedAt;
-      const message = err instanceof Error ? err.message : String(err);
-      delivery.lastError = message;
+      const duration = Math.max(0, finishedAt - startedAt);
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const sanitizedError = sanitizeAttemptText(
+        rawMessage,
+        this.maxResponseBodyChars,
+        secrets,
+      );
+      delivery.lastError = sanitizedError;
       const retry = attempt < delivery.maxAttempts;
+      const outcome: DeliveryOutcome = retry ? "retry" : "failed";
       if (retry) {
         delivery.status = "pending";
         delivery.nextAttemptAt = finishedAt + this.retryDelay(attempt);
@@ -410,8 +503,20 @@ export class WebhookDispatcher {
         delivery.status = "failed";
       }
       delivery.updatedAt = finishedAt;
+      delivery.attemptLog = appendAttemptLog(
+        delivery.attemptLog,
+        {
+          attempt,
+          startedAt,
+          finishedAt,
+          durationMs: duration,
+          outcome,
+          error: sanitizedError,
+        },
+        this.maxAttemptLogEntries,
+      );
       await this.store.put(delivery);
-      this.recordOutcome(delivery, retry ? "retry" : "failed", duration);
+      this.recordOutcome(delivery, outcome, duration);
       return this.resultFor(delivery);
     }
   }
@@ -436,6 +541,10 @@ export class WebhookDispatcher {
       outcome,
     });
     this.metrics?.histogram("parabola_webhook_delivery_duration_ms", duration, {
+      outcome,
+    });
+    this.metrics?.histogram("parabola_webhook_attempt_latency_ms", duration, {
+      endpoint_id: delivery.endpointId,
       outcome,
     });
     this.logger?.log({

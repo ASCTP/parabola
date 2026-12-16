@@ -255,6 +255,10 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.histogram("parabola_webhook_delivery_duration_ms", 95, {
       outcome: "delivered",
     });
+    metrics.histogram("parabola_webhook_attempt_latency_ms", 95, {
+      endpoint_id: "orders",
+      outcome: "delivered",
+    });
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
@@ -296,7 +300,7 @@ describe("OpenTelemetry metrics adapter", () => {
       value: 1,
       attributes: { method: "GET", route: "/transfers", status: "200" },
     });
-    expect(fake.histogramRecords).toHaveLength(6);
+    expect(fake.histogramRecords).toHaveLength(7);
   });
 
   it("bridges gauge calls through observable gauges reporting latest values", () => {

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Per-attempt webhook delivery history and inspection. `WebhookDelivery` now records a bounded `attemptLog` written by `WebhookDispatcher` on every attempt with truncated, sanitized response bodies and errors that never store request signatures or secrets. Added `sanitizeAttemptText()`, `appendAttemptLog()`, `migrateWebhookDelivery()`, and `migrateWebhookDeliveryStore()` in `@asctp/parabola/webhooks`, per-endpoint `parabola_webhook_attempt_latency_ms` latency metrics, `GET /webhooks/deliveries` and `GET /webhooks/deliveries/:id` routes in `@asctp/parabola/api`, and `parabola webhooks failed --show` in the CLI.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
