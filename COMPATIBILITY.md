@@ -44,7 +44,17 @@ The following are not breaking:
 
 ## Supported runtimes
 
-Parabola supports the active and maintenance Node.js LTS lines that are at or above the `engines` range in `package.json`, which is currently Node 20 and later. CI runs the full suite on Node 20 and Node 22.
+Parabola supports the active and maintenance Node.js LTS lines that are at or above the `engines` range in `package.json`, which is currently Node 20 and later.
+
+| Runtime | Versions covered in CI | Status | Verification |
+| :--- | :--- | :--- | :--- |
+| Node.js 20 | 20.x | **Supported** | Full unit test suite, typecheck, lint, build |
+| Node.js 22 | 22.x | **Supported** | Full unit test suite, coverage gate, typecheck, lint, build |
+| Node.js 24 | 24.x | **Supported** | Full unit test suite, typecheck, lint, build, packed-tarball smoke suite |
+| Bun | 1.x (latest) | **Best effort** | Packed-tarball smoke suite (`pnpm smoke:runtime -- --runtime bun`) |
+| Deno | 2.x (latest) | **Best effort** | Packed-tarball smoke suite (`pnpm smoke:runtime -- --runtime deno`, Node compatibility mode) |
+
+The packed-tarball smoke suite (`scripts/pack-and-smoke.mjs` + `scripts/runtime-smoke.mjs`) packs `@asctp/parabola` with `npm pack`, installs the tarball into an isolated directory, imports every public entry point, signs and verifies a webhook payload, exercises all four file-based stores, and starts both the operations API and store HTTP servers to verify live requests.
 
 Dropping support for a Node.js line is a minor release while the major version is 0 and a major release afterwards. It is announced in the changelog at least one release in advance.
 
