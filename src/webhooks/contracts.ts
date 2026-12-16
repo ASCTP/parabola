@@ -84,10 +84,14 @@ export type TransferWebhookEventType =
 
 export type TransferWebhookData = Omit<
   TransferRecord,
-  "timeline" | "timelineTruncated" | "timelineTruncationNote"
+  | "timeline"
+  | "timelineTruncated"
+  | "timelineOmittedCount"
+  | "timelineTruncationNote"
 > & {
   timeline?: CompactTimelineEntry[];
   timelineTruncated?: boolean;
+  timelineOmittedCount?: number;
   timelineTruncationNote?: string;
 };
 

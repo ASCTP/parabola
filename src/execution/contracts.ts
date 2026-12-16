@@ -50,6 +50,7 @@ export interface TransferRecord {
   result?: TransferResult;
   timeline?: TransferTimelineEntry[];
   timelineTruncated?: boolean;
+  timelineOmittedCount?: number;
   timelineTruncationNote?: string;
   createdAt: number;
   updatedAt: number;

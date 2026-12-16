@@ -7,7 +7,10 @@ import { createApiServer, type ApiServer } from "../../src/api.js";
 import { main, type CliIo } from "../../src/cli.js";
 import { ARC_DOMAIN, stellarConfig } from "../../src/constants.js";
 import { TransferError } from "../../src/errors.js";
-import type { TransferRecord } from "../../src/execution/contracts.js";
+import type {
+  TransferRecord,
+  TransferStore,
+} from "../../src/execution/contracts.js";
 import { executeTransfer } from "../../src/execution/executor.js";
 import { FileTransferStore } from "../../src/execution/file-store.js";
 import { MemoryTransferStore } from "../../src/execution/memory-store.js";
@@ -313,8 +316,24 @@ describe("transfer phase-transition timeline", () => {
       "attempt-5",
     ]);
     expect(record.timelineTruncated).toBe(true);
+    expect(record.timelineOmittedCount).toBe(2);
     expect(record.timelineTruncationNote).toBe(
       "Timeline truncated to the latest 3 entries (2 earlier transition(s) omitted)",
+    );
+
+    // Rewording the human note must not break numeric omitted-count tracking.
+    record.timelineTruncationNote = "custom note";
+    appendTimelineEntry(record, {
+      from: "recoverable",
+      to: "burned",
+      source: "reconciler",
+      timestamp: 6_000,
+      note: "attempt-6",
+      maxEntries: 3,
+    });
+    expect(record.timelineOmittedCount).toBe(3);
+    expect(record.timelineTruncationNote).toBe(
+      "Timeline truncated to the latest 3 entries (3 earlier transition(s) omitted)",
     );
   });
 
@@ -335,13 +354,13 @@ describe("transfer phase-transition timeline", () => {
     expect(loaded?.timeline).toBeUndefined();
 
     const firstMigration = await migrateTransferStore(store);
-    expect(firstMigration).toEqual({ total: 1, migrated: 1 });
+    expect(firstMigration).toEqual({ total: 1, migrated: 1, skipped: 0 });
     const migrated = await store.get("old-v1");
     expect(migrated?.schemaVersion).toBe(TRANSFER_RECORD_SCHEMA_VERSION);
     expect(migrated?.timeline).toBeUndefined();
 
     const secondMigration = await migrateTransferStore(store);
-    expect(secondMigration).toEqual({ total: 1, migrated: 0 });
+    expect(secondMigration).toEqual({ total: 1, migrated: 0, skipped: 0 });
 
     const outcome = await reconcileTransfer(store, {
       idempotencyKey: "old-v1",
@@ -371,6 +390,59 @@ describe("transfer phase-transition timeline", () => {
     expect(cloned.timeline).not.toBe(outcome.record.timeline);
     expect(cloned.result?.burnTxHash).toBe("0xnew-burn");
     expect(compactTimeline(outcome.record.timeline)).toHaveLength(1);
+  });
+
+  it("claims leases during migration, skips busy records, and preserves concurrent updates", async () => {
+    const base = new MemoryTransferStore();
+    await base.create(legacyRecord({ idempotencyKey: "busy-v1" }));
+    await base.create(legacyRecord({ idempotencyKey: "raced-v1" }));
+    await base.create(legacyRecord({ idempotencyKey: "already-upgraded" }));
+    await base.claim("busy-v1", "active-worker", 60_000);
+
+    let updatedDuringMigration = false;
+    const racingStore: TransferStore = {
+      get: (key) => base.get(key),
+      list: () => base.list(),
+      create: (r) => base.create(r),
+      put: (r) => base.put(r),
+      delete: (key) => base.delete(key),
+      renew: (key, owner, leaseMs) => base.renew(key, owner, leaseMs),
+      release: (key, owner) => base.release(key, owner),
+      async claim(key, owner, leaseMs) {
+        if (key === "raced-v1" && !updatedDuringMigration) {
+          updatedDuringMigration = true;
+          const live = await base.get("raced-v1");
+          if (live) {
+            live.phase = "burned";
+            live.burnTxHash = "0xconcurrent-burn";
+            live.updatedAt = 9_999;
+            await base.put(live);
+          }
+        }
+        if (key === "already-upgraded") {
+          const live = await base.get("already-upgraded");
+          if (live) {
+            live.schemaVersion = TRANSFER_RECORD_SCHEMA_VERSION;
+            await base.put(live);
+          }
+        }
+        return base.claim(key, owner, leaseMs);
+      },
+    };
+
+    const summary = await migrateTransferStore(racingStore);
+    expect(summary).toEqual({ total: 3, migrated: 1, skipped: 1 });
+
+    // Busy record was skipped and untouched.
+    const busy = await base.get("busy-v1");
+    expect(busy?.schemaVersion).toBeUndefined();
+
+    // Concurrent update between list() and claim() was preserved, not overwritten.
+    const raced = await base.get("raced-v1");
+    expect(raced?.schemaVersion).toBe(TRANSFER_RECORD_SCHEMA_VERSION);
+    expect(raced?.phase).toBe("burned");
+    expect(raced?.burnTxHash).toBe("0xconcurrent-burn");
+    expect(raced?.updatedAt).toBe(9_999);
   });
 
   it("exposes timeline in API transfer detail, CLI list --show, and optional webhooks", async () => {

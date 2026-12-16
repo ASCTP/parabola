@@ -50,6 +50,7 @@ export function transferWebhookEvent(
   const {
     timeline: rawTimeline,
     timelineTruncated,
+    timelineOmittedCount,
     timelineTruncationNote,
     ...rest
   } = record;
@@ -61,6 +62,7 @@ export function transferWebhookEvent(
     data.timeline = compactTimeline(rawTimeline, options.maxTimelineEntries);
     if (timelineTruncated) {
       data.timelineTruncated = true;
+      data.timelineOmittedCount = timelineOmittedCount;
       data.timelineTruncationNote = timelineTruncationNote;
     }
   }

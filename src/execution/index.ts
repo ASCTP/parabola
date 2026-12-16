@@ -44,4 +44,6 @@ export {
   TRANSFER_RECORD_SCHEMA_VERSION,
   type AppendTimelineOptions,
   type CompactTimelineEntry,
+  type MigrateTransferStoreOptions,
+  type MigrateTransferStoreResult,
 } from "./timeline.js";
