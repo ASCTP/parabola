@@ -22,6 +22,14 @@ The HTTP routes served by `createApiServer()` and `createStoreServer()`, the web
 
 Anything not exported from an entry point is internal. Importing from `dist/` paths, or from files that are not listed in `exports`, is unsupported and can change in any release.
 
+### Public API surface reports
+
+Every entry point above has a committed API Extractor report under `api-reports/` (configured in `api-extractor/`). Internal helpers marked with an `@internal` TSDoc release tag are excluded from public reports.
+
+- CI runs `pnpm api:check` after `pnpm build` and fails if any public export or type signature differs from the committed reports.
+- The publish workflow also runs `pnpm api:check` and refuses to publish when reports are out of date.
+- When making an intentional public API change, regenerate the reports with `pnpm build && pnpm api:update`, commit the updated `api-reports/*.api.md` files, and record the change in `CHANGELOG.md` under `## [Unreleased]` (enforced in CI by `pnpm api:check-changelog`).
+
 ## Versioning
 
 Parabola follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).

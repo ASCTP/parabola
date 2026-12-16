@@ -1,0 +1,7 @@
+{
+    "extends":  "./base.json",
+    "mainEntryPointFilePath":  "\u003cprojectFolder\u003e/dist/indexer/index.d.ts",
+    "apiReport":  {
+                      "reportFileName":  "parabola-indexer.api.md"
+                  }
+}

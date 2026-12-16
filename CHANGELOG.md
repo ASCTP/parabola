@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Public API surface reports for every package entry point under `api-reports/` generated with `@microsoft/api-extractor` (`pnpm api:update`, `pnpm api:check`, and `pnpm api:check-changelog`). CI verifies that reports match the built declarations and that API changes include a `CHANGELOG.md` entry, and the publish workflow refuses to publish when reports are out of date.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

@@ -1,0 +1,7 @@
+{
+    "extends":  "./base.json",
+    "mainEntryPointFilePath":  "\u003cprojectFolder\u003e/dist/webhooks/index.d.ts",
+    "apiReport":  {
+                      "reportFileName":  "parabola-webhooks.api.md"
+                  }
+}
