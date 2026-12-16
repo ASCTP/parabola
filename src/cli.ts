@@ -1,4 +1,5 @@
 import { createApiServer } from "./api.js";
+import { formatDoctorReport, runDoctor } from "./doctor.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
@@ -30,6 +31,7 @@ Commands:
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
+  doctor     Verify deployment configuration and connectivity
 
 Common options:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -71,6 +73,29 @@ store:
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8788)
   --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+
+doctor:
+  --config <path>         Optional JSON config file (or PARABOLA_CONFIG)
+  --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --store-url <url>       Remote store URL (or PARABOLA_STORE_URL)
+  --store-token <value>   Remote store bearer token (or PARABOLA_STORE_TOKEN)
+  --arc-rpc-url <url>     Arc JSON-RPC endpoint (or ARC_RPC_URL)
+  --stellar-rpc-url <url> Stellar Soroban RPC endpoint (or STELLAR_RPC_URL)
+  --stellar-horizon-url <url>  Stellar Horizon endpoint (or STELLAR_HORIZON_URL)
+  --iris-url <url>        Circle Iris base URL (or IRIS_BASE_URL)
+  --api-host <name>       API bind address to check (default: 127.0.0.1)
+  --api-port <n>          API port to check (default: 8787)
+  --store-host <name>     Store bind address to check (default: 127.0.0.1)
+  --store-port <n>        Store port to check (default: 8788)
+  --timeout <ms>          Per-check timeout in ms (default: 5000)
+  --min-arc-usdc <amt>    Minimum Arc USDC balance (default: 1)
+  --min-stellar-xlm <amt> Minimum Stellar XLM balance (default: 2)
+  --min-stellar-usdc <amt> Minimum Stellar USDC balance (default: 1)
+
+Exit codes:
+  0  Success (all checks passed)
+  1  Command error or one or more doctor checks failed
+  2  Doctor completed with warnings and no failures
 `;
 
 interface ParsedArgs {
@@ -513,6 +538,65 @@ async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return await runUntilSignal(server, io);
 }
 
+async function doctorCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertKnownFlags(parsed, [
+    "config",
+    "network",
+    "store-dir",
+    "store-url",
+    "store-token",
+    "arc-rpc-url",
+    "stellar-rpc-url",
+    "stellar-horizon-url",
+    "iris-url",
+    "api-host",
+    "api-port",
+    "store-host",
+    "store-port",
+    "timeout",
+    "min-arc-usdc",
+    "min-stellar-xlm",
+    "min-stellar-usdc",
+    "json",
+  ]);
+
+  const rawNetwork = stringFlag(parsed, "network");
+  if (
+    rawNetwork !== undefined &&
+    rawNetwork !== "mainnet" &&
+    rawNetwork !== "testnet"
+  ) {
+    throw new Error("--network must be mainnet or testnet");
+  }
+
+  const report = await runDoctor({
+    configPath: stringFlag(parsed, "config"),
+    network: rawNetwork,
+    storeDir: stringFlag(parsed, "store-dir"),
+    storeUrl: stringFlag(parsed, "store-url"),
+    storeToken: stringFlag(parsed, "store-token"),
+    arcRpcUrl: stringFlag(parsed, "arc-rpc-url"),
+    stellarRpcUrl: stringFlag(parsed, "stellar-rpc-url"),
+    stellarHorizonUrl: stringFlag(parsed, "stellar-horizon-url"),
+    irisUrl: stringFlag(parsed, "iris-url"),
+    apiHost: stringFlag(parsed, "api-host"),
+    apiPort: integerFlag(parsed, "api-port"),
+    storeHost: stringFlag(parsed, "store-host"),
+    storePort: integerFlag(parsed, "store-port"),
+    timeoutMs: integerFlag(parsed, "timeout"),
+    minArcUsdc: stringFlag(parsed, "min-arc-usdc"),
+    minStellarXlm: stringFlag(parsed, "min-stellar-xlm"),
+    minStellarUsdc: stringFlag(parsed, "min-stellar-usdc"),
+  });
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(report));
+  } else {
+    write(io, formatDoctorReport(report));
+  }
+  return report.exitCode;
+}
+
 async function runUntilSignal(
   server: {
     listen(): Promise<{ url: string }>;
@@ -565,6 +649,8 @@ export async function main(
         return await serveCommand(parsed, io);
       case "store":
         return await storeCommand(parsed, io);
+      case "doctor":
+        return await doctorCommand(parsed, io);
       default:
         throw new Error(`Unknown command: ${command}`);
     }
