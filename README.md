@@ -473,6 +473,45 @@ app.post("/parabola/events", async (request, response) => {
 
 Delivery is at least once. The dispatcher retries `408`, `429`, and `5xx` responses with exponential backoff, honors `Retry-After`, and stops after `maxAttempts`. Other `4xx` responses are terminal. Use `x-parabola-event-id` with `WebhookReplayGuard` to reject duplicates. `MemoryWebhookDeliveryStore` is for tests and single-process use. `FileWebhookDeliveryStore` coordinates one host. `dispatchDue()` sends one batch of due deliveries, so call it on a timer or from your worker loop. `transferWebhookEvent()` maps a stored transfer record to `transfer.updated`, `transfer.minted`, `transfer.pending`, `transfer.recoverable`, or `transfer.failed`.
 
+Endpoints default to the built-in `http` transport (`HttpWebhookTransport`), and `WebhookDispatcher` accepts custom `WebhookTransport` implementations by name so signed events can be delivered to queues or streams with the same retry, dead-letter, and replay lifecycle:
+
+```typescript
+import {
+  WebhookConfigurationError,
+  WebhookDispatcher,
+  type WebhookTransport,
+} from "@asctp/parabola/webhooks";
+
+const queueTransport: WebhookTransport = {
+  name: "queue",
+  validateDestination(destination, endpointId) {
+    if (!destination.startsWith("queue://")) {
+      throw new WebhookConfigurationError(
+        "Queue endpoints must use queue://<topic>",
+        endpointId,
+      );
+    }
+  },
+  async deliver({ endpoint, headers, body }) {
+    await broker.publish(endpoint.url.slice("queue://".length), body, headers);
+    return { outcome: "delivered" };
+  },
+};
+
+const queueDispatcher = new WebhookDispatcher({
+  endpoints: [
+    {
+      id: "orders-stream",
+      url: "queue://orders",
+      secret: process.env.PARABOLA_WEBHOOK_SECRET!,
+      transport: "queue",
+    },
+  ],
+  store,
+  transports: { queue: queueTransport },
+});
+```
+
 Endpoints are read from the store on each enqueue and delivery, so a change applies without rebuilding the dispatcher. `WebhookEndpointManager` validates URLs and secrets, rejects duplicate ids, and reports missing endpoints. `listFailed()` returns terminal deliveries, and `redeliver(id)` resets a failed delivery to pending with a fresh attempt budget:
 
 ```typescript

@@ -4,12 +4,18 @@ export type {
   WebhookDelivery,
   WebhookDeliveryStatus,
   WebhookDeliveryStore,
+  WebhookDestinationValidator,
   WebhookEndpoint,
   WebhookEndpointStore,
   WebhookEvent,
   WebhookFetch,
   WebhookHttpRequest,
   WebhookHttpResponse,
+  WebhookTransport,
+  WebhookTransportOutcome,
+  WebhookTransportRegistry,
+  WebhookTransportRequest,
+  WebhookTransportResult,
 } from "./contracts.js";
 export {
   InvalidWebhookEventError,
@@ -20,10 +26,19 @@ export {
   WebhookEndpointNotFoundError,
 } from "./errors.js";
 export {
+  assertHttpWebhookDestination,
+  DEFAULT_WEBHOOK_TRANSPORT,
+  defaultWebhookTransports,
+  HttpWebhookTransport,
+} from "./http-transport.js";
+export type { HttpWebhookTransportOptions } from "./http-transport.js";
+export {
   assertWebhookEndpoint,
   assertWebhookEndpoints,
 } from "./endpoint-validation.js";
+export type { WebhookEndpointValidationOptions } from "./endpoint-validation.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
+export type { WebhookEndpointManagerOptions } from "./endpoint-manager.js";
 export { MemoryWebhookEndpointStore } from "./endpoint-memory-store.js";
 export { FileWebhookEndpointStore } from "./endpoint-file-store.js";
 export { MemoryWebhookDeliveryStore } from "./memory-store.js";
@@ -45,6 +60,6 @@ export {
 } from "./dispatcher.js";
 export type {
   WebhookDeliveryResult,
-  WebhookDispatchResult,
   WebhookDispatcherOptions,
+  WebhookDispatchResult,
 } from "./dispatcher.js";
