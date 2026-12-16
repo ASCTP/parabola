@@ -422,19 +422,19 @@ Each instrument is created once per metric name with its unit, description, and 
 
 | Metric | Kind | Unit | Labels | Recommended Histogram Boundaries (ms) |
 | --- | --- | --- | --- | --- |
-| `parabola_api_requests_total` | counter | `{request}` | `method`, `route`, `status` | — |
+| `parabola_api_requests_total` | counter | `{request}` | `method`, `route`, `status` | none |
 | `parabola_api_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000` |
-| `parabola_store_requests_total` | counter | `{request}` | `method`, `route`, `status` | — |
+| `parabola_store_requests_total` | counter | `{request}` | `method`, `route`, `status` | none |
 | `parabola_store_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000` |
-| `parabola_indexer_task_total` | counter | `{task}` | `task`, `status` | — |
+| `parabola_indexer_task_total` | counter | `{task}` | `task`, `status` | none |
 | `parabola_indexer_task_duration_ms` | histogram | `ms` | `task` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000` |
-| `parabola_indexer_cycle_total` | counter | `{cycle}` | `status` | — |
-| `parabola_indexer_cycle_duration_ms` | histogram | `ms` | — | `10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000, 60000` |
-| `parabola_webhook_enqueued_total` | counter | `{delivery}` | `event_type`, `endpoint_id` | — |
-| `parabola_webhook_delivery_attempt_total` | counter | `{attempt}` | `outcome` | — |
-| `parabola_webhook_delivery_total` | counter | `{delivery}` | `outcome` | — |
+| `parabola_indexer_cycle_total` | counter | `{cycle}` | `status` | none |
+| `parabola_indexer_cycle_duration_ms` | histogram | `ms` | none | `10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000, 60000` |
+| `parabola_webhook_enqueued_total` | counter | `{delivery}` | `event_type`, `endpoint_id` | none |
+| `parabola_webhook_delivery_attempt_total` | counter | `{attempt}` | `outcome` | none |
+| `parabola_webhook_delivery_total` | counter | `{delivery}` | `outcome` | none |
 | `parabola_webhook_delivery_duration_ms` | histogram | `ms` | `outcome` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000` |
-| `parabola_webhook_replay_total` | counter | `{replay}` | `endpoint_id` | — |
+| `parabola_webhook_replay_total` | counter | `{replay}` | `endpoint_id` | none |
 
 ## Webhooks
 
