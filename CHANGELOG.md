@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Runtime support matrix for Node.js 20/22/24, Bun, and Deno. Extended CI to test Node 24 and added a packed-tarball runtime smoke suite (`pnpm smoke:runtime`, `scripts/pack-and-smoke.mjs`, `scripts/runtime-smoke.mjs`) covering all entry points, webhook signing, file-based stores, and HTTP servers under Node, Bun, and Deno, with runtime tiers documented in `COMPATIBILITY.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
