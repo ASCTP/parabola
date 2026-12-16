@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Hardened bearer-token authentication for the HTTP API (`createApiServer`) and store server (`createStoreServer`) in `@asctp/parabola/api`. Tokens are compared in constant time via SHA-256 digests and `timingSafeEqual` (`compareTokens`), servers refuse to start with tokens shorter than the configurable minimum length (default `32` characters), failed attempts are tracked per client address in a bounded table (`BearerAuthGuard`, `AuthOptions`, `DEFAULT_AUTH_OPTIONS`) with exponential backoff and temporary `429` blocking with `Retry-After`, failures are logged with address and counter without ever logging tokens, and `parabola token generate` (`generateAuthToken`) generates cryptographically strong tokens.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

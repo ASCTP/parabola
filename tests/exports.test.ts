@@ -31,6 +31,12 @@ describe("package subpath exports", () => {
   it("exposes the API and store server surface", () => {
     expect(api.createApiServer).toBeTypeOf("function");
     expect(api.createStoreServer).toBeTypeOf("function");
+    expect(api.BearerAuthGuard).toBeTypeOf("function");
+    expect(api.compareTokens).toBeTypeOf("function");
+    expect(api.generateAuthToken).toBeTypeOf("function");
+    expect(api.validateAuthToken).toBeTypeOf("function");
+    expect(api.DEFAULT_AUTH_OPTIONS).toBeDefined();
+    expect(api.DEFAULT_MIN_TOKEN_LENGTH).toBe(32);
   });
 
   it("exposes the observability surface", () => {
