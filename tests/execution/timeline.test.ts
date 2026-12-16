@@ -1,0 +1,476 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { nativeToScVal, type rpc } from "@stellar/stellar-sdk";
+import { afterEach, describe, expect, it } from "vitest";
+import { createApiServer, type ApiServer } from "../../src/api.js";
+import { main, type CliIo } from "../../src/cli.js";
+import { ARC_DOMAIN, stellarConfig } from "../../src/constants.js";
+import { TransferError } from "../../src/errors.js";
+import type { TransferRecord } from "../../src/execution/contracts.js";
+import { executeTransfer } from "../../src/execution/executor.js";
+import { FileTransferStore } from "../../src/execution/file-store.js";
+import { MemoryTransferStore } from "../../src/execution/memory-store.js";
+import { reconcileTransfer } from "../../src/execution/reconciler.js";
+import {
+  appendTimelineEntry,
+  compactTimeline,
+  migrateTransferRecord,
+  migrateTransferStore,
+  TRANSFER_RECORD_SCHEMA_VERSION,
+} from "../../src/execution/timeline.js";
+import { MemoryIndexerCursorStore } from "../../src/indexer/cursor.js";
+import { indexStellarBurns } from "../../src/indexer/stellar-burns.js";
+import { indexStellarMints } from "../../src/indexer/stellar-mints.js";
+import type { SettlementKernel } from "../../src/kernel/contracts.js";
+import type { TransferParams } from "../../src/types.js";
+import { toRawAmount } from "../../src/utils/amount.js";
+import { evmAddressToBytes32 } from "../../src/utils/encoding.js";
+import { transferWebhookEvent } from "../../src/webhooks/transfer-event.js";
+
+const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
+const SOURCE_EVM = "0x1111111111111111111111111111111111111111";
+const SOURCE_STELLAR =
+  "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
+const PARAMS = {
+  from: "arc",
+  to: "stellar",
+  amount: "10",
+  recipient: RECIPIENT,
+  speed: "standard",
+  signer: {
+    walletClient: {
+      account: { address: SOURCE_EVM },
+    },
+  },
+  options: {
+    destinationSigner: { publicKey: "GDESTINATION" },
+  },
+} as unknown as TransferParams;
+
+const servers: ApiServer[] = [];
+const tempDirs: string[] = [];
+
+afterEach(async () => {
+  await Promise.all([
+    ...servers.splice(0).map((server) => server.close()),
+    ...tempDirs
+      .splice(0)
+      .map((dir) => rm(dir, { recursive: true, force: true })),
+  ]);
+});
+
+function legacyRecord(overrides: Partial<TransferRecord> = {}): TransferRecord {
+  return {
+    idempotencyKey: "legacy-1",
+    phase: "burning",
+    from: "arc",
+    to: "stellar",
+    network: "mainnet",
+    amount: "10",
+    recipient: RECIPIENT,
+    sourceAddress: SOURCE_EVM,
+    createdAt: 1_000,
+    updatedAt: 1_000,
+    ...overrides,
+  };
+}
+
+function captureCli(): { io: CliIo; stdout: string[]; stderr: string[] } {
+  const stdout: string[] = [];
+  const stderr: string[] = [];
+  return {
+    io: {
+      stdout: {
+        write(chunk: string) {
+          stdout.push(String(chunk));
+          return true;
+        },
+      },
+      stderr: {
+        write(chunk: string) {
+          stderr.push(String(chunk));
+          return true;
+        },
+      },
+    },
+    stdout,
+    stderr,
+  };
+}
+
+describe("transfer phase-transition timeline", () => {
+  it("records executor transitions with evidence and failure recovery", async () => {
+    const store = new MemoryTransferStore();
+    const failKernel: SettlementKernel = {
+      transfer: async (_params, options) => {
+        await options?.onProgress?.({
+          phase: "burned",
+          burnTxHash: "0xburn-1",
+          transferMode: "standard",
+        });
+        throw new TransferError("attestation timed out", "0xburn-1", "0xatt-1");
+      },
+      completeMint: async (_params, options) => {
+        await options?.onProgress?.({
+          phase: "minting",
+          attestationHash: "0xatt-1",
+        });
+        return { attestationHash: "0xatt-1", mintTxHash: "0xmint-1" };
+      },
+      resolveBurn: async () => {
+        throw new Error("unused");
+      },
+    };
+
+    await expect(
+      executeTransfer(failKernel, store, PARAMS, { idempotencyKey: "exec-1" }),
+    ).rejects.toThrow("attestation timed out");
+
+    const afterFail = await store.get("exec-1");
+    expect(afterFail?.schemaVersion).toBe(TRANSFER_RECORD_SCHEMA_VERSION);
+    expect(afterFail?.timeline?.map((entry) => entry.to)).toEqual([
+      "planned",
+      "burning",
+      "burned",
+      "recoverable",
+    ]);
+    expect(afterFail?.timeline?.[2]).toMatchObject({
+      from: "burning",
+      to: "burned",
+      source: "executor",
+      evidence: { burnTxHash: "0xburn-1" },
+    });
+    expect(afterFail?.timeline?.[3]).toMatchObject({
+      from: "burned",
+      to: "recoverable",
+      source: "executor",
+      evidence: { burnTxHash: "0xburn-1", attestationHash: "0xatt-1" },
+      note: "attestation timed out",
+    });
+
+    const resumed = await executeTransfer(failKernel, store, PARAMS, {
+      idempotencyKey: "exec-1",
+    });
+    expect(resumed.record.phase).toBe("minted");
+    expect(resumed.record.timeline?.map((entry) => entry.to)).toEqual([
+      "planned",
+      "burning",
+      "burned",
+      "recoverable",
+      "minting",
+      "minted",
+    ]);
+    expect(resumed.record.timeline?.at(-1)).toMatchObject({
+      from: "minting",
+      to: "minted",
+      source: "executor",
+      evidence: {
+        burnTxHash: "0xburn-1",
+        attestationHash: "0xatt-1",
+        mintTxHash: "0xmint-1",
+      },
+    });
+  });
+
+  it("records reconciler and indexer sources with evidence", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(legacyRecord({ idempotencyKey: "rec-1" }));
+
+    const burnOutcome = await reconcileTransfer(store, {
+      idempotencyKey: "rec-1",
+      evidence: { burnTxHash: "0xburn-rec", attestationHash: "0xatt-rec" },
+    });
+    expect(burnOutcome.record.timeline).toHaveLength(1);
+    expect(burnOutcome.record.timeline?.[0]).toMatchObject({
+      from: "burning",
+      to: "burned",
+      source: "reconciler",
+      evidence: { burnTxHash: "0xburn-rec", attestationHash: "0xatt-rec" },
+    });
+
+    const mintEvent: rpc.Api.EventResponse = {
+      type: "contract",
+      id: "ev-mint",
+      ledger: 10,
+      ledgerClosedAt: "2026-01-01T00:00:00Z",
+      contractId: stellarConfig("mainnet").cctpForwarder,
+      pagingToken: "1",
+      inSuccessfulContractCall: true,
+      txHash: "stellar-mint-tx",
+      topic: [nativeToScVal("mint_and_forward", { type: "symbol" })],
+      value: nativeToScVal([
+        nativeToScVal(RECIPIENT, { type: "address" }),
+        nativeToScVal(stellarConfig("mainnet").usdc, { type: "address" }),
+        nativeToScVal(toRawAmount("10", "stellar"), { type: "i128" }),
+      ]),
+    } as unknown as rpc.Api.EventResponse;
+
+    const mintSummary = await indexStellarMints(store, {
+      network: "mainnet",
+      startLedger: 10,
+      endLedger: 10,
+      reader: {
+        getEvents: async () =>
+          ({
+            events: [mintEvent],
+            latestLedger: 10,
+          }) as unknown as rpc.Api.GetEventsResponse,
+      },
+    });
+    expect(mintSummary.reconciled).toHaveLength(1);
+    expect(mintSummary.reconciled[0]?.record.timeline?.at(-1)).toMatchObject({
+      from: "burned",
+      to: "minted",
+      source: "indexer:stellar-mints",
+      evidence: { mintTxHash: "stellar-mint-tx" },
+    });
+
+    await store.create(
+      legacyRecord({
+        idempotencyKey: "stellar-burn-1",
+        from: "stellar",
+        to: "arc",
+        recipient: SOURCE_EVM,
+        sourceAddress: SOURCE_STELLAR,
+      }),
+    );
+    const burnEvent: rpc.Api.EventResponse = {
+      type: "contract",
+      id: "ev-burn",
+      ledger: 12,
+      ledgerClosedAt: "2026-01-01T00:00:00Z",
+      contractId: stellarConfig("mainnet").tokenMessengerMinter,
+      pagingToken: "2",
+      inSuccessfulContractCall: true,
+      txHash: "stellar-burn-tx",
+      topic: [
+        nativeToScVal("deposit_for_burn", { type: "symbol" }),
+        nativeToScVal(stellarConfig("mainnet").usdc, { type: "address" }),
+        nativeToScVal(SOURCE_STELLAR, { type: "address" }),
+      ],
+      value: nativeToScVal([
+        nativeToScVal(toRawAmount("10", "stellar") / 10n, { type: "u64" }),
+        nativeToScVal(
+          Buffer.from(evmAddressToBytes32(SOURCE_EVM).slice(2), "hex"),
+          { type: "bytes" },
+        ),
+        nativeToScVal(ARC_DOMAIN, { type: "u32" }),
+        nativeToScVal(Buffer.alloc(32), { type: "bytes" }),
+        nativeToScVal(0n, { type: "u64" }),
+        nativeToScVal(0, { type: "u32" }),
+        nativeToScVal(Buffer.alloc(0), { type: "bytes" }),
+      ]),
+    } as unknown as rpc.Api.EventResponse;
+
+    const burnSummary = await indexStellarBurns(store, {
+      network: "mainnet",
+      startLedger: 12,
+      endLedger: 12,
+      reader: {
+        getEvents: async () =>
+          ({
+            events: [burnEvent],
+            latestLedger: 12,
+          }) as unknown as rpc.Api.GetEventsResponse,
+      },
+    });
+    expect(burnSummary.reconciled).toHaveLength(1);
+    expect(burnSummary.reconciled[0]?.record.timeline?.[0]).toMatchObject({
+      from: "burning",
+      to: "burned",
+      source: "indexer:stellar-burns",
+      evidence: { burnTxHash: "stellar-burn-tx" },
+    });
+  });
+
+  it("bounds timeline length with a truncation note and validates maxEntries", () => {
+    const record = legacyRecord();
+    expect(() =>
+      appendTimelineEntry(record, {
+        to: "burned",
+        source: "executor",
+        maxEntries: 0,
+      }),
+    ).toThrow(RangeError);
+
+    for (let index = 1; index <= 5; index += 1) {
+      appendTimelineEntry(record, {
+        from: "burning",
+        to: "recoverable",
+        source: "executor",
+        timestamp: index * 1_000,
+        note: `attempt-${index}`,
+        maxEntries: 3,
+      });
+    }
+
+    expect(record.timeline).toHaveLength(3);
+    expect(record.timeline?.map((entry) => entry.note)).toEqual([
+      "attempt-3",
+      "attempt-4",
+      "attempt-5",
+    ]);
+    expect(record.timelineTruncated).toBe(true);
+    expect(record.timelineTruncationNote).toBe(
+      "Timeline truncated to the latest 3 entries (2 earlier transition(s) omitted)",
+    );
+  });
+
+  it("loads legacy v1 records without timelines and migrates schema version", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "parabola-timeline-"));
+    tempDirs.push(dir);
+    const oldRecord = legacyRecord({ idempotencyKey: "old-v1" });
+    await writeFile(
+      join(dir, "old-v1.json"),
+      JSON.stringify(oldRecord, null, 2),
+      "utf8",
+    );
+
+    const store = new FileTransferStore(dir);
+    const loaded = await store.get("old-v1");
+    expect(loaded).toBeDefined();
+    expect(loaded?.schemaVersion).toBeUndefined();
+    expect(loaded?.timeline).toBeUndefined();
+
+    const firstMigration = await migrateTransferStore(store);
+    expect(firstMigration).toEqual({ total: 1, migrated: 1 });
+    const migrated = await store.get("old-v1");
+    expect(migrated?.schemaVersion).toBe(TRANSFER_RECORD_SCHEMA_VERSION);
+    expect(migrated?.timeline).toBeUndefined();
+
+    const secondMigration = await migrateTransferStore(store);
+    expect(secondMigration).toEqual({ total: 1, migrated: 0 });
+
+    const outcome = await reconcileTransfer(store, {
+      idempotencyKey: "old-v1",
+      evidence: { burnTxHash: "0xnew-burn" },
+    });
+    expect(outcome.record.timeline).toHaveLength(1);
+    expect(outcome.record.timeline?.[0]).toMatchObject({
+      from: "burning",
+      to: "burned",
+      source: "reconciler",
+      evidence: { burnTxHash: "0xnew-burn" },
+    });
+
+    const cloned = migrateTransferRecord({
+      ...outcome.record,
+      result: {
+        status: "pending",
+        transferMode: "standard",
+        burnTxHash: "0xnew-burn",
+        attestationHash: "",
+        mintTxHash: "",
+        fee: "0",
+        durationMs: 10,
+      },
+    });
+    expect(cloned.timeline).toEqual(outcome.record.timeline);
+    expect(cloned.timeline).not.toBe(outcome.record.timeline);
+    expect(cloned.result?.burnTxHash).toBe("0xnew-burn");
+    expect(compactTimeline(outcome.record.timeline)).toHaveLength(1);
+  });
+
+  it("exposes timeline in API transfer detail, CLI list --show, and optional webhooks", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "parabola-timeline-cli-"));
+    tempDirs.push(dir);
+    const store = new FileTransferStore(dir);
+
+    const tracked = legacyRecord({ idempotencyKey: "shown-1" });
+    appendTimelineEntry(tracked, {
+      from: "planned",
+      to: "burning",
+      source: "executor",
+      timestamp: 1_000,
+    });
+    appendTimelineEntry(tracked, {
+      from: "burning",
+      to: "burned",
+      source: "reconciler",
+      timestamp: 2_000,
+      evidence: { burnTxHash: "0xburn", attestationHash: "0xatt" },
+    });
+    appendTimelineEntry(tracked, {
+      from: "burned",
+      to: "minted",
+      source: "indexer:stellar-mints",
+      timestamp: 3_000,
+      evidence: { mintTxHash: "0xmint" },
+      note: "confirmed",
+      maxEntries: 2,
+    });
+    tracked.phase = "minted";
+    await store.create(tracked);
+    await store.create(legacyRecord({ idempotencyKey: "legacy-plain" }));
+
+    const api = createApiServer({
+      store,
+      cursorStore: new MemoryIndexerCursorStore(),
+      port: 0,
+    });
+    servers.push(api);
+    const { url } = await api.listen();
+
+    const detailRes = await fetch(`${url}/transfers/shown-1`);
+    expect(detailRes.status).toBe(200);
+    const detail = (await detailRes.json()) as {
+      transfer: TransferRecord;
+      timeline: unknown[];
+      timelineTruncated?: boolean;
+      timelineTruncationNote?: string;
+    };
+    expect(detail.timeline).toHaveLength(2);
+    expect(detail.timelineTruncated).toBe(true);
+    expect(detail.timelineTruncationNote).toContain("1 earlier");
+
+    const legacyRes = await fetch(`${url}/transfers/legacy-plain`);
+    expect(legacyRes.status).toBe(200);
+    expect(await legacyRes.json()).toMatchObject({ timeline: [] });
+
+    const allCli = captureCli();
+    await expect(
+      main(["list", "--store-dir", dir, "--show"], allCli.io),
+    ).resolves.toBe(0);
+    const allOutput = allCli.stdout.join("");
+    expect(allOutput).toContain("burning->burned");
+    expect(allOutput).toContain("source=indexer:stellar-mints");
+    expect(allOutput).toContain("mint=0xmint");
+    expect(allOutput).toContain("note: Timeline truncated");
+    expect(allOutput).toContain("timeline: (none)");
+
+    const oneCli = captureCli();
+    await expect(
+      main(["list", "--store-dir", dir, "--show", "shown-1"], oneCli.io),
+    ).resolves.toBe(0);
+    expect(oneCli.stdout.join("")).toContain("shown-1");
+    expect(oneCli.stdout.join("")).not.toContain("legacy-plain");
+
+    const defaultWebhook = transferWebhookEvent(tracked, {
+      id: "evt-default",
+      createdAt: 4_000,
+    });
+    expect(defaultWebhook.data.timeline).toBeUndefined();
+    expect(defaultWebhook.data.timelineTruncated).toBeUndefined();
+
+    const timelineWebhook = transferWebhookEvent(tracked, {
+      id: "evt-timeline",
+      createdAt: 4_000,
+      includeTimeline: true,
+      maxTimelineEntries: 1,
+    });
+    expect(timelineWebhook.data.timeline).toEqual([
+      {
+        from: "burned",
+        to: "minted",
+        timestamp: 3_000,
+        source: "indexer:stellar-mints",
+        evidenceRef: "0xmint",
+        note: "confirmed",
+      },
+    ]);
+    expect(timelineWebhook.data.timelineTruncated).toBe(true);
+    expect(compactTimeline(undefined)).toEqual([]);
+  });
+});

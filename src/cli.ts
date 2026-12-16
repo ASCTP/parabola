@@ -120,6 +120,7 @@ list:
   --limit <n>             Page size (1..${MAX_TRANSFER_PAGE_LIMIT})
   --order <asc|desc>      Sort order by creation time (default: asc)
   --cursor <token>        Opaque pagination cursor from a previous page
+  --show [key]            Include phase-transition timelines (optionally for one key)
 
 reconcile:
   --key <idempotencyKey>  Required
@@ -534,6 +535,7 @@ async function listCommand(
     ...STORE_OPTIONS,
     "output",
     "json",
+    "show",
     "phase",
     "from",
     "to",
@@ -553,6 +555,9 @@ async function listCommand(
     "search",
   ]);
   const { store } = openStores(parsed);
+  const showRaw = parsed.values.get("show");
+  const showTimeline = showRaw !== undefined && showRaw !== false;
+  const showKey = typeof showRaw === "string" ? showRaw : undefined;
 
   const flagToParam: ReadonlyArray<readonly [string, string]> = [
     ["phase", "phase"],
@@ -615,6 +620,9 @@ async function listCommand(
   } else {
     records = await store.list(listQuery);
   }
+  if (showKey !== undefined) {
+    records = records.filter((record) => record.idempotencyKey === showKey);
+  }
 
   const payload = query.hasQuery
     ? {
@@ -628,7 +636,9 @@ async function listCommand(
     }
     const lines = [
       "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED\tTAGS\tMETADATA",
-      ...records.map((record) =>
+    ];
+    for (const record of records) {
+      lines.push(
         [
           record.idempotencyKey,
           record.phase,
@@ -641,8 +651,43 @@ async function listCommand(
             .map(([key, value]) => `${key}=${value}`)
             .join(","),
         ].join("\t"),
-      ),
-    ];
+      );
+      if (showTimeline) {
+        const entries = record.timeline ?? [];
+        if (entries.length === 0) {
+          lines.push("  timeline: (none)");
+        } else {
+          lines.push("  timeline:");
+          for (const entry of entries) {
+            const transition =
+              entry.from !== undefined
+                ? `${entry.from}->${entry.to}`
+                : entry.to;
+            const parts = [
+              new Date(entry.timestamp).toISOString(),
+              transition,
+              `source=${entry.source}`,
+            ];
+            if (entry.evidence?.burnTxHash) {
+              parts.push(`burn=${entry.evidence.burnTxHash}`);
+            }
+            if (entry.evidence?.attestationHash) {
+              parts.push(`attestation=${entry.evidence.attestationHash}`);
+            }
+            if (entry.evidence?.mintTxHash) {
+              parts.push(`mint=${entry.evidence.mintTxHash}`);
+            }
+            if (entry.note) {
+              parts.push(`note=${entry.note}`);
+            }
+            lines.push(`    ${parts.join("  ")}`);
+          }
+          if (record.timelineTruncated && record.timelineTruncationNote) {
+            lines.push(`    note: ${record.timelineTruncationNote}`);
+          }
+        }
+      }
+    }
     if (nextCursor !== undefined) {
       lines.push(`nextCursor: ${nextCursor}`);
     }
