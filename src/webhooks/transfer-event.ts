@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { TransferRecord } from "../execution/contracts.js";
+import { compactTimeline } from "../execution/timeline.js";
 import type {
+  TransferWebhookData,
   TransferWebhookEvent,
   TransferWebhookEventType,
 } from "./contracts.js";
@@ -9,6 +11,10 @@ export interface TransferWebhookEventOptions {
   id?: string;
   type?: TransferWebhookEventType;
   createdAt?: number;
+  /** Include a compact phase-transition timeline in the webhook payload. */
+  includeTimeline?: boolean;
+  /** Optional cap on the number of compact timeline entries included. */
+  maxTimelineEntries?: number;
 }
 
 function typeForPhase(
@@ -41,13 +47,30 @@ export function transferWebhookEvent(
     throw new RangeError("Webhook event createdAt must be finite");
   }
 
+  const {
+    timeline: rawTimeline,
+    timelineTruncated,
+    timelineOmittedCount,
+    timelineTruncationNote,
+    ...rest
+  } = record;
+  const data: TransferWebhookData = {
+    ...rest,
+    result: record.result ? { ...record.result } : undefined,
+  };
+  if (options.includeTimeline) {
+    data.timeline = compactTimeline(rawTimeline, options.maxTimelineEntries);
+    if (timelineTruncated) {
+      data.timelineTruncated = true;
+      data.timelineOmittedCount = timelineOmittedCount;
+      data.timelineTruncationNote = timelineTruncationNote;
+    }
+  }
+
   return {
     id,
     type: options.type ?? typeForPhase(record.phase),
     createdAt,
-    data: {
-      ...record,
-      result: record.result ? { ...record.result } : undefined,
-    },
+    data,
   };
 }

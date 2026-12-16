@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
+- Recorded phase-transition timelines on `TransferRecord` (`schemaVersion: 2`, bounded to 50 entries by default with a truncation note). The executor, reconciler, and Arc/Stellar indexers append transition entries with evidence references and source labels; `GET /transfers/:idempotencyKey` returns `timeline`, `parabola list --show [key]` renders timelines, `transferWebhookEvent()` includes a compact timeline when `includeTimeline: true` is passed, and `migrateTransferRecord()` / `migrateTransferStore()` migrate older records without timelines.
 
 ### Changed
 

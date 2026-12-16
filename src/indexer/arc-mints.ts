@@ -185,6 +185,7 @@ export async function indexArcMints(
       const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
         idempotencyKey: record.idempotencyKey,
         evidence: { mintTxHash: match.transactionHash },
+        source: "indexer:arc-mints",
       });
       summary.reconciled.push(outcome);
     } catch (err) {

@@ -205,7 +205,17 @@ async function handle(
     if (!record) {
       throw new TransferNotFoundError(idempotencyKey);
     }
-    sendJson(response, 200, { transfer: record });
+    sendJson(response, 200, {
+      transfer: record,
+      timeline: record.timeline ?? [],
+      ...(record.timelineTruncated
+        ? {
+            timelineTruncated: true,
+            timelineOmittedCount: record.timelineOmittedCount,
+            timelineTruncationNote: record.timelineTruncationNote,
+          }
+        : {}),
+    });
     return;
   }
 

@@ -6,6 +6,7 @@ import type {
   TransferRunOptions,
 } from "../kernel/contracts.js";
 import { TransferProgressError } from "../kernel/errors.js";
+import type { TransferPhase } from "../kernel/state.js";
 import type {
   CompleteMintParams,
   TransferParams,
@@ -19,6 +20,10 @@ import {
   TransferPersistenceError,
 } from "./errors.js";
 import { resultFromRecord } from "./record.js";
+import {
+  appendTimelineEntry,
+  TRANSFER_RECORD_SCHEMA_VERSION,
+} from "./timeline.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
 
@@ -110,6 +115,7 @@ function applyProgress(
   record: TransferRecord,
   progress: TransferProgress,
 ): void {
+  const previousPhase = record.phase;
   record.phase = progress.phase;
   if (progress.burnTxHash !== undefined) {
     record.burnTxHash = progress.burnTxHash;
@@ -126,7 +132,19 @@ function applyProgress(
   if (progress.fee !== undefined) {
     record.fee = progress.fee;
   }
-  record.updatedAt = Date.now();
+  const now = Date.now();
+  record.updatedAt = now;
+  appendTimelineEntry(record, {
+    from: previousPhase,
+    to: progress.phase,
+    timestamp: now,
+    source: "executor",
+    evidence: {
+      burnTxHash: progress.burnTxHash,
+      attestationHash: progress.attestationHash,
+      mintTxHash: progress.mintTxHash,
+    },
+  });
 }
 
 function progressWriter(
@@ -217,9 +235,23 @@ async function resumeTransfer(
     });
   } catch (err) {
     rethrowProgressError(err, record);
+    const previousPhase = record.phase;
+    const message = err instanceof Error ? err.message : String(err);
+    const now = Date.now();
     record.phase = "recoverable";
-    record.error = err instanceof Error ? err.message : String(err);
-    record.updatedAt = Date.now();
+    record.error = message;
+    record.updatedAt = now;
+    appendTimelineEntry(record, {
+      from: previousPhase,
+      to: "recoverable",
+      timestamp: now,
+      source: "executor",
+      evidence: {
+        burnTxHash: record.burnTxHash,
+        attestationHash: record.attestationHash,
+      },
+      note: message,
+    });
     await persistFailure(store, record);
     throw err;
   }
@@ -233,12 +265,27 @@ async function resumeTransfer(
     fee: record.fee ?? "0",
     durationMs: Date.now() - record.createdAt,
   };
+  const previousPhase = record.phase;
+  const completedAt = Date.now();
   record.phase = "minted";
   record.attestationHash = completed.attestationHash;
   record.mintTxHash = completed.mintTxHash;
   record.result = result;
   delete record.error;
-  record.updatedAt = Date.now();
+  record.updatedAt = completedAt;
+  if (previousPhase !== "minted") {
+    appendTimelineEntry(record, {
+      from: previousPhase,
+      to: "minted",
+      timestamp: completedAt,
+      source: "executor",
+      evidence: {
+        burnTxHash: record.burnTxHash,
+        attestationHash: completed.attestationHash,
+        mintTxHash: completed.mintTxHash,
+      },
+    });
+  }
 
   try {
     await store.put(record);
@@ -333,6 +380,7 @@ export async function executeTransfer(
 
     const now = Date.now();
     const record: TransferRecord = {
+      schemaVersion: TRANSFER_RECORD_SCHEMA_VERSION,
       idempotencyKey,
       phase: "planned",
       from: params.from,
@@ -344,6 +392,11 @@ export async function executeTransfer(
       createdAt: now,
       updatedAt: now,
     };
+    appendTimelineEntry(record, {
+      to: "planned",
+      timestamp: now,
+      source: "executor",
+    });
 
     if (!(await store.create(record))) {
       const raced = await store.get(idempotencyKey);
@@ -362,8 +415,15 @@ export async function executeTransfer(
       );
     }
 
+    const burnStartedAt = Date.now();
     record.phase = "burning";
-    record.updatedAt = Date.now();
+    record.updatedAt = burnStartedAt;
+    appendTimelineEntry(record, {
+      from: "planned",
+      to: "burning",
+      timestamp: burnStartedAt,
+      source: "executor",
+    });
     try {
       await store.put(record);
     } catch (err) {
@@ -382,6 +442,8 @@ export async function executeTransfer(
       });
     } catch (err) {
       rethrowProgressError(err, record);
+      const previousPhase = record.phase;
+      const failedAt = Date.now();
       if (err instanceof TransferError) {
         record.phase = "recoverable";
         record.burnTxHash = err.burnTxHash;
@@ -389,22 +451,57 @@ export async function executeTransfer(
           record.attestationHash = err.attestationHash;
         }
         record.error = err.message;
+        appendTimelineEntry(record, {
+          from: previousPhase,
+          to: "recoverable",
+          timestamp: failedAt,
+          source: "executor",
+          evidence: {
+            burnTxHash: err.burnTxHash,
+            attestationHash: err.attestationHash,
+          },
+          note: err.message,
+        });
       } else {
+        const message = err instanceof Error ? err.message : String(err);
         record.phase = "failed";
-        record.error = err instanceof Error ? err.message : String(err);
+        record.error = message;
+        appendTimelineEntry(record, {
+          from: previousPhase,
+          to: "failed",
+          timestamp: failedAt,
+          source: "executor",
+          note: message,
+        });
       }
-      record.updatedAt = Date.now();
+      record.updatedAt = failedAt;
       await persistFailure(store, record);
       throw err;
     }
 
-    record.phase = result.status === "success" ? "minted" : "pending";
+    const previousPhase = record.phase as TransferPhase;
+    const finishedAt = Date.now();
+    const targetPhase = result.status === "success" ? "minted" : "pending";
+    record.phase = targetPhase;
     record.result = result;
     record.burnTxHash = result.burnTxHash;
     record.attestationHash = result.attestationHash || undefined;
     record.mintTxHash = result.mintTxHash || undefined;
-    record.updatedAt = Date.now();
+    record.updatedAt = finishedAt;
     delete record.error;
+    if (previousPhase !== targetPhase) {
+      appendTimelineEntry(record, {
+        from: previousPhase,
+        to: targetPhase,
+        timestamp: finishedAt,
+        source: "executor",
+        evidence: {
+          burnTxHash: result.burnTxHash,
+          attestationHash: result.attestationHash || undefined,
+          mintTxHash: result.mintTxHash || undefined,
+        },
+      });
+    }
 
     try {
       await store.put(record);

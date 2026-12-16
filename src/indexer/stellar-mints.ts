@@ -132,6 +132,7 @@ export async function indexStellarMints(
       const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
         idempotencyKey: record.idempotencyKey,
         evidence: { mintTxHash: match.transactionHash },
+        source: "indexer:stellar-mints",
       });
       summary.reconciled.push(outcome);
     } catch (err) {

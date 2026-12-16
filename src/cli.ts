@@ -36,6 +36,9 @@ Common options:
   --network <name>        mainnet or testnet (default: mainnet)
   --json                  Print machine-readable JSON
 
+list:
+  --show [key]            Include phase-transition timelines (optionally for one key)
+
 reconcile:
   --key <idempotencyKey>  Required
   --burn-tx <hash>
@@ -247,11 +250,18 @@ function summarizeCycle(cycle: WorkerCycleResult): string {
 }
 
 async function listCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertKnownFlags(parsed, ["store-dir", "json"]);
+  assertKnownFlags(parsed, ["store-dir", "json", "show"]);
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
   );
-  const records = await store.list();
+  const showRaw = parsed.values.get("show");
+  const showTimeline = showRaw !== undefined && showRaw !== false;
+  const showKey = typeof showRaw === "string" ? showRaw : undefined;
+  const allRecords = await store.list();
+  const records =
+    showKey !== undefined
+      ? allRecords.filter((record) => record.idempotencyKey === showKey)
+      : allRecords;
 
   if (booleanFlag(parsed, "json")) {
     write(io, json(records));
@@ -274,6 +284,39 @@ async function listCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
         new Date(record.updatedAt).toISOString(),
       ].join("\t"),
     );
+    if (showTimeline) {
+      const entries = record.timeline ?? [];
+      if (entries.length === 0) {
+        write(io, "  timeline: (none)");
+      } else {
+        write(io, "  timeline:");
+        for (const entry of entries) {
+          const transition =
+            entry.from !== undefined ? `${entry.from}->${entry.to}` : entry.to;
+          const parts = [
+            new Date(entry.timestamp).toISOString(),
+            transition,
+            `source=${entry.source}`,
+          ];
+          if (entry.evidence?.burnTxHash) {
+            parts.push(`burn=${entry.evidence.burnTxHash}`);
+          }
+          if (entry.evidence?.attestationHash) {
+            parts.push(`attestation=${entry.evidence.attestationHash}`);
+          }
+          if (entry.evidence?.mintTxHash) {
+            parts.push(`mint=${entry.evidence.mintTxHash}`);
+          }
+          if (entry.note) {
+            parts.push(`note=${entry.note}`);
+          }
+          write(io, `    ${parts.join("  ")}`);
+        }
+        if (record.timelineTruncated && record.timelineTruncationNote) {
+          write(io, `    note: ${record.timelineTruncationNote}`);
+        }
+      }
+    }
   }
   return 0;
 }
