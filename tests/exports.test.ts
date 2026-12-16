@@ -37,6 +37,10 @@ describe("package subpath exports", () => {
     expect(observability.MemoryMetrics).toBeTypeOf("function");
     expect(observability.MemoryLogger).toBeTypeOf("function");
     expect(observability.JsonLogger).toBeTypeOf("function");
+    expect(observability.OpenTelemetryMetrics).toBeTypeOf("function");
+    expect(observability.createOpenTelemetryMetrics).toBeTypeOf("function");
+    expect(observability.PARABOLA_METRIC_DEFINITIONS).toBeDefined();
+    expect(observability.RECOMMENDED_HISTOGRAM_BOUNDARIES).toBeDefined();
     expect(observability.noopMetrics).toBeDefined();
   });
 
