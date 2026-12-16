@@ -258,6 +258,26 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
+    metrics.counter("parabola_transfers_total", 1, {
+      from: "arc",
+      to: "stellar",
+      speed: "fast",
+      outcome: "completed",
+    });
+    metrics.histogram("parabola_transfer_duration_ms", 12_500, {
+      from: "arc",
+      to: "stellar",
+      speed: "fast",
+      outcome: "completed",
+    });
+    metrics.gauge("parabola_transfers_in_phase", 3, {
+      phase: "burn_submitted",
+    });
+    metrics.gauge("parabola_transfers_stuck", 0, { phase: "burn_submitted" });
+    metrics.gauge("parabola_indexer_lag_blocks", 2, {
+      chain: "arc",
+      stream: "burns",
+    });
 
     expect(fake.instruments).toHaveLength(
       Object.keys(PARABOLA_METRIC_DEFINITIONS).length,
@@ -285,7 +305,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(9);
+    expect(fake.counterAdds).toHaveLength(10);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
@@ -296,7 +316,7 @@ describe("OpenTelemetry metrics adapter", () => {
       value: 1,
       attributes: { method: "GET", route: "/transfers", status: "200" },
     });
-    expect(fake.histogramRecords).toHaveLength(6);
+    expect(fake.histogramRecords).toHaveLength(7);
   });
 
   it("bridges gauge calls through observable gauges reporting latest values", () => {
