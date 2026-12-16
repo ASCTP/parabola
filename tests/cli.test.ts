@@ -318,4 +318,33 @@ describe("parabola CLI", () => {
     await expect(main(["store", "--bogus", "1"], io)).resolves.toBe(1);
     expect(stderr.join("")).toContain("Unknown option: --bogus");
   });
+
+  it("prints the API and store OpenAPI 3.1 documents", async () => {
+    const apiOut = capture();
+    await expect(main(["openapi"], apiOut.io)).resolves.toBe(0);
+    const apiDoc = JSON.parse(apiOut.stdout.join("")) as {
+      openapi: string;
+      paths: Record<string, unknown>;
+    };
+    expect(apiDoc.openapi).toBe("3.1.0");
+    expect(apiDoc.paths["/openapi.json"]).toBeDefined();
+    expect(apiDoc.paths["/index/arc/{kind}"]).toBeDefined();
+
+    const storeOut = capture();
+    await expect(
+      main(["openapi", "--server", "store"], storeOut.io),
+    ).resolves.toBe(0);
+    const storeDoc = JSON.parse(storeOut.stdout.join("")) as {
+      openapi: string;
+      paths: Record<string, unknown>;
+    };
+    expect(storeDoc.openapi).toBe("3.1.0");
+    expect(storeDoc.paths["/cursors/{stream}"]).toBeDefined();
+  });
+
+  it("rejects an invalid openapi --server value", async () => {
+    const { io, stderr } = capture();
+    await expect(main(["openapi", "--server", "other"], io)).resolves.toBe(1);
+    expect(stderr.join("")).toContain("--server must be api or store");
+  });
 });

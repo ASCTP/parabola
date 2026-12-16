@@ -1,4 +1,8 @@
-import { createApiServer } from "./api.js";
+import {
+  createApiOpenApiDocument,
+  createApiServer,
+  createStoreOpenApiDocument,
+} from "./api.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
@@ -30,6 +34,7 @@ Commands:
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
+  openapi    Print the OpenAPI 3.1 JSON description
 
 Common options:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -71,6 +76,9 @@ store:
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8788)
   --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+
+openapi:
+  --server <api|store>    Which OpenAPI 3.1 document to print (default: api)
 `;
 
 interface ParsedArgs {
@@ -513,6 +521,20 @@ async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return await runUntilSignal(server, io);
 }
 
+async function openapiCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertKnownFlags(parsed, ["server"]);
+  const target = stringFlag(parsed, "server", "api");
+  if (target !== "api" && target !== "store") {
+    throw new Error("--server must be api or store");
+  }
+  const document =
+    target === "api"
+      ? createApiOpenApiDocument()
+      : createStoreOpenApiDocument();
+  write(io, json(document));
+  return 0;
+}
+
 async function runUntilSignal(
   server: {
     listen(): Promise<{ url: string }>;
@@ -565,6 +587,8 @@ export async function main(
         return await serveCommand(parsed, io);
       case "store":
         return await storeCommand(parsed, io);
+      case "openapi":
+        return await openapiCommand(parsed, io);
       default:
         throw new Error(`Unknown command: ${command}`);
     }

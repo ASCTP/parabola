@@ -4,7 +4,7 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import type { TransferRecord, TransferStore } from "./execution/contracts.js";
+import type { TransferStore } from "./execution/contracts.js";
 import {
   InvalidIdempotencyKeyError,
   TransferConflictError,
@@ -15,19 +15,26 @@ import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   readJson,
-  requireObject,
-  requiredBigInt,
-  requiredNumber,
-  requiredPositiveInteger,
-  requiredString,
   sendJson,
 } from "./http-json.js";
-import type { IndexerCursor, IndexerCursorStore } from "./indexer/cursor.js";
+import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   IndexerCursorError,
   InvalidIndexerCursorError,
 } from "./indexer/errors.js";
 import type { SettlementMetrics } from "./observability.js";
+import {
+  createStoreOpenApiDocument,
+  leaseRequestSchema,
+  matchRouteTable,
+  metricRouteFor,
+  parseIndexerCursorRequest,
+  parseTransferRecordRequest,
+  releaseLeaseRequestSchema,
+  STORE_ROUTE_TABLE,
+  STORE_ROUTES,
+  type StoreOperationId,
+} from "./openapi.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
@@ -62,6 +69,16 @@ export interface StoreServer {
   close(): Promise<void>;
 }
 
+interface StoreHandlerContext {
+  request: IncomingMessage;
+  response: ServerResponse;
+  options: StoreServerOptions;
+  params: Record<string, string>;
+  maxBodyBytes: number;
+}
+
+type StoreRouteHandler = (context: StoreHandlerContext) => Promise<void>;
+
 function statusFor(error: unknown): number {
   if (error instanceof HttpRequestError) {
     return error.status;
@@ -93,23 +110,6 @@ function messageFor(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
-    return path;
-  }
-  const actionMatch = /^\/transfers\/[^/]+\/(claim|renew|release)$/.exec(path);
-  if (actionMatch) {
-    return `/transfers/:idempotencyKey/${actionMatch[1] as string}`;
-  }
-  if (/^\/transfers\/[^/]+$/.test(path)) {
-    return "/transfers/:idempotencyKey";
-  }
-  if (/^\/cursors\/[^/]+$/.test(path)) {
-    return "/cursors/:stream";
-  }
-  return "unknown";
-}
-
 function requestPath(request: IncomingMessage): string {
   try {
     return new URL(
@@ -118,14 +118,6 @@ function requestPath(request: IncomingMessage): string {
     ).pathname;
   } catch {
     return "/";
-  }
-}
-
-function decodeSegment(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    throw new HttpRequestError(400, "Invalid path encoding");
   }
 }
 
@@ -138,26 +130,137 @@ function sendNoContent(response: ServerResponse): void {
   response.end();
 }
 
-function requireTransferRecord(body: Record<string, unknown>): TransferRecord {
-  const idempotencyKey = requiredString(body, "idempotencyKey");
-  const createdAt = requiredNumber(body, "createdAt");
-  const updatedAt = requiredNumber(body, "updatedAt");
-  return {
-    ...body,
-    idempotencyKey,
-    createdAt,
-    updatedAt,
-  } as TransferRecord;
+function requireCursorStore(options: StoreServerOptions): IndexerCursorStore {
+  if (!options.cursorStore) {
+    throw new HttpRequestError(501, "Cursor store is not configured");
+  }
+  return options.cursorStore;
 }
 
-function requireCursor(body: Record<string, unknown>): IndexerCursor {
-  return {
-    stream: requiredString(body, "stream"),
-    blockNumber: requiredBigInt(body, "blockNumber"),
-    blockHash: requiredString(body, "blockHash") as IndexerCursor["blockHash"],
-    updatedAt: requiredNumber(body, "updatedAt"),
-  };
-}
+export const STORE_HANDLERS: Readonly<
+  Record<StoreOperationId, StoreRouteHandler>
+> = {
+  async getStoreHealth({ response }) {
+    sendJson(response, 200, { status: "ok" });
+  },
+  async getStoreOpenApiDocument({ response }) {
+    sendJson(response, 200, createStoreOpenApiDocument());
+  },
+  async storeListTransfers({ response, options }) {
+    sendJson(response, 200, {
+      transfers: await options.transferStore.list(),
+    });
+  },
+  async storeCreateTransfer({ request, response, options, maxBodyBytes }) {
+    const record = parseTransferRecordRequest(
+      await readJson(request, maxBodyBytes),
+    );
+    const created = await options.transferStore.create(record);
+    sendJson(response, 200, { created });
+  },
+  async storeGetTransfer({ response, options, params }) {
+    const idempotencyKey = params.idempotencyKey as string;
+    const record = await options.transferStore.get(idempotencyKey);
+    if (!record) {
+      throw new TransferNotFoundError(idempotencyKey);
+    }
+    sendJson(response, 200, { transfer: record });
+  },
+  async storePutTransfer({ request, response, options, params, maxBodyBytes }) {
+    const idempotencyKey = params.idempotencyKey as string;
+    const record = parseTransferRecordRequest(
+      await readJson(request, maxBodyBytes),
+    );
+    if (record.idempotencyKey !== idempotencyKey) {
+      throw new HttpRequestError(
+        400,
+        "idempotencyKey must match the request path",
+      );
+    }
+    await options.transferStore.put(record);
+    sendNoContent(response);
+  },
+  async storeDeleteTransfer({ response, options, params }) {
+    await options.transferStore.delete(params.idempotencyKey as string);
+    sendNoContent(response);
+  },
+  async storeClaimTransferLease({
+    request,
+    response,
+    options,
+    params,
+    maxBodyBytes,
+  }) {
+    const lease = leaseRequestSchema.parse(
+      await readJson(request, maxBodyBytes),
+    );
+    const claim = await options.transferStore.claim(
+      params.idempotencyKey as string,
+      lease.owner,
+      lease.leaseMs,
+    );
+    sendJson(response, 200, claim);
+  },
+  async storeRenewTransferLease({
+    request,
+    response,
+    options,
+    params,
+    maxBodyBytes,
+  }) {
+    const lease = leaseRequestSchema.parse(
+      await readJson(request, maxBodyBytes),
+    );
+    const renewed = await options.transferStore.renew(
+      params.idempotencyKey as string,
+      lease.owner,
+      lease.leaseMs,
+    );
+    sendJson(response, 200, { renewed });
+  },
+  async storeReleaseTransferLease({
+    request,
+    response,
+    options,
+    params,
+    maxBodyBytes,
+  }) {
+    const release = releaseLeaseRequestSchema.parse(
+      await readJson(request, maxBodyBytes),
+    );
+    await options.transferStore.release(
+      params.idempotencyKey as string,
+      release.owner,
+    );
+    sendNoContent(response);
+  },
+  async storeGetCursor({ response, options, params }) {
+    const cursorStore = requireCursorStore(options);
+    const stream = params.stream as string;
+    const cursor = await cursorStore.get(stream);
+    if (!cursor) {
+      throw new HttpRequestError(404, `Indexer cursor ${stream} was not found`);
+    }
+    sendJson(response, 200, { cursor });
+  },
+  async storePutCursor({ request, response, options, params, maxBodyBytes }) {
+    const cursorStore = requireCursorStore(options);
+    const stream = params.stream as string;
+    const cursor = parseIndexerCursorRequest(
+      await readJson(request, maxBodyBytes),
+    );
+    if (cursor.stream !== stream) {
+      throw new HttpRequestError(400, "stream must match the request path");
+    }
+    await cursorStore.put(cursor);
+    sendNoContent(response);
+  },
+  async storeDeleteCursor({ response, options, params }) {
+    const cursorStore = requireCursorStore(options);
+    await cursorStore.delete(params.stream as string);
+    sendNoContent(response);
+  },
+};
 
 async function handle(
   request: IncomingMessage,
@@ -165,14 +268,22 @@ async function handle(
   options: StoreServerOptions,
 ): Promise<void> {
   const path = requestPath(request);
+  const method = request.method ?? "GET";
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const matched = matchRouteTable(STORE_ROUTE_TABLE, path, method);
 
-  if (path === "/health") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    sendJson(response, 200, { status: "ok" });
+  if (matched.status === "matched" && !matched.route.authenticated) {
+    await STORE_HANDLERS[matched.route.operation.operationId]({
+      request,
+      response,
+      options,
+      params: matched.params,
+      maxBodyBytes,
+    });
+    return;
+  }
+  if (matched.status === "method_not_allowed" && !matched.authenticated) {
+    methodNotAllowed(response);
     return;
   }
 
@@ -184,149 +295,25 @@ async function handle(
     return;
   }
 
-  if (path === "/transfers") {
-    if (request.method === "GET") {
-      sendJson(response, 200, {
-        transfers: await options.transferStore.list(),
-      });
-      return;
-    }
-    if (request.method === "POST") {
-      const record = requireTransferRecord(
-        requireObject(await readJson(request, maxBodyBytes)),
-      );
-      const created = await options.transferStore.create(record);
-      sendJson(response, 200, { created });
-      return;
-    }
+  if (matched.status === "method_not_allowed") {
     methodNotAllowed(response);
     return;
   }
-
-  const actionMatch = /^\/transfers\/([^/]+)\/(claim|renew|release)$/.exec(
-    path,
-  );
-  if (actionMatch) {
-    if (request.method !== "POST") {
-      methodNotAllowed(response);
-      return;
-    }
-    const idempotencyKey = decodeSegment(actionMatch[1] as string);
-    const action = actionMatch[2] as "claim" | "renew" | "release";
-    const body = requireObject(await readJson(request, maxBodyBytes));
-
-    if (action === "claim") {
-      const claim = await options.transferStore.claim(
-        idempotencyKey,
-        requiredString(body, "owner"),
-        requiredPositiveInteger(body, "leaseMs"),
-      );
-      sendJson(response, 200, claim);
-      return;
-    }
-
-    if (action === "renew") {
-      const renewed = await options.transferStore.renew(
-        idempotencyKey,
-        requiredString(body, "owner"),
-        requiredPositiveInteger(body, "leaseMs"),
-      );
-      sendJson(response, 200, { renewed });
-      return;
-    }
-
-    await options.transferStore.release(
-      idempotencyKey,
-      requiredString(body, "owner"),
-    );
-    sendNoContent(response);
+  if (matched.status === "not_found") {
+    sendJson(response, 404, { error: "Not found" });
     return;
   }
 
-  const transferMatch = /^\/transfers\/([^/]+)$/.exec(path);
-  if (transferMatch) {
-    const idempotencyKey = decodeSegment(transferMatch[1] as string);
-
-    if (request.method === "GET") {
-      const record = await options.transferStore.get(idempotencyKey);
-      if (!record) {
-        throw new TransferNotFoundError(idempotencyKey);
-      }
-      sendJson(response, 200, { transfer: record });
-      return;
-    }
-
-    if (request.method === "PUT") {
-      const record = requireTransferRecord(
-        requireObject(await readJson(request, maxBodyBytes)),
-      );
-      if (record.idempotencyKey !== idempotencyKey) {
-        throw new HttpRequestError(
-          400,
-          "idempotencyKey must match the request path",
-        );
-      }
-      await options.transferStore.put(record);
-      sendNoContent(response);
-      return;
-    }
-
-    if (request.method === "DELETE") {
-      await options.transferStore.delete(idempotencyKey);
-      sendNoContent(response);
-      return;
-    }
-
-    methodNotAllowed(response);
-    return;
-  }
-
-  const cursorMatch = /^\/cursors\/([^/]+)$/.exec(path);
-  if (cursorMatch) {
-    if (!options.cursorStore) {
-      sendJson(response, 501, {
-        error: "Cursor store is not configured",
-      });
-      return;
-    }
-    const stream = decodeSegment(cursorMatch[1] as string);
-
-    if (request.method === "GET") {
-      const cursor = await options.cursorStore.get(stream);
-      if (!cursor) {
-        throw new HttpRequestError(
-          404,
-          `Indexer cursor ${stream} was not found`,
-        );
-      }
-      sendJson(response, 200, { cursor });
-      return;
-    }
-
-    if (request.method === "PUT") {
-      const cursor = requireCursor(
-        requireObject(await readJson(request, maxBodyBytes)),
-      );
-      if (cursor.stream !== stream) {
-        throw new HttpRequestError(400, "stream must match the request path");
-      }
-      await options.cursorStore.put(cursor);
-      sendNoContent(response);
-      return;
-    }
-
-    if (request.method === "DELETE") {
-      await options.cursorStore.delete(stream);
-      sendNoContent(response);
-      return;
-    }
-
-    methodNotAllowed(response);
-    return;
-  }
-
-  sendJson(response, 404, { error: "Not found" });
+  await STORE_HANDLERS[matched.route.operation.operationId]({
+    request,
+    response,
+    options,
+    params: matched.params,
+    maxBodyBytes,
+  });
 }
+
+export { STORE_ROUTES };
 
 export function createStoreServer(options: StoreServerOptions): StoreServer {
   const host = options.host ?? DEFAULT_HOST;
@@ -335,7 +322,7 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
   const server = createServer((request, response) => {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
-    const route = routeFor(requestPath(request));
+    const route = metricRouteFor(STORE_ROUTE_TABLE, requestPath(request));
 
     const observe = () => {
       const status = response.statusCode;
