@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Webhook signing secret rotation in `@asctp/parabola/webhooks`. `WebhookEndpoint` gains `secrets` (each with an id, the value, a creation time and a state of `active` or `retiring`), keeping `secret` as a read alias, and `WebhookEndpointManager.rotate(endpointId, { overlapMs })` replaces the secret while the old one keeps signing through the overlap; `expireSecrets()` drops expired ones. The `x-parabola-signature` header is extended to `t=…,v1=…,kid=<id>,v1.<id>=…`, with `v1` always the newest active secret so receivers that read only `v1` keep verifying. `verifyWebhookSignature` accepts a set of secrets, `signWebhookPayloadWithSecrets` and `parseWebhookSignatureHeader` are exported, and endpoints stored with only `secret` keep working and migrate on their first rotation (`migrateWebhookEndpoint`).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

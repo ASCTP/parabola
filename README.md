@@ -512,6 +512,26 @@ if (failed[0]) {
 }
 ```
 
+### Rotating a signing secret
+
+`rotate(endpointId, { overlapMs })` replaces an endpoint's secret without a window where deliveries fail. The new secret becomes active and signs every delivery; the one it replaces becomes retiring and keeps signing alongside it for `overlapMs`, after which it is dropped. Pass `secret` and `id` to choose them, or let the manager generate both. `expireSecrets()` removes retiring secrets whose overlap has ended from storage.
+
+```typescript
+const manager = new WebhookEndpointManager(endpointStore);
+const endpoint = await manager.rotate("orders", { overlapMs: 24 * 60 * 60_000 });
+// hand endpoint.secret to the receiver; until the overlap ends both secrets verify
+```
+
+During an overlap the header carries one signature per secret. It extends the format above, so a receiver that reads only `t` and `v1` keeps verifying against the newest active secret:
+
+```
+t=<unix-seconds>,v1=<hex>,kid=<active-id>,v1.<retiring-id>=<hex>
+```
+
+`v1` is always the newest active secret's signature and `kid` names it; each `v1.<id>` is a retiring secret's. A receiver changing secrets can pass every secret it holds, with or without ids: `verifyWebhookSignature({ secret: [newSecret, oldSecret], header, body })` accepts the request if any signature matches a secret, comparing a signature only with the secret of the same id when the receiver gave one.
+
+Each endpoint now keeps its secrets in `secrets` (an id, the value, a creation time and a state of `active` or `retiring`), and `secret` stays as a read alias for the newest active one. Endpoints stored with only `secret` keep working unchanged: they sign with that secret under the id `legacy`, and the first `rotate` writes them in the new shape. `migrateWebhookEndpoint()` does the same conversion for your own storage.
+
 ## Provider conformance
 
 `@asctp/parabola/conformance` ships the checks a custom `ChainAdapter` or complete `SettlementDependencies` implementation must pass.

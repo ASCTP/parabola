@@ -18,7 +18,8 @@ import {
   WebhookDeliveryNotFoundError,
   WebhookDeliveryStateError,
 } from "./errors.js";
-import { signWebhookPayload } from "./signature.js";
+import { webhookSigningSecrets } from "./secrets.js";
+import { signWebhookPayloadWithSecrets } from "./signature.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_ATTEMPTS = 5;
@@ -348,7 +349,12 @@ export class WebhookDispatcher {
       typeof value === "bigint" ? value.toString() : value,
     );
     const timestamp = Math.floor(startedAt / 1_000);
-    const signature = signWebhookPayload(endpoint.secret, timestamp, body);
+    // The newest active secret signs in `v1`; secrets still in their rotation overlap add theirs.
+    const signature = signWebhookPayloadWithSecrets(
+      webhookSigningSecrets(endpoint, startedAt),
+      timestamp,
+      body,
+    );
     const headers: Record<string, string> = {
       "content-type": "application/json",
       "user-agent": this.userAgent,
