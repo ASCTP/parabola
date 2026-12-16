@@ -50,7 +50,11 @@ import {
 } from "./indexer/stellar-sync.js";
 import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
-import { defaultSettlementDependencies } from "./providers/default.js";
+import type { SettlementTracer } from "./observability.js";
+import {
+  createDefaultSettlementDependencies,
+  defaultSettlementDependencies,
+} from "./providers/default.js";
 import type {
   EstimateFeeParams,
   FeeEstimate,
@@ -81,6 +85,7 @@ export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
   durationEstimator?: DurationEstimatorOptions;
   errorReporter?: ErrorReporter;
+  tracer?: SettlementTracer;
 }
 
 export interface SettlementRuntime {
@@ -114,7 +119,12 @@ export function createSettlementRuntime(
   store: TransferStore,
   options: SettlementRuntimeOptions = {},
 ): SettlementRuntime {
-  const kernel = options.kernel ?? defaultKernel;
+  const tracer = options.tracer;
+  const kernel =
+    options.kernel ??
+    (tracer
+      ? createSettlementKernel(createDefaultSettlementDependencies({ tracer }))
+      : defaultKernel);
   const durationEstimator = createDurationEstimator(
     store,
     options.durationEstimator,
@@ -147,7 +157,10 @@ export function createSettlementRuntime(
     },
     execute(params, executeOptions) {
       return capture("execute", executeOptions.idempotencyKey, () =>
-        executeTransfer(kernel, store, params, executeOptions),
+        executeTransfer(kernel, store, params, {
+          tracer,
+          ...executeOptions,
+        }),
       );
     },
     reconcile(reconcileOptions) {
@@ -167,32 +180,32 @@ export function createSettlementRuntime(
     },
     indexArcBurns(indexOptions) {
       return capture("indexArcBurns", undefined, () =>
-        indexArcBurns(store, indexOptions),
+        indexArcBurns(store, { tracer, ...indexOptions }),
       );
     },
     indexArcMints(indexOptions) {
       return capture("indexArcMints", undefined, () =>
-        indexArcMints(store, indexOptions),
+        indexArcMints(store, { tracer, ...indexOptions }),
       );
     },
     indexStellarBurns(indexOptions) {
       return capture("indexStellarBurns", undefined, () =>
-        indexStellarBurns(store, indexOptions),
+        indexStellarBurns(store, { tracer, ...indexOptions }),
       );
     },
     indexStellarMints(indexOptions) {
       return capture("indexStellarMints", undefined, () =>
-        indexStellarMints(store, indexOptions),
+        indexStellarMints(store, { tracer, ...indexOptions }),
       );
     },
     syncArcBurns(syncOptions) {
       return capture("syncArcBurns", undefined, () =>
-        syncArcBurns(store, syncOptions),
+        syncArcBurns(store, { tracer, ...syncOptions }),
       );
     },
     syncArcMints(syncOptions) {
       return capture("syncArcMints", undefined, () =>
-        syncArcMints(store, syncOptions),
+        syncArcMints(store, { tracer, ...syncOptions }),
       );
     },
     watchArcBurns(watchOptions) {
@@ -203,12 +216,12 @@ export function createSettlementRuntime(
     },
     syncStellarBurns(syncOptions) {
       return capture("syncStellarBurns", undefined, () =>
-        syncStellarBurns(store, syncOptions),
+        syncStellarBurns(store, { tracer, ...syncOptions }),
       );
     },
     syncStellarMints(syncOptions) {
       return capture("syncStellarMints", undefined, () =>
-        syncStellarMints(store, syncOptions),
+        syncStellarMints(store, { tracer, ...syncOptions }),
       );
     },
   };
