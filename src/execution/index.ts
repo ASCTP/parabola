@@ -32,3 +32,26 @@ export {
   type TransferEvidence,
 } from "./reconciler.js";
 export { resultFromRecord } from "./record.js";
+export {
+  AUDIT_GENESIS_HASH,
+  DEFAULT_AUDIT_PAGE_LIMIT,
+  MAX_AUDIT_PAGE_LIMIT,
+  buildAuditEntry,
+  computeAuditEntryHash,
+  defaultCliActor,
+  filterAndPageAuditEntries,
+  redactAuditDetails,
+  verifyAuditChain,
+  type AuditAction,
+  type AuditEntry,
+  type AuditEntryInput,
+  type AuditFilter,
+  type AuditListResult,
+  type AuditLog,
+  type AuditOutcome,
+  type AuditPage,
+  type AuditVerificationResult,
+} from "./audit.js";
+export { MemoryAuditLog } from "./audit-memory.js";
+export { FileAuditLog } from "./audit-file.js";
+export { RemoteAuditLog } from "./audit-remote.js";

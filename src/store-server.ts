@@ -4,6 +4,13 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import type {
+  AuditEntryInput,
+  AuditFilter,
+  AuditLog,
+  AuditOutcome,
+  AuditPage,
+} from "./execution/audit.js";
 import type { TransferRecord, TransferStore } from "./execution/contracts.js";
 import {
   InvalidIdempotencyKeyError,
@@ -27,7 +34,12 @@ import {
   IndexerCursorError,
   InvalidIndexerCursorError,
 } from "./indexer/errors.js";
-import type { SettlementMetrics } from "./observability.js";
+import {
+  registerLogSecret,
+  type SettlementLogger,
+  type SettlementMetrics,
+  transferTraceId,
+} from "./observability.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
@@ -35,11 +47,13 @@ const DEFAULT_PORT = 8788;
 export interface StoreServerOptions {
   transferStore: TransferStore;
   cursorStore?: IndexerCursorStore;
+  auditLog?: AuditLog;
   host?: string;
   port?: number;
   token?: string;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  logger?: SettlementLogger;
   onRequest?: (event: StoreRequestEvent) => void;
 }
 
@@ -94,7 +108,12 @@ function messageFor(error: unknown): string {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (
+    path === "/health" ||
+    path === "/transfers" ||
+    path === "/audit" ||
+    path === "/audit/verify"
+  ) {
     return path;
   }
   const actionMatch = /^\/transfers\/[^/]+\/(claim|renew|release)$/.exec(path);
@@ -157,6 +176,66 @@ function requireCursor(body: Record<string, unknown>): IndexerCursor {
     blockHash: requiredString(body, "blockHash") as IndexerCursor["blockHash"],
     updatedAt: requiredNumber(body, "updatedAt"),
   };
+}
+
+function optionalQueryNumber(
+  params: URLSearchParams,
+  name: string,
+): number | undefined {
+  const raw = params.get(name);
+  if (raw === null || raw === "") {
+    return undefined;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value)) {
+    throw new HttpRequestError(400, `${name} must be a valid number`);
+  }
+  return value;
+}
+
+function parseAuditQuery(url: URL): { filter: AuditFilter; page: AuditPage } {
+  const params = url.searchParams;
+  const outcomeRaw = params.get("outcome") ?? undefined;
+  if (
+    outcomeRaw !== undefined &&
+    outcomeRaw !== "ok" &&
+    outcomeRaw !== "error"
+  ) {
+    throw new HttpRequestError(400, "outcome must be ok or error");
+  }
+  const filter: AuditFilter = {
+    action: params.get("action") ?? undefined,
+    actor: params.get("actor") ?? undefined,
+    target: params.get("target") ?? undefined,
+    outcome: outcomeRaw as AuditOutcome | undefined,
+    since: optionalQueryNumber(params, "since"),
+    until: optionalQueryNumber(params, "until"),
+  };
+  const page: AuditPage = {
+    limit: optionalQueryNumber(params, "limit"),
+    offset: optionalQueryNumber(params, "offset"),
+  };
+  return { filter, page };
+}
+
+function requireAuditEntryInput(
+  body: Record<string, unknown>,
+): AuditEntryInput {
+  const action = requiredString(body, "action");
+  const actor = requiredString(body, "actor");
+  const target =
+    body.target === undefined ? undefined : requiredString(body, "target");
+  const timestamp =
+    body.timestamp === undefined
+      ? undefined
+      : requiredNumber(body, "timestamp");
+  const outcome =
+    body.outcome === undefined
+      ? undefined
+      : (requiredString(body, "outcome") as AuditOutcome);
+  const details =
+    body.details === undefined ? undefined : requireObject(body.details);
+  return { action, actor, target, timestamp, outcome, details };
 }
 
 async function handle(
@@ -325,19 +404,86 @@ async function handle(
     return;
   }
 
+  if (path === "/audit/verify") {
+    if (!options.auditLog) {
+      sendJson(response, 501, { error: "Audit log is not configured" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    sendJson(response, 200, await options.auditLog.verify());
+    return;
+  }
+
+  if (path === "/audit") {
+    if (!options.auditLog) {
+      sendJson(response, 501, { error: "Audit log is not configured" });
+      return;
+    }
+    if (request.method === "GET") {
+      const url = new URL(
+        request.url ?? "/",
+        `http://${request.headers.host ?? "localhost"}`,
+      );
+      const { filter, page } = parseAuditQuery(url);
+      sendJson(response, 200, await options.auditLog.list(filter, page));
+      return;
+    }
+    if (request.method === "POST") {
+      const input = requireAuditEntryInput(
+        requireObject(await readJson(request, maxBodyBytes)),
+      );
+      const entry = await options.auditLog.append(input);
+      sendJson(response, 200, { entry });
+      return;
+    }
+    methodNotAllowed(response);
+    return;
+  }
+
   sendJson(response, 404, { error: "Not found" });
+}
+
+function transferKeyFromPath(path: string): string | undefined {
+  const match = /^\/transfers\/([^/]+)(?:\/(?:claim|renew|release))?$/.exec(
+    path,
+  );
+  if (!match?.[1]) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function headerTraceId(request: IncomingMessage): string | undefined {
+  const raw = request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return raw.trim();
+  }
+  return undefined;
 }
 
 export function createStoreServer(options: StoreServerOptions): StoreServer {
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const unregisterSecret = registerLogSecret(options.token);
 
   const server = createServer((request, response) => {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
-    const route = routeFor(requestPath(request));
+    const path = requestPath(request);
+    const route = routeFor(path);
+    const transferKey = transferKeyFromPath(path);
+    const traceId = transferKey
+      ? transferTraceId(transferKey)
+      : headerTraceId(request);
 
-    const observe = () => {
+    const observe = (error?: unknown) => {
       const status = response.statusCode;
       const durationMs = Date.now() - startedAt;
       options.metrics?.counter("parabola_store_requests_total", 1, {
@@ -354,20 +500,57 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
           status: String(status),
         },
       );
+      if (error !== undefined) {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : "warn",
+          component: "store-server",
+          event: "store.request.failed",
+          message: `${method} ${route} failed with ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
+      } else {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+          component: "store-server",
+          event: "store.request.completed",
+          message: `${method} ${route} ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+          },
+        });
+      }
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
-        observe();
-        return;
-      }
-      sendJson(response, statusFor(error), {
-        error: messageFor(error),
-      });
-      observe();
-    });
+    void handle(request, response, options).then(
+      () => observe(),
+      (error) => {
+        if (response.headersSent) {
+          response.destroy();
+          observe(error);
+          return;
+        }
+        sendJson(response, statusFor(error), {
+          error: messageFor(error),
+        });
+        observe(error);
+      },
+    );
   });
 
   return {
@@ -397,6 +580,7 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       });
     },
     close() {
+      unregisterSecret();
       return new Promise((resolve, reject) => {
         if (!server.listening) {
           resolve();

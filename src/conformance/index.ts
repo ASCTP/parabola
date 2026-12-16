@@ -6,3 +6,4 @@ export {
   type ChainAdapterProbeOptions,
   type ChainAdapterProbeResult,
 } from "./chain-adapter.js";
+export { assertAuditLogConforms } from "./audit-log.js";

@@ -1,4 +1,10 @@
-import type { SettlementLogger, SettlementMetrics } from "../observability.js";
+import { type AuditLog, defaultCliActor } from "../execution/audit.js";
+import {
+  registerLogSecret,
+  type SettlementLogger,
+  type SettlementMetrics,
+  transferTraceId,
+} from "../observability.js";
 import type {
   WebhookDelivery,
   WebhookDeliveryStatus,
@@ -39,6 +45,8 @@ export interface WebhookDispatcherOptions {
   batchSize?: number;
   metrics?: SettlementMetrics;
   logger?: SettlementLogger;
+  auditLog?: AuditLog;
+  actor?: string;
   now?: () => number;
   userAgent?: string;
 }
@@ -118,6 +126,18 @@ export function webhookDeliveryId(eventId: string, endpointId: string): string {
   return `${eventId.length}:${eventId}:${endpointId}`;
 }
 
+function transferKeyFromEvent(event: WebhookEvent): string | undefined {
+  const data = event.data as Record<string, unknown> | undefined;
+  if (
+    data &&
+    typeof data.idempotencyKey === "string" &&
+    data.idempotencyKey.length > 0
+  ) {
+    return data.idempotencyKey;
+  }
+  return undefined;
+}
+
 export class WebhookDispatcher {
   private readonly endpoints: Map<string, WebhookEndpoint> | undefined;
   private readonly endpointStore: WebhookEndpointStore | undefined;
@@ -130,6 +150,8 @@ export class WebhookDispatcher {
   private readonly batchSize: number;
   private readonly metrics?: SettlementMetrics;
   private readonly logger?: SettlementLogger;
+  private readonly auditLog?: AuditLog;
+  private readonly actor?: string;
   private readonly now: () => number;
   private readonly userAgent: string;
   private inFlight: Promise<WebhookDispatchResult> | undefined;
@@ -147,6 +169,11 @@ export class WebhookDispatcher {
       options.endpoints === undefined
         ? undefined
         : endpointMap(options.endpoints);
+    if (this.endpoints) {
+      for (const endpoint of this.endpoints.values()) {
+        registerLogSecret(endpoint.secret);
+      }
+    }
     this.endpointStore = options.endpointStore;
     this.store = options.store;
     this.http = options.http ?? (fetch as WebhookFetch);
@@ -157,6 +184,8 @@ export class WebhookDispatcher {
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     this.metrics = options.metrics;
     this.logger = options.logger;
+    this.auditLog = options.auditLog;
+    this.actor = options.actor;
     this.now = options.now ?? Date.now;
     this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
 
@@ -175,7 +204,10 @@ export class WebhookDispatcher {
     return this.store.listFailed(limit);
   }
 
-  async redeliver(deliveryId: string): Promise<WebhookDelivery> {
+  async redeliver(
+    deliveryId: string,
+    actor?: string,
+  ): Promise<WebhookDelivery> {
     const delivery = await this.store.get(deliveryId);
     if (!delivery) {
       throw new WebhookDeliveryNotFoundError(deliveryId);
@@ -197,16 +229,35 @@ export class WebhookDispatcher {
     this.metrics?.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: delivery.endpointId,
     });
+    const transferKey = transferKeyFromEvent(delivery.event);
     this.logger?.log({
+      time: new Date(now).toISOString(),
       level: "info",
+      component: "dispatcher",
       event: "webhook.delivery.replayed",
-      timestamp: now,
-      fields: {
+      message: `Replayed webhook delivery ${delivery.id}`,
+      transferKey,
+      traceId: transferKey ? transferTraceId(transferKey) : undefined,
+      context: {
         deliveryId: delivery.id,
         eventId: delivery.eventId,
         endpointId: delivery.endpointId,
       },
     });
+
+    if (this.auditLog) {
+      await this.auditLog.append({
+        action: "webhook.redeliver",
+        actor: actor ?? this.actor ?? defaultCliActor(),
+        target: delivery.id,
+        timestamp: now,
+        outcome: "ok",
+        details: {
+          eventId: delivery.eventId,
+          endpointId: delivery.endpointId,
+        },
+      });
+    }
 
     return delivery;
   }
@@ -217,6 +268,9 @@ export class WebhookDispatcher {
     }
     const endpoints = (await this.endpointStore?.list()) ?? [];
     assertWebhookEndpoints(endpoints);
+    for (const endpoint of endpoints) {
+      registerLogSecret(endpoint.secret);
+    }
     return endpoints;
   }
 
@@ -227,6 +281,7 @@ export class WebhookDispatcher {
     const endpoint = await this.endpointStore?.get(id);
     if (endpoint) {
       assertWebhookEndpoint(endpoint);
+      registerLogSecret(endpoint.secret);
     }
     return endpoint;
   }
@@ -275,11 +330,16 @@ export class WebhookDispatcher {
         event_type: event.type,
         endpoint_id: endpoint.id,
       });
+      const transferKey = transferKeyFromEvent(event);
       this.logger?.log({
+        time: new Date(now).toISOString(),
         level: "info",
+        component: "dispatcher",
         event: "webhook.delivery.enqueued",
-        timestamp: now,
-        fields: {
+        message: `Enqueued webhook delivery ${delivery.id}`,
+        transferKey,
+        traceId: transferKey ? transferTraceId(transferKey) : undefined,
+        context: {
           deliveryId: delivery.id,
           eventId: event.id,
           eventType: event.type,
@@ -438,12 +498,17 @@ export class WebhookDispatcher {
     this.metrics?.histogram("parabola_webhook_delivery_duration_ms", duration, {
       outcome,
     });
+    const transferKey = transferKeyFromEvent(delivery.event);
     this.logger?.log({
+      time: new Date(delivery.updatedAt).toISOString(),
       level:
         outcome === "failed" ? "error" : outcome === "retry" ? "warn" : "info",
+      component: "dispatcher",
       event: `webhook.delivery.${outcome}`,
-      timestamp: delivery.updatedAt,
-      fields: {
+      message: `Webhook delivery ${delivery.id} ${outcome}`,
+      transferKey,
+      traceId: transferKey ? transferTraceId(transferKey) : undefined,
+      context: {
         deliveryId: delivery.id,
         eventId: delivery.eventId,
         endpointId: delivery.endpointId,
