@@ -84,6 +84,9 @@
     "lint": "biome lint",
     "format": "biome format --write",
     "format:check": "biome format",
+    "api:update": "node scripts/api-report.mjs --update",
+    "api:check": "node scripts/api-report.mjs --check",
+    "api:check-changelog": "node scripts/api-report.mjs --check-changelog",
     "verify:addresses": "node scripts/verify-contract-addresses.mjs",
     "check:endpoints": "node scripts/check-endpoints.mjs",
     "docs:dev": "pnpm --filter parabola-docs dev",
@@ -113,6 +116,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
+    "@microsoft/api-extractor": "^7.61.1",
     "@types/node": "^26.1.1",
     "@vitest/coverage-v8": "^4.1.12",
     "tsup": "^8.3.0",

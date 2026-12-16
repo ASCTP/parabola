@@ -36,6 +36,7 @@ jobs:
       - run: pnpm test:coverage
         if: matrix.node-version == 22
       - run: pnpm build
+      - run: pnpm api:check
       - run: npm pack --dry-run
 
   docs:
@@ -97,3 +98,19 @@ jobs:
     steps:
       - uses: actions/checkout@v5
       - uses: actions/dependency-review-action@v4
+
+  api-changelog:
+    name: Public API Changelog Check
+    runs-on: ubuntu-latest
+    if: github.event_name == 'pull_request'
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm api:check-changelog -- --base "origin/${{ github.base_ref }}"
