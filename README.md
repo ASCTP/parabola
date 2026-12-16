@@ -619,6 +619,42 @@ Parabola is built so that a new CCTP chain arrives as a provider and not as a re
 
 If Parabola is useful to you, consider starring the repository.
 
+## Testing with the Simulated CCTP Network
+
+`createSimulatedNetwork()` in `@asctp/parabola/conformance` provides an in-memory, zero-network CCTP V2 ledger with Arc and Stellar adapters, virtual time, replay protection, and reproducible fault injection for integration tests:
+
+```typescript
+import { createSimulatedNetwork } from "@asctp/parabola/conformance";
+import { executeTransfer, MemoryTransferStore } from "@asctp/parabola/execution";
+
+const sim = createSimulatedNetwork({
+  fastTransferFeeBps: 10,
+  initialBalances: {
+    arc: { [arcSender]: 100_000_000n },
+  },
+});
+
+// Wire sim.dependencies into executeTransfer or createSettlementKernel:
+// sim.faults.failNextRpc("burn"), sim.faults.dropNextAttestation(),
+// sim.faults.revertNextMint(), and sim.faults.loseNextResponse("burn")
+// reproduce every settlement failure deterministically without live funds.
+const record = await executeTransfer({
+  idempotencyKey: "order-1001",
+  store: new MemoryTransferStore(),
+  dependencies: sim.dependencies,
+  params: {
+    from: "arc",
+    to: "stellar",
+    amount: "25",
+    recipient: stellarRecipient,
+    speed: "fast",
+    network: "testnet",
+    signer: arcSigner,
+    options: { destinationSigner: stellarDestSigner },
+  },
+});
+```
+
 ## License
 
 [MIT](LICENSE)

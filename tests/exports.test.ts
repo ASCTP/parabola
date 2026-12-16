@@ -42,6 +42,7 @@ describe("package subpath exports", () => {
 
   it("exposes the conformance surface", () => {
     expect(conformance.ConformanceError).toBeTypeOf("function");
+    expect(conformance.createSimulatedNetwork).toBeTypeOf("function");
     expect(conformance.assertChainAdapterConforms).toBeTypeOf("function");
     expect(conformance.assertSettlementDependenciesConform).toBeTypeOf(
       "function",
