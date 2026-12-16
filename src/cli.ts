@@ -1,5 +1,7 @@
 import { createApiServer } from "./api.js";
 import { createStoreServer } from "./store-server.js";
+import { type AuditOutcome, defaultCliActor } from "./execution/audit.js";
+import { FileAuditLog } from "./execution/audit-file.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
@@ -18,6 +20,7 @@ export interface CliIo {
 
 const DEFAULT_STORE_DIR = ".parabola/transfers";
 const DEFAULT_CURSOR_DIR = ".parabola/cursors";
+const DEFAULT_AUDIT_DIR = ".parabola/audit";
 const DEFAULT_ARC_CONFIRMATIONS = 12;
 const DEFAULT_INTERVAL_MS = 15_000;
 
@@ -30,9 +33,11 @@ Commands:
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
+  audit      List or verify tamper-evident audit log entries
 
 Common options:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --audit-dir <path>      Audit log directory (default: ${DEFAULT_AUDIT_DIR})
   --network <name>        mainnet or testnet (default: mainnet)
   --json                  Print machine-readable JSON
 
@@ -68,9 +73,24 @@ serve:
 store:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
   --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --audit-dir <path>      Audit log directory (default: ${DEFAULT_AUDIT_DIR})
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8788)
   --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+
+audit list:
+  --audit-dir <path>      Audit log directory (default: ${DEFAULT_AUDIT_DIR})
+  --action <name>         Filter by action
+  --actor <name>          Filter by actor
+  --target <id>           Filter by target
+  --outcome <ok|error>    Filter by outcome
+  --limit <n>             Max entries to return
+  --offset <n>            Pagination offset
+  --json                  Print machine-readable JSON
+
+audit verify:
+  --audit-dir <path>      Audit log directory (default: ${DEFAULT_AUDIT_DIR})
+  --json                  Print machine-readable JSON
 `;
 
 interface ParsedArgs {
@@ -284,6 +304,7 @@ async function reconcileCommand(
 ): Promise<number> {
   assertKnownFlags(parsed, [
     "store-dir",
+    "audit-dir",
     "key",
     "burn-tx",
     "attestation",
@@ -309,7 +330,13 @@ async function reconcileCommand(
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
   );
-  const runtime = createSettlementRuntime(store);
+  const auditLog = new FileAuditLog(
+    stringFlag(parsed, "audit-dir", DEFAULT_AUDIT_DIR) as string,
+  );
+  const runtime = createSettlementRuntime(store, {
+    auditLog,
+    actor: defaultCliActor(),
+  });
   const outcome = await runtime.reconcile({ idempotencyKey, evidence });
 
   if (booleanFlag(parsed, "json")) {
@@ -396,6 +423,7 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "audit-dir",
     "network",
     "arc-start-block",
     "arc-confirmations",
@@ -425,7 +453,13 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const cursorStore = new FileIndexerCursorStore(
     stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
   );
-  const runtime = createSettlementRuntime(store);
+  const auditLog = new FileAuditLog(
+    stringFlag(parsed, "audit-dir", DEFAULT_AUDIT_DIR) as string,
+  );
+  const runtime = createSettlementRuntime(store, {
+    auditLog,
+    actor: defaultCliActor(),
+  });
   const watch = booleanFlag(parsed, "watch");
   const asJson = booleanFlag(parsed, "json");
 
@@ -468,6 +502,7 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "audit-dir",
     "host",
     "port",
     "token",
@@ -479,9 +514,13 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const cursorStore = new FileIndexerCursorStore(
     stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
   );
+  const auditLog = new FileAuditLog(
+    stringFlag(parsed, "audit-dir", DEFAULT_AUDIT_DIR) as string,
+  );
   const api = createApiServer({
     store,
     cursorStore,
+    auditLog,
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
@@ -494,6 +533,7 @@ async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "audit-dir",
     "host",
     "port",
     "token",
@@ -506,11 +546,105 @@ async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     cursorStore: new FileIndexerCursorStore(
       stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
     ),
+    auditLog: new FileAuditLog(
+      stringFlag(parsed, "audit-dir", DEFAULT_AUDIT_DIR) as string,
+    ),
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8788) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_STORE_TOKEN),
   });
   return await runUntilSignal(server, io);
+}
+
+async function auditListCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<number> {
+  assertKnownFlags(parsed, [
+    "audit-dir",
+    "action",
+    "actor",
+    "target",
+    "outcome",
+    "limit",
+    "offset",
+    "json",
+  ]);
+  const outcomeRaw = stringFlag(parsed, "outcome");
+  if (
+    outcomeRaw !== undefined &&
+    outcomeRaw !== "ok" &&
+    outcomeRaw !== "error"
+  ) {
+    throw new Error("--outcome must be ok or error");
+  }
+  const auditLog = new FileAuditLog(
+    stringFlag(parsed, "audit-dir", DEFAULT_AUDIT_DIR) as string,
+  );
+  const result = await auditLog.list(
+    {
+      action: stringFlag(parsed, "action"),
+      actor: stringFlag(parsed, "actor"),
+      target: stringFlag(parsed, "target"),
+      outcome: outcomeRaw as AuditOutcome | undefined,
+    },
+    {
+      limit: integerFlag(parsed, "limit"),
+      offset: integerFlag(parsed, "offset"),
+    },
+  );
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(result));
+    return 0;
+  }
+  if (result.entries.length === 0) {
+    write(io, "No audit entries.");
+    return 0;
+  }
+  write(io, "SEQ\tTIME\tACTOR\tACTION\tTARGET\tOUTCOME");
+  for (const entry of result.entries) {
+    write(
+      io,
+      [
+        String(entry.sequence),
+        new Date(entry.timestamp).toISOString(),
+        entry.actor,
+        entry.action,
+        entry.target ?? "-",
+        entry.outcome,
+      ].join("\t"),
+    );
+  }
+  return 0;
+}
+
+async function auditVerifyCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<number> {
+  assertKnownFlags(parsed, ["audit-dir", "json"]);
+  const auditLog = new FileAuditLog(
+    stringFlag(parsed, "audit-dir", DEFAULT_AUDIT_DIR) as string,
+  );
+  const result = await auditLog.verify();
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(result));
+    return result.valid ? 0 : 1;
+  }
+  if (result.valid) {
+    write(
+      io,
+      `Audit log valid (${result.count} entries, last hash ${result.lastHash}).`,
+    );
+    return 0;
+  }
+  writeError(
+    io,
+    `Audit log invalid at sequence ${result.sequence} (index ${result.index}): ${result.reason}`,
+  );
+  return 1;
 }
 
 async function runUntilSignal(
@@ -548,6 +682,25 @@ export async function main(
       write(io, USAGE.trimEnd());
       return 0;
     }
+    if (command === "audit") {
+      const [subcommand, ...subRest] = rest;
+      const subParsed = parseArgs(subRest);
+      if (subParsed.positionals.length > 0) {
+        throw new Error(`Unexpected argument: ${subParsed.positionals[0]}`);
+      }
+      if (subcommand === "list") {
+        return await auditListCommand(subParsed, io);
+      }
+      if (subcommand === "verify") {
+        return await auditVerifyCommand(subParsed, io);
+      }
+      throw new Error(
+        subcommand
+          ? `Unknown audit subcommand: ${subcommand}`
+          : "Missing audit subcommand (list or verify)",
+      );
+    }
+
     if (parsed.positionals.length > 0) {
       throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
     }

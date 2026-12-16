@@ -15,6 +15,13 @@ describe("package subpath exports", () => {
     expect(execution.FileTransferStore).toBeTypeOf("function");
     expect(execution.RemoteTransferStore).toBeTypeOf("function");
     expect(execution.RemoteStoreError).toBeTypeOf("function");
+    expect(execution.MemoryAuditLog).toBeTypeOf("function");
+    expect(execution.FileAuditLog).toBeTypeOf("function");
+    expect(execution.RemoteAuditLog).toBeTypeOf("function");
+    expect(execution.computeAuditEntryHash).toBeTypeOf("function");
+    expect(execution.verifyAuditChain).toBeTypeOf("function");
+    expect(execution.redactAuditDetails).toBeTypeOf("function");
+    expect(execution.defaultCliActor).toBeTypeOf("function");
   });
 
   it("exposes the indexer surface", () => {
@@ -51,6 +58,7 @@ describe("package subpath exports", () => {
       "function",
     );
     expect(conformance.probeChainAdapter).toBeTypeOf("function");
+    expect(conformance.assertAuditLogConforms).toBeTypeOf("function");
   });
 
   it("exposes the provider surface", () => {

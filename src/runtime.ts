@@ -1,3 +1,4 @@
+import { type AuditLog, defaultCliActor } from "./execution/audit.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   executeTransfer,
@@ -53,6 +54,8 @@ export {
 
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  auditLog?: AuditLog;
+  actor?: string;
 }
 
 export interface SettlementRuntime {
@@ -80,40 +83,134 @@ export function createSettlementRuntime(
 ): SettlementRuntime {
   const kernel =
     options.kernel ?? createSettlementKernel(defaultSettlementDependencies);
+  const auditLog = options.auditLog;
+  const actor = options.actor ?? defaultCliActor();
+
+  const recordIndex = async (
+    chain: "arc" | "stellar",
+    kind: "burns" | "mints",
+    network: string,
+    summary: IndexerSummary,
+  ): Promise<IndexerSummary> => {
+    if (auditLog) {
+      await auditLog.append({
+        action: "index.run",
+        actor,
+        target: `${chain}:${network}:${kind}`,
+        outcome: "ok",
+        details: {
+          chain,
+          kind,
+          network,
+          reconciled: summary.reconciled.length,
+          unmatched: summary.unmatched.length,
+          skipped: summary.skipped.length,
+        },
+      });
+    }
+    return summary;
+  };
+
+  const recordSync = async (
+    chain: "arc" | "stellar",
+    kind: "burns" | "mints",
+    network: string,
+    result: ArcSyncResult | StellarSyncResult,
+  ) => {
+    if (auditLog) {
+      await auditLog.append({
+        action: "cursor.sync",
+        actor,
+        target: result.cursor?.stream ?? `${chain}:${network}:${kind}`,
+        outcome: "ok",
+        details: {
+          chain,
+          kind,
+          network,
+          rewound: "rewound" in result ? result.rewound : false,
+        },
+      });
+    }
+    return result;
+  };
 
   return {
     execute(params, executeOptions) {
       return executeTransfer(kernel, store, params, executeOptions);
     },
     reconcile(reconcileOptions) {
-      return reconcileTransfer(store, reconcileOptions);
+      return reconcileTransfer(store, {
+        auditLog,
+        actor,
+        ...reconcileOptions,
+      });
     },
     resolveBurn(params) {
       return kernel.resolveBurn(params);
     },
-    indexArcBurns(indexOptions) {
-      return indexArcBurns(store, indexOptions);
+    async indexArcBurns(indexOptions) {
+      return recordIndex(
+        "arc",
+        "burns",
+        indexOptions.network,
+        await indexArcBurns(store, indexOptions),
+      );
     },
-    indexArcMints(indexOptions) {
-      return indexArcMints(store, indexOptions);
+    async indexArcMints(indexOptions) {
+      return recordIndex(
+        "arc",
+        "mints",
+        indexOptions.network,
+        await indexArcMints(store, indexOptions),
+      );
     },
-    indexStellarBurns(indexOptions) {
-      return indexStellarBurns(store, indexOptions);
+    async indexStellarBurns(indexOptions) {
+      return recordIndex(
+        "stellar",
+        "burns",
+        indexOptions.network,
+        await indexStellarBurns(store, indexOptions),
+      );
     },
-    indexStellarMints(indexOptions) {
-      return indexStellarMints(store, indexOptions);
+    async indexStellarMints(indexOptions) {
+      return recordIndex(
+        "stellar",
+        "mints",
+        indexOptions.network,
+        await indexStellarMints(store, indexOptions),
+      );
     },
-    syncArcBurns(syncOptions) {
-      return syncArcBurns(store, syncOptions);
+    async syncArcBurns(syncOptions) {
+      return (await recordSync(
+        "arc",
+        "burns",
+        syncOptions.network,
+        await syncArcBurns(store, syncOptions),
+      )) as ArcSyncResult;
     },
-    syncArcMints(syncOptions) {
-      return syncArcMints(store, syncOptions);
+    async syncArcMints(syncOptions) {
+      return (await recordSync(
+        "arc",
+        "mints",
+        syncOptions.network,
+        await syncArcMints(store, syncOptions),
+      )) as ArcSyncResult;
     },
-    syncStellarBurns(syncOptions) {
-      return syncStellarBurns(store, syncOptions);
+    async syncStellarBurns(syncOptions) {
+      return (await recordSync(
+        "stellar",
+        "burns",
+        syncOptions.network,
+        await syncStellarBurns(store, syncOptions),
+      )) as StellarSyncResult;
     },
-    syncStellarMints(syncOptions) {
-      return syncStellarMints(store, syncOptions);
+    async syncStellarMints(syncOptions) {
+      return (await recordSync(
+        "stellar",
+        "mints",
+        syncOptions.network,
+        await syncStellarMints(store, syncOptions),
+      )) as StellarSyncResult;
     },
   };
 }
