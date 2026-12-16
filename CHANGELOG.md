@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `parabola doctor` CLI command to verify deployment configuration and connectivity before running transfers or services. Checks configuration loading, local/remote store reachability, writability, and schema version, Arc and Stellar RPC endpoints (chain ID and network passphrase), Circle Iris reachability, API and store port availability, and optional signer keys and balances (`ARC_PRIVATE_KEY`, `STELLAR_SECRET_KEY`) with secret redaction. Supports `--json`, per-check timeouts, parallel execution, and documented exit codes (`0` pass, `1` fail/error, `2` warn).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

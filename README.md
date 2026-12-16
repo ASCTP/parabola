@@ -383,9 +383,12 @@ parabola sync --arc-start-block 1000000 --arc-confirmations 12
 parabola sync --stellar-start-ledger 500000 --watch --interval 15000
 parabola serve --token "$PARABOLA_API_TOKEN" --port 8787
 parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
+parabola doctor --network testnet --json
 ```
 
 `--json` prints machine-readable output. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`.
+
+`parabola doctor` checks configuration loading, store reachability/writability and schema version, Arc and Stellar RPC endpoints (including chain ID and network passphrase), Circle Iris reachability, API and store port availability, and optional signer keys/balances (`ARC_PRIVATE_KEY`, `STELLAR_SECRET_KEY`) without ever printing key material. Checks run with a per-check timeout and in parallel where independent. Exit codes: `0` when all checks pass, `1` on command error or any failing check, and `2` when checks complete with warnings and no failures.
 
 ## Observability
 
