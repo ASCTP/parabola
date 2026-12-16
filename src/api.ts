@@ -33,6 +33,9 @@ import {
 import type { SettlementMetrics } from "./observability.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
+import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
+import type { WebhookDeliveryStore } from "./webhooks/contracts.js";
+import { WebhookDeliveryNotFoundError } from "./webhooks/errors.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -60,6 +63,7 @@ export interface ApiRequestEvent {
 export interface ApiServerOptions {
   store: TransferStore;
   cursorStore: IndexerCursorStore;
+  webhookDeliveryStore?: WebhookDeliveryStore;
   runtime?: ApiRuntime;
   host?: string;
   port?: number;
@@ -85,7 +89,10 @@ function statusFor(error: unknown): number {
   if (error instanceof HttpRequestError) {
     return error.status;
   }
-  if (error instanceof TransferNotFoundError) {
+  if (
+    error instanceof TransferNotFoundError ||
+    error instanceof WebhookDeliveryNotFoundError
+  ) {
     return 404;
   }
   if (
@@ -127,7 +134,11 @@ function methodNotAllowed(response: ServerResponse): void {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (
+    path === "/health" ||
+    path === "/transfers" ||
+    path === "/webhooks/deliveries"
+  ) {
     return path;
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
@@ -135,6 +146,9 @@ function routeFor(path: string): string {
   }
   if (/^\/transfers\/[^/]+\/reconcile$/.test(path)) {
     return "/transfers/:idempotencyKey/reconcile";
+  }
+  if (/^\/webhooks\/deliveries\/[^/]+$/.test(path)) {
+    return "/webhooks/deliveries/:id";
   }
   if (/^\/index\/(arc|stellar)\/(burns|mints)$/.test(path)) {
     return "/index/:chain/:kind";
@@ -314,6 +328,39 @@ async function handle(
         ? await runtime.syncStellarBurns(syncOptions)
         : await runtime.syncStellarMints(syncOptions);
     sendJson(response, 200, { result });
+    return;
+  }
+
+  if (path === "/webhooks/deliveries" && options.webhookDeliveryStore) {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const statusFilter = url.searchParams.get("status");
+    const deliveries =
+      statusFilter === "failed"
+        ? await options.webhookDeliveryStore.listFailed()
+        : (await options.webhookDeliveryStore.list()).filter((delivery) =>
+            statusFilter ? delivery.status === statusFilter : true,
+          );
+    sendJson(response, 200, {
+      deliveries: deliveries.map(migrateWebhookDelivery),
+    });
+    return;
+  }
+
+  const webhookDeliveryMatch = /^\/webhooks\/deliveries\/([^/]+)$/.exec(path);
+  if (webhookDeliveryMatch && options.webhookDeliveryStore) {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const deliveryId = decodeURIComponent(webhookDeliveryMatch[1] as string);
+    const delivery = await options.webhookDeliveryStore.get(deliveryId);
+    if (!delivery) {
+      throw new WebhookDeliveryNotFoundError(deliveryId);
+    }
+    sendJson(response, 200, { delivery: migrateWebhookDelivery(delivery) });
     return;
   }
 
