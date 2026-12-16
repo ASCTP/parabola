@@ -1,6 +1,6 @@
-import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  API_HANDLERS,
   API_ROUTES,
   type ApiRuntime,
   type ApiServer,
@@ -9,7 +9,6 @@ import {
   createStoreOpenApiDocument,
   createStoreServer,
   type OpenApiDocument,
-  STORE_ROUTES,
   type StoreServer,
 } from "../src/api.js";
 import type { TransferRecord } from "../src/execution/contracts.js";
@@ -30,14 +29,20 @@ import {
 } from "../src/indexer/cursor.js";
 import { MemoryMetrics } from "../src/observability.js";
 import {
+  API_ROUTE_TABLE,
   assertRoutesDocumented,
+  assertServerRoutesDocumented,
   type HttpMethod,
+  matchRouteTable,
+  metricRouteFor,
   type OpenApiOperation,
   reconcileRequestSchema,
+  STORE_ROUTE_TABLE,
 } from "../src/openapi.js";
+import { STORE_HANDLERS } from "../src/store-server.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
-const TOKEN = "openapi-secret";
+const TOKEN = "openapi-secret-token-0123456789abcdef";
 const BLOCK_HASH = `0x${"ab".repeat(32)}` as const;
 
 const EMPTY_SUMMARY = {
@@ -347,38 +352,53 @@ describe("OpenAPI 3.1 documents and schema completeness", () => {
     assertValidOpenApi31Document(createStoreOpenApiDocument());
   });
 
-  it("ensures every route in src/api.ts and src/store-server.ts is documented", () => {
+  it("drives server routing and OpenAPI docs from the same route tables", () => {
     const apiDoc = createApiOpenApiDocument();
     const storeDoc = createStoreOpenApiDocument();
 
-    expect(() => assertRoutesDocumented(API_ROUTES, apiDoc)).not.toThrow();
-    expect(() => assertRoutesDocumented(STORE_ROUTES, storeDoc)).not.toThrow();
+    expect(() =>
+      assertServerRoutesDocumented(
+        API_ROUTE_TABLE,
+        Object.keys(API_HANDLERS),
+        apiDoc,
+      ),
+    ).not.toThrow();
+    expect(() =>
+      assertServerRoutesDocumented(
+        STORE_ROUTE_TABLE,
+        Object.keys(STORE_HANDLERS),
+        storeDoc,
+      ),
+    ).not.toThrow();
 
-    const apiSource = readFileSync("src/api.ts", "utf8");
-    const storeSource = readFileSync("src/store-server.ts", "utf8");
-    for (const literal of [
-      '"/health"',
-      '"/openapi.json"',
-      '"/transfers"',
-      "reconcile",
-      "/index/",
-      "/sync/",
-    ]) {
-      expect(apiSource).toContain(literal);
-    }
-    for (const literal of [
-      '"/health"',
-      '"/openapi.json"',
-      '"/transfers"',
-      "claim|renew|release",
-      "/cursors/",
-    ]) {
-      expect(storeSource).toContain(literal);
-    }
+    expect(metricRouteFor(API_ROUTE_TABLE, "/nope")).toBe("unknown");
+    expect(matchRouteTable(API_ROUTE_TABLE, "/undocumented", "GET")).toEqual({
+      status: "not_found",
+    });
+    expect(() =>
+      matchRouteTable(STORE_ROUTE_TABLE, "/transfers/%E0%A4%A", "GET"),
+    ).toThrow("Invalid path encoding");
   });
 
-  it("fails when a route is added without a schema or stale routes remain", () => {
+  it("fails when a route is served without a table entry or schema", () => {
     const apiDoc = createApiOpenApiDocument();
+
+    expect(() =>
+      assertServerRoutesDocumented(
+        API_ROUTE_TABLE,
+        [...Object.keys(API_HANDLERS), "servedWithoutTableEntry"],
+        apiDoc,
+      ),
+    ).toThrow("handlers missing from route table: servedWithoutTableEntry");
+
+    expect(() =>
+      assertServerRoutesDocumented(
+        API_ROUTE_TABLE,
+        Object.keys(API_HANDLERS).slice(1),
+        apiDoc,
+      ),
+    ).toThrow("routes without handlers: getApiHealth");
+
     expect(() =>
       assertRoutesDocumented(
         [...API_ROUTES, { method: "GET", path: "/undocumented" }],
@@ -930,6 +950,82 @@ describe("Store server contract tests", () => {
       404,
       await missingCursor.json(),
     );
+  });
+
+  it("round trips unknown optional fields on TransferRecord unchanged", async () => {
+    const server = createStoreServer({
+      transferStore: new MemoryTransferStore(),
+      cursorStore: new MemoryIndexerCursorStore(),
+      token: TOKEN,
+      port: 0,
+    });
+    storeServers.push(server);
+    const { url } = await server.listen();
+    const doc = createStoreOpenApiDocument();
+    const authHeaders = {
+      authorization: `Bearer ${TOKEN}`,
+      "content-type": "application/json",
+    };
+
+    const withExtra = {
+      ...makeRecord({ idempotencyKey: "extra-1" }),
+      schemaVersion: 2,
+      customMetadata: { source: "remote-v2", flags: ["keep"] },
+    };
+
+    const created = await fetch(`${url}/transfers`, {
+      method: "POST",
+      headers: authHeaders,
+      body: JSON.stringify(withExtra),
+    });
+    expect(created.status).toBe(200);
+    assertResponseMatchesSpec(
+      doc,
+      "POST",
+      "/transfers",
+      200,
+      await created.json(),
+    );
+
+    const fetched = await fetch(`${url}/transfers/extra-1`, {
+      headers: authHeaders,
+    });
+    expect(fetched.status).toBe(200);
+    const fetchedBody = (await fetched.json()) as {
+      transfer: Record<string, unknown>;
+    };
+    assertResponseMatchesSpec(
+      doc,
+      "GET",
+      "/transfers/{idempotencyKey}",
+      200,
+      fetchedBody,
+    );
+    expect(fetchedBody.transfer).toEqual(withExtra);
+
+    const updatedRecord = {
+      ...withExtra,
+      phase: "burned",
+      extraAuditTag: "preserved-on-put",
+    };
+    const putRes = await fetch(`${url}/transfers/extra-1`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify(updatedRecord),
+    });
+    expect(putRes.status).toBe(204);
+
+    const afterPut = (await (
+      await fetch(`${url}/transfers/extra-1`, { headers: authHeaders })
+    ).json()) as { transfer: Record<string, unknown> };
+    assertResponseMatchesSpec(
+      doc,
+      "GET",
+      "/transfers/{idempotencyKey}",
+      200,
+      afterPut,
+    );
+    expect(afterPut.transfer).toEqual(updatedRecord);
   });
 
   it("validates 501 response when cursor store is absent", async () => {

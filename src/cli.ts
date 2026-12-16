@@ -1411,7 +1411,10 @@ async function openapiCommand(
     target === "api"
       ? createApiOpenApiDocument()
       : createStoreOpenApiDocument();
-  write(io, formatOutput("json", document, () => ""));
+  write(
+    io,
+    formatOutput("json", document, () => ""),
+  );
   return CLI_EXIT_CODES.OK;
 }
 

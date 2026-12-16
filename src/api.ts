@@ -12,25 +12,6 @@ import {
 import type { TransferStore } from "./execution/contracts.js";
 import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
-  DEFAULT_MAX_BODY_BYTES,
-  HttpRequestError,
-  readJson,
-  sendJson,
-} from "./http-json.js";
-import {
-  API_ROUTES,
-  arcIndexRequestSchema,
-  arcSyncRequestSchema,
-  createApiOpenApiDocument,
-  createStoreOpenApiDocument,
-  type OpenApiDocument,
-  reconcileRequestSchema,
-  type RouteSignature,
-  STORE_ROUTES,
-  stellarIndexRequestSchema,
-  stellarSyncRequestSchema,
-} from "./openapi.js";
-import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
   TransferConflictError,
@@ -38,6 +19,12 @@ import {
   TransferLeaseLostError,
   TransferNotFoundError,
 } from "./execution/errors.js";
+import {
+  DEFAULT_MAX_BODY_BYTES,
+  HttpRequestError,
+  readJson,
+  sendJson,
+} from "./http-json.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   InboxEventMismatchError,
@@ -86,9 +73,21 @@ import {
   sendAuthFailure,
 } from "./auth.js";
 import {
+  API_ROUTE_TABLE,
+  API_ROUTES,
+  type ApiOperationId,
+  arcIndexRequestSchema,
+  arcSyncRequestSchema,
   createApiOpenApiDocument,
-  type ApiOpenApiDocument,
-  type OpenApiDocumentOptions,
+  createStoreOpenApiDocument,
+  matchRouteTable,
+  metricRouteFor,
+  type OpenApiDocument,
+  reconcileRequestSchema,
+  type RouteSignature,
+  STORE_ROUTES,
+  stellarIndexRequestSchema,
+  stellarSyncRequestSchema,
 } from "./openapi.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import {
@@ -175,6 +174,17 @@ export interface ApiServer {
   close(): Promise<void>;
 }
 
+interface ApiHandlerContext {
+  request: IncomingMessage;
+  response: ServerResponse;
+  options: ApiServerOptions;
+  runtime: ApiRuntime;
+  params: Record<string, string>;
+  maxBodyBytes: number;
+}
+
+type ApiRouteHandler = (context: ApiHandlerContext) => Promise<void>;
+
 function statusFor(error: unknown): number {
   if (error instanceof HttpRequestError) {
     return error.status;
@@ -220,24 +230,13 @@ function methodNotAllowed(response: ServerResponse): void {
 
 function routeFor(path: string): string {
   if (
-    path === "/health" ||
-    path === "/openapi.json" ||
-    path === "/events" ||
     path === "/livez" ||
     path === "/readyz" ||
     path === "/metrics" ||
-    path === "/openapi.json" ||
-    path === "/transfers" ||
     path === "/inbox" ||
     path === "/simulate"
   ) {
     return path;
-  }
-  if (/^\/transfers\/[^/]+$/.test(path)) {
-    return "/transfers/:idempotencyKey";
-  }
-  if (/^\/transfers\/[^/]+\/reconcile$/.test(path)) {
-    return "/transfers/:idempotencyKey/reconcile";
   }
   if (/^\/inbox\/[^/]+$/.test(path)) {
     return "/inbox/:eventId";
@@ -245,15 +244,8 @@ function routeFor(path: string): string {
   if (/^\/inbox\/[^/]+\/attach$/.test(path)) {
     return "/inbox/:eventId/attach";
   }
-  if (/^\/index\/(arc|stellar)\/(burns|mints)$/.test(path)) {
-    return "/index/:chain/:kind";
-  }
-  if (/^\/sync\/(arc|stellar)\/(burns|mints)$/.test(path)) {
-    return "/sync/:chain/:kind";
-  }
-  return "unknown";
+  return metricRouteFor(API_ROUTE_TABLE, path);
 }
-
 function requiredQueryString(params: URLSearchParams, name: string): string {
   const value = params.get(name);
   if (value === null || value.trim() === "") {
@@ -323,7 +315,6 @@ function parseSimulateQuery(params: URLSearchParams): SimulateTransferParams {
     options,
   };
 }
-
 function requestPath(request: IncomingMessage): string {
   try {
     return new URL(
@@ -346,27 +337,8 @@ function resolveAllowedTokens(options: ApiServerOptions): string[] {
   return [...unique];
 }
 
-async function handle(
-  request: IncomingMessage,
-  response: ServerResponse,
-  options: ApiServerOptions,
-  runtime: ApiRuntime,
-  readiness: ReadinessProbeRunner,
-  authGuard: BearerAuthGuard | undefined,
-  eventHub: TransferEventHub,
-  openApiDocument: ApiOpenApiDocument,
-): Promise<void> {
-  const url = new URL(
-    request.url ?? "/",
-    `http://${request.headers.host ?? "localhost"}`,
-  );
-  const path = url.pathname;
-
-  if (path === "/health") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
+export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
+  async getApiHealth({ response, options }) {
     if (options.indexerStreams && options.indexerStreams.length > 0) {
       const indexer = await getIndexerStatus({
         cursorStore: options.cursorStore,
@@ -381,15 +353,164 @@ async function handle(
       return;
     }
     sendJson(response, 200, { status: "ok" });
-    return;
-  }
-
-  if (path === "/openapi.json") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
+  },
+  async getApiOpenApiDocument({ response }) {
+    sendJson(response, 200, createApiOpenApiDocument());
+  },
+  async listTransfers({ request, response, options }) {
+    const url = new URL(
+      request.url ?? "/",
+      `http://${request.headers.host ?? "localhost"}`,
+    );
+    const parsed = parseTransferRequest(url.searchParams);
+    if (parsed.hasQuery) {
+      const page = await queryTransferStore(
+        options.store,
+        parsed.filter,
+        parsed.page,
+      );
+      sendJson(response, 200, page);
       return;
     }
-    sendJson(response, 200, createApiOpenApiDocument());
+    sendJson(response, 200, {
+      transfers: await options.store.list(parsed.list),
+    });
+  },
+  async getTransfer({ response, options, params }) {
+    const idempotencyKey = params.idempotencyKey as string;
+    const record = await options.store.get(idempotencyKey);
+    if (!record) {
+      throw new TransferNotFoundError(idempotencyKey);
+    }
+    sendJson(response, 200, { transfer: record });
+  },
+  async reconcileTransfer({
+    request,
+    response,
+    runtime,
+    params,
+    maxBodyBytes,
+  }) {
+    const idempotencyKey = params.idempotencyKey as string;
+    const evidence = reconcileRequestSchema.parse(
+      await readJson(request, maxBodyBytes),
+    );
+    const outcome = await runtime.reconcile({ idempotencyKey, evidence });
+    sendJson(response, 200, outcome);
+  },
+  async indexArcRange({
+    request,
+    response,
+    options,
+    runtime,
+    params,
+    maxBodyBytes,
+  }) {
+    const kind = params.kind as "burns" | "mints";
+    const indexOptions = {
+      ...arcIndexRequestSchema.parse(await readJson(request, maxBodyBytes)),
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
+    };
+    const summary =
+      kind === "burns"
+        ? await runtime.indexArcBurns(indexOptions)
+        : await runtime.indexArcMints(indexOptions);
+    sendJson(response, 200, { summary });
+  },
+  async indexStellarRange({
+    request,
+    response,
+    options,
+    runtime,
+    params,
+    maxBodyBytes,
+  }) {
+    const kind = params.kind as "burns" | "mints";
+    const indexOptions = {
+      ...stellarIndexRequestSchema.parse(await readJson(request, maxBodyBytes)),
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
+    };
+    const summary =
+      kind === "burns"
+        ? await runtime.indexStellarBurns(indexOptions)
+        : await runtime.indexStellarMints(indexOptions);
+    sendJson(response, 200, { summary });
+  },
+  async syncArcCursor({
+    request,
+    response,
+    options,
+    runtime,
+    params,
+    maxBodyBytes,
+  }) {
+    const kind = params.kind as "burns" | "mints";
+    const syncOptions = {
+      ...arcSyncRequestSchema.parse(await readJson(request, maxBodyBytes)),
+      cursorStore: options.cursorStore,
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
+    };
+    const result =
+      kind === "burns"
+        ? await runtime.syncArcBurns(syncOptions)
+        : await runtime.syncArcMints(syncOptions);
+    sendJson(response, 200, { result });
+  },
+  async syncStellarCursor({
+    request,
+    response,
+    options,
+    runtime,
+    params,
+    maxBodyBytes,
+  }) {
+    const kind = params.kind as "burns" | "mints";
+    const syncOptions = {
+      ...stellarSyncRequestSchema.parse(await readJson(request, maxBodyBytes)),
+      cursorStore: options.cursorStore,
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
+    };
+    const result =
+      kind === "burns"
+        ? await runtime.syncStellarBurns(syncOptions)
+        : await runtime.syncStellarMints(syncOptions);
+    sendJson(response, 200, { result });
+  },
+};
+
+async function handle(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: ApiServerOptions,
+  runtime: ApiRuntime,
+  readiness: ReadinessProbeRunner,
+  authGuard: BearerAuthGuard | undefined,
+): Promise<void> {
+  const url = new URL(
+    request.url ?? "/",
+    `http://${request.headers.host ?? "localhost"}`,
+  );
+  const path = url.pathname;
+  const method = request.method ?? "GET";
+  const matched = matchRouteTable(API_ROUTE_TABLE, path, method);
+
+  if (matched.status === "matched" && !matched.route.authenticated) {
+    await API_HANDLERS[matched.route.operation.operationId]({
+      request,
+      response,
+      options,
+      runtime,
+      params: matched.params,
+      maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+    });
+    return;
+  }
+  if (matched.status === "method_not_allowed" && !matched.authenticated) {
+    methodNotAllowed(response);
     return;
   }
 
@@ -504,155 +625,6 @@ async function handle(
     return;
   }
 
-  if (path === "/metrics") {
-    const body = renderMetricsForScrape(options.metrics);
-    if (body !== undefined) {
-      if (request.method !== "GET") {
-        methodNotAllowed(response);
-        return;
-      }
-      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
-      response.end(body);
-      return;
-    }
-  }
-
-  if (path === "/transfers") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const parsed = parseTransferRequest(url.searchParams);
-    if (parsed.hasQuery) {
-      const page = await queryTransferStore(
-        options.store,
-        parsed.filter,
-        parsed.page,
-      );
-      sendJson(response, 200, page);
-      return;
-    }
-    sendJson(response, 200, {
-      transfers: await options.store.list(parsed.list),
-    });
-    return;
-  }
-
-  const transferMatch = /^\/transfers\/([^/]+)$/.exec(path);
-  if (transferMatch) {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const idempotencyKey = decodeURIComponent(transferMatch[1] as string);
-    const record = await options.store.get(idempotencyKey);
-    if (!record) {
-      throw new TransferNotFoundError(idempotencyKey);
-    }
-    sendJson(response, 200, { transfer: record });
-    return;
-  }
-
-  const reconcileMatch = /^\/transfers\/([^/]+)\/reconcile$/.exec(path);
-  if (reconcileMatch) {
-    if (request.method !== "POST") {
-      methodNotAllowed(response);
-      return;
-    }
-    const idempotencyKey = decodeURIComponent(reconcileMatch[1] as string);
-    const evidence = reconcileRequestSchema.parse(
-      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
-    );
-    const outcome = await runtime.reconcile({
-      idempotencyKey,
-      evidence,
-    });
-    sendJson(response, 200, outcome);
-    return;
-  }
-
-  const indexMatch = /^\/index\/(arc|stellar)\/(burns|mints)$/.exec(path);
-  if (indexMatch) {
-    if (request.method !== "POST") {
-      methodNotAllowed(response);
-      return;
-    }
-    const chain = indexMatch[1] as "arc" | "stellar";
-    const kind = indexMatch[2] as "burns" | "mints";
-    const rawBody = await readJson(
-      request,
-      options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
-    );
-
-    if (chain === "arc") {
-      const indexOptions = {
-        ...arcIndexRequestSchema.parse(rawBody),
-        inboxStore: options.inboxStore,
-        onInboxEvent: options.onInboxEvent,
-      };
-      const summary =
-        kind === "burns"
-          ? await runtime.indexArcBurns(indexOptions)
-          : await runtime.indexArcMints(indexOptions);
-      sendJson(response, 200, { summary });
-      return;
-    }
-
-    const indexOptions = {
-      ...stellarIndexRequestSchema.parse(rawBody),
-      inboxStore: options.inboxStore,
-      onInboxEvent: options.onInboxEvent,
-    };
-    const summary =
-      kind === "burns"
-        ? await runtime.indexStellarBurns(indexOptions)
-        : await runtime.indexStellarMints(indexOptions);
-    sendJson(response, 200, { summary });
-    return;
-  }
-
-  const syncMatch = /^\/sync\/(arc|stellar)\/(burns|mints)$/.exec(path);
-  if (syncMatch) {
-    if (request.method !== "POST") {
-      methodNotAllowed(response);
-      return;
-    }
-    const chain = syncMatch[1] as "arc" | "stellar";
-    const kind = syncMatch[2] as "burns" | "mints";
-    const rawBody = await readJson(
-      request,
-      options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
-    );
-
-    if (chain === "arc") {
-      const syncOptions = {
-        ...arcSyncRequestSchema.parse(rawBody),
-        cursorStore: options.cursorStore,
-        inboxStore: options.inboxStore,
-        onInboxEvent: options.onInboxEvent,
-      };
-      const result =
-        kind === "burns"
-          ? await runtime.syncArcBurns(syncOptions)
-          : await runtime.syncArcMints(syncOptions);
-      sendJson(response, 200, { result });
-      return;
-    }
-
-    const syncOptions = {
-      ...stellarSyncRequestSchema.parse(rawBody),
-      cursorStore: options.cursorStore,
-      inboxStore: options.inboxStore,
-      onInboxEvent: options.onInboxEvent,
-    };
-    const result =
-      kind === "burns"
-        ? await runtime.syncStellarBurns(syncOptions)
-        : await runtime.syncStellarMints(syncOptions);
-    sendJson(response, 200, { result });
-    return;
-  }
-
   if (path === "/inbox") {
     if (!options.inboxStore) {
       sendJson(response, 501, { error: "Event inbox store is not configured" });
@@ -722,7 +694,23 @@ async function handle(
     return;
   }
 
-  sendJson(response, 404, { error: "Not found" });
+  if (matched.status === "method_not_allowed") {
+    methodNotAllowed(response);
+    return;
+  }
+  if (matched.status === "not_found") {
+    sendJson(response, 404, { error: "Not found" });
+    return;
+  }
+
+  await API_HANDLERS[matched.route.operation.operationId]({
+    request,
+    response,
+    options,
+    runtime,
+    params: matched.params,
+    maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+  });
 }
 
 export {

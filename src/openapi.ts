@@ -1,5 +1,5 @@
 import type { TransferRecord } from "./execution/contracts.js";
-import type { IndexerCursor } from "./indexer/cursor.js";
+import { HttpRequestError } from "./http-json.js";
 import {
   anyObjectSchema,
   arraySchema,
@@ -20,6 +20,7 @@ import {
   type Schema,
   stringSchema,
 } from "./http-schema.js";
+import type { IndexerCursor } from "./indexer/cursor.js";
 
 export type HttpMethod = "GET" | "POST" | "PUT" | "DELETE";
 
@@ -93,6 +94,31 @@ export interface OpenApiDocument {
     schemas: Record<string, JsonSchema>;
   };
 }
+
+export interface RouteSpec<OpId extends string = string> {
+  readonly method: HttpMethod;
+  readonly path: string;
+  readonly metricRoute: string;
+  readonly pattern: RegExp;
+  readonly paramNames: readonly string[];
+  readonly authenticated: boolean;
+  readonly operation: OpenApiOperation & { readonly operationId: OpId };
+}
+
+export type RouteMatchResult<OpId extends string> =
+  | {
+      readonly status: "matched";
+      readonly route: RouteSpec<OpId>;
+      readonly params: Record<string, string>;
+    }
+  | {
+      readonly status: "method_not_allowed";
+      readonly authenticated: boolean;
+      readonly metricRoute: string;
+    }
+  | {
+      readonly status: "not_found";
+    };
 
 const API_VERSION = "0.5.0";
 const JSON_CONTENT_TYPE = "application/json";
@@ -207,7 +233,10 @@ const transferRecordSchema = objectSchema(
       nonNegativeIntegerSchema("Last update epoch timestamp in milliseconds."),
     ),
   },
-  { description: "Durable transfer state record." },
+  {
+    additionalProperties: true,
+    description: "Durable transfer state record.",
+  },
 );
 
 const transferListResponseSchema = objectSchema(
@@ -603,34 +632,6 @@ const BEARER_SCHEME: OpenApiSecurityScheme = {
     "Static bearer token configured via the server token option or environment variable.",
 };
 
-export const API_ROUTES: readonly RouteSignature[] = [
-  { method: "GET", path: "/health" },
-  { method: "GET", path: "/openapi.json" },
-  { method: "GET", path: "/transfers" },
-  { method: "GET", path: "/transfers/{idempotencyKey}" },
-  { method: "POST", path: "/transfers/{idempotencyKey}/reconcile" },
-  { method: "POST", path: "/index/arc/{kind}" },
-  { method: "POST", path: "/index/stellar/{kind}" },
-  { method: "POST", path: "/sync/arc/{kind}" },
-  { method: "POST", path: "/sync/stellar/{kind}" },
-];
-
-export const STORE_ROUTES: readonly RouteSignature[] = [
-  { method: "GET", path: "/health" },
-  { method: "GET", path: "/openapi.json" },
-  { method: "GET", path: "/transfers" },
-  { method: "POST", path: "/transfers" },
-  { method: "GET", path: "/transfers/{idempotencyKey}" },
-  { method: "PUT", path: "/transfers/{idempotencyKey}" },
-  { method: "DELETE", path: "/transfers/{idempotencyKey}" },
-  { method: "POST", path: "/transfers/{idempotencyKey}/claim" },
-  { method: "POST", path: "/transfers/{idempotencyKey}/renew" },
-  { method: "POST", path: "/transfers/{idempotencyKey}/release" },
-  { method: "GET", path: "/cursors/{stream}" },
-  { method: "PUT", path: "/cursors/{stream}" },
-  { method: "DELETE", path: "/cursors/{stream}" },
-];
-
 const IDEMPOTENCY_KEY_PARAM = pathParam(
   "idempotencyKey",
   nonEmptyStringSchema().toJsonSchema(),
@@ -647,6 +648,618 @@ const STREAM_PARAM = pathParam(
   "URL-encoded indexer cursor stream name.",
 );
 
+export type ApiOperationId =
+  | "getApiHealth"
+  | "getApiOpenApiDocument"
+  | "listTransfers"
+  | "getTransfer"
+  | "reconcileTransfer"
+  | "indexArcRange"
+  | "indexStellarRange"
+  | "syncArcCursor"
+  | "syncStellarCursor";
+
+export type StoreOperationId =
+  | "getStoreHealth"
+  | "getStoreOpenApiDocument"
+  | "storeListTransfers"
+  | "storeCreateTransfer"
+  | "storeGetTransfer"
+  | "storePutTransfer"
+  | "storeDeleteTransfer"
+  | "storeClaimTransferLease"
+  | "storeRenewTransferLease"
+  | "storeReleaseTransferLease"
+  | "storeGetCursor"
+  | "storePutCursor"
+  | "storeDeleteCursor";
+
+export const API_ROUTE_TABLE: readonly RouteSpec<ApiOperationId>[] = [
+  {
+    method: "GET",
+    path: "/health",
+    metricRoute: "/health",
+    pattern: /^\/health$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getApiHealth",
+      summary: "Check API server liveness",
+      tags: ["System"],
+      responses: {
+        "200": {
+          description: "Server is healthy.",
+          content: jsonContent("HealthResponse"),
+        },
+        ...commonErrorResponses([405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/openapi.json",
+    metricRoute: "/openapi.json",
+    pattern: /^\/openapi\.json$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getApiOpenApiDocument",
+      summary: "Fetch the OpenAPI 3.1 description of the operations API",
+      tags: ["System"],
+      responses: {
+        "200": {
+          description: "OpenAPI 3.1.0 JSON document.",
+          content: jsonContent("OpenApiDocument"),
+        },
+        ...commonErrorResponses([405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/transfers",
+    metricRoute: "/transfers",
+    pattern: /^\/transfers$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "listTransfers",
+      summary: "List stored transfer records",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      responses: {
+        "200": {
+          description: "Stored transfer records.",
+          content: jsonContent("TransferListResponse"),
+        },
+        ...commonErrorResponses([401, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/transfers/{idempotencyKey}",
+    metricRoute: "/transfers/:idempotencyKey",
+    pattern: /^\/transfers\/([^/]+)$/,
+    paramNames: ["idempotencyKey"],
+    authenticated: true,
+    operation: {
+      operationId: "getTransfer",
+      summary: "Fetch a transfer record by idempotency key",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      parameters: [IDEMPOTENCY_KEY_PARAM],
+      responses: {
+        "200": {
+          description: "Requested transfer record.",
+          content: jsonContent("TransferDetailResponse"),
+        },
+        ...commonErrorResponses([400, 401, 404, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "POST",
+    path: "/transfers/{idempotencyKey}/reconcile",
+    metricRoute: "/transfers/:idempotencyKey/reconcile",
+    pattern: /^\/transfers\/([^/]+)\/reconcile$/,
+    paramNames: ["idempotencyKey"],
+    authenticated: true,
+    operation: {
+      operationId: "reconcileTransfer",
+      summary: "Apply burn, attestation, or mint evidence to a transfer",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      parameters: [IDEMPOTENCY_KEY_PARAM],
+      requestBody: requestBody(
+        "ReconcileRequest",
+        "Reconciliation evidence hashes.",
+      ),
+      responses: {
+        "200": {
+          description: "Reconciliation outcome.",
+          content: jsonContent("ReconcileResponse"),
+        },
+        ...commonErrorResponses([400, 401, 404, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
+  {
+    method: "POST",
+    path: "/index/arc/{kind}",
+    metricRoute: "/index/:chain/:kind",
+    pattern: /^\/index\/arc\/(burns|mints)$/,
+    paramNames: ["kind"],
+    authenticated: true,
+    operation: {
+      operationId: "indexArcRange",
+      summary: "Index an Arc block range for burns or mints",
+      tags: ["Indexer"],
+      security: BEARER_SECURITY,
+      parameters: [INDEX_KIND_PARAM],
+      requestBody: requestBody(
+        "ArcIndexRequest",
+        "Arc block range parameters.",
+      ),
+      responses: {
+        "200": {
+          description: "Arc range indexing summary.",
+          content: jsonContent("IndexResponse"),
+        },
+        ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
+  {
+    method: "POST",
+    path: "/index/stellar/{kind}",
+    metricRoute: "/index/:chain/:kind",
+    pattern: /^\/index\/stellar\/(burns|mints)$/,
+    paramNames: ["kind"],
+    authenticated: true,
+    operation: {
+      operationId: "indexStellarRange",
+      summary: "Index a Stellar ledger range for burns or mints",
+      tags: ["Indexer"],
+      security: BEARER_SECURITY,
+      parameters: [INDEX_KIND_PARAM],
+      requestBody: requestBody(
+        "StellarIndexRequest",
+        "Stellar ledger range parameters.",
+      ),
+      responses: {
+        "200": {
+          description: "Stellar range indexing summary.",
+          content: jsonContent("IndexResponse"),
+        },
+        ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
+  {
+    method: "POST",
+    path: "/sync/arc/{kind}",
+    metricRoute: "/sync/:chain/:kind",
+    pattern: /^\/sync\/arc\/(burns|mints)$/,
+    paramNames: ["kind"],
+    authenticated: true,
+    operation: {
+      operationId: "syncArcCursor",
+      summary: "Advance an Arc indexer cursor for burns or mints",
+      tags: ["Sync"],
+      security: BEARER_SECURITY,
+      parameters: [INDEX_KIND_PARAM],
+      requestBody: requestBody("ArcSyncRequest", "Arc sync parameters."),
+      responses: {
+        "200": {
+          description: "Arc cursor sync result.",
+          content: jsonContent("ArcSyncResponse"),
+        },
+        ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
+  {
+    method: "POST",
+    path: "/sync/stellar/{kind}",
+    metricRoute: "/sync/:chain/:kind",
+    pattern: /^\/sync\/stellar\/(burns|mints)$/,
+    paramNames: ["kind"],
+    authenticated: true,
+    operation: {
+      operationId: "syncStellarCursor",
+      summary: "Advance a Stellar indexer cursor for burns or mints",
+      tags: ["Sync"],
+      security: BEARER_SECURITY,
+      parameters: [INDEX_KIND_PARAM],
+      requestBody: requestBody(
+        "StellarSyncRequest",
+        "Stellar sync parameters.",
+      ),
+      responses: {
+        "200": {
+          description: "Stellar cursor sync result.",
+          content: jsonContent("StellarSyncResponse"),
+        },
+        ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
+];
+
+export const STORE_ROUTE_TABLE: readonly RouteSpec<StoreOperationId>[] = [
+  {
+    method: "GET",
+    path: "/health",
+    metricRoute: "/health",
+    pattern: /^\/health$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getStoreHealth",
+      summary: "Check store server liveness",
+      tags: ["System"],
+      responses: {
+        "200": {
+          description: "Store server is healthy.",
+          content: jsonContent("HealthResponse"),
+        },
+        ...commonErrorResponses([405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/openapi.json",
+    metricRoute: "/openapi.json",
+    pattern: /^\/openapi\.json$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getStoreOpenApiDocument",
+      summary: "Fetch the OpenAPI 3.1 description of the store API",
+      tags: ["System"],
+      responses: {
+        "200": {
+          description: "OpenAPI 3.1.0 JSON document.",
+          content: jsonContent("OpenApiDocument"),
+        },
+        ...commonErrorResponses([405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/transfers",
+    metricRoute: "/transfers",
+    pattern: /^\/transfers$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "storeListTransfers",
+      summary: "List stored transfer records",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      responses: {
+        "200": {
+          description: "Stored transfer records.",
+          content: jsonContent("TransferListResponse"),
+        },
+        ...commonErrorResponses([401, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "POST",
+    path: "/transfers",
+    metricRoute: "/transfers",
+    pattern: /^\/transfers$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "storeCreateTransfer",
+      summary: "Create a transfer record if the key does not exist",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      requestBody: requestBody("TransferRecord", "Transfer record to create."),
+      responses: {
+        "200": {
+          description: "Creation result.",
+          content: jsonContent("CreateTransferResponse"),
+        },
+        ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
+  {
+    method: "POST",
+    path: "/transfers/{idempotencyKey}/claim",
+    metricRoute: "/transfers/:idempotencyKey/claim",
+    pattern: /^\/transfers\/([^/]+)\/claim$/,
+    paramNames: ["idempotencyKey"],
+    authenticated: true,
+    operation: {
+      operationId: "storeClaimTransferLease",
+      summary: "Claim a lease on a transfer record",
+      tags: ["Leases"],
+      security: BEARER_SECURITY,
+      parameters: [IDEMPOTENCY_KEY_PARAM],
+      requestBody: requestBody(
+        "LeaseRequest",
+        "Lease owner and duration in milliseconds.",
+      ),
+      responses: {
+        "200": {
+          description: "Lease claim outcome.",
+          content: jsonContent("TransferClaim"),
+        },
+        ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
+  {
+    method: "POST",
+    path: "/transfers/{idempotencyKey}/renew",
+    metricRoute: "/transfers/:idempotencyKey/renew",
+    pattern: /^\/transfers\/([^/]+)\/renew$/,
+    paramNames: ["idempotencyKey"],
+    authenticated: true,
+    operation: {
+      operationId: "storeRenewTransferLease",
+      summary: "Renew an active lease on a transfer record",
+      tags: ["Leases"],
+      security: BEARER_SECURITY,
+      parameters: [IDEMPOTENCY_KEY_PARAM],
+      requestBody: requestBody(
+        "LeaseRequest",
+        "Lease owner and renewal duration in milliseconds.",
+      ),
+      responses: {
+        "200": {
+          description: "Lease renewal outcome.",
+          content: jsonContent("RenewLeaseResponse"),
+        },
+        ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
+  {
+    method: "POST",
+    path: "/transfers/{idempotencyKey}/release",
+    metricRoute: "/transfers/:idempotencyKey/release",
+    pattern: /^\/transfers\/([^/]+)\/release$/,
+    paramNames: ["idempotencyKey"],
+    authenticated: true,
+    operation: {
+      operationId: "storeReleaseTransferLease",
+      summary: "Release an active lease on a transfer record",
+      tags: ["Leases"],
+      security: BEARER_SECURITY,
+      parameters: [IDEMPOTENCY_KEY_PARAM],
+      requestBody: requestBody(
+        "ReleaseLeaseRequest",
+        "Owner releasing the lease.",
+      ),
+      responses: {
+        "204": {
+          description: "Lease released.",
+        },
+        ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/transfers/{idempotencyKey}",
+    metricRoute: "/transfers/:idempotencyKey",
+    pattern: /^\/transfers\/([^/]+)$/,
+    paramNames: ["idempotencyKey"],
+    authenticated: true,
+    operation: {
+      operationId: "storeGetTransfer",
+      summary: "Fetch a transfer record by idempotency key",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      parameters: [IDEMPOTENCY_KEY_PARAM],
+      responses: {
+        "200": {
+          description: "Stored transfer record.",
+          content: jsonContent("TransferDetailResponse"),
+        },
+        ...commonErrorResponses([400, 401, 404, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "PUT",
+    path: "/transfers/{idempotencyKey}",
+    metricRoute: "/transfers/:idempotencyKey",
+    pattern: /^\/transfers\/([^/]+)$/,
+    paramNames: ["idempotencyKey"],
+    authenticated: true,
+    operation: {
+      operationId: "storePutTransfer",
+      summary: "Replace or insert a transfer record",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      parameters: [IDEMPOTENCY_KEY_PARAM],
+      requestBody: requestBody(
+        "TransferRecord",
+        "Transfer record whose idempotencyKey matches the request path.",
+      ),
+      responses: {
+        "204": {
+          description: "Transfer record persisted.",
+        },
+        ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
+  {
+    method: "DELETE",
+    path: "/transfers/{idempotencyKey}",
+    metricRoute: "/transfers/:idempotencyKey",
+    pattern: /^\/transfers\/([^/]+)$/,
+    paramNames: ["idempotencyKey"],
+    authenticated: true,
+    operation: {
+      operationId: "storeDeleteTransfer",
+      summary: "Delete a transfer record by idempotency key",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      parameters: [IDEMPOTENCY_KEY_PARAM],
+      responses: {
+        "204": {
+          description: "Transfer record deleted.",
+        },
+        ...commonErrorResponses([400, 401, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/cursors/{stream}",
+    metricRoute: "/cursors/:stream",
+    pattern: /^\/cursors\/([^/]+)$/,
+    paramNames: ["stream"],
+    authenticated: true,
+    operation: {
+      operationId: "storeGetCursor",
+      summary: "Fetch an indexer cursor by stream name",
+      tags: ["Cursors"],
+      security: BEARER_SECURITY,
+      parameters: [STREAM_PARAM],
+      responses: {
+        "200": {
+          description: "Stored indexer cursor.",
+          content: jsonContent("CursorResponse"),
+        },
+        ...commonErrorResponses([400, 401, 404, 405, 500, 501]),
+      },
+    },
+  },
+  {
+    method: "PUT",
+    path: "/cursors/{stream}",
+    metricRoute: "/cursors/:stream",
+    pattern: /^\/cursors\/([^/]+)$/,
+    paramNames: ["stream"],
+    authenticated: true,
+    operation: {
+      operationId: "storePutCursor",
+      summary: "Persist an indexer cursor for a stream",
+      tags: ["Cursors"],
+      security: BEARER_SECURITY,
+      parameters: [STREAM_PARAM],
+      requestBody: requestBody(
+        "IndexerCursor",
+        "Indexer cursor whose stream matches the request path.",
+      ),
+      responses: {
+        "204": {
+          description: "Indexer cursor persisted.",
+        },
+        ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500, 501]),
+      },
+    },
+  },
+  {
+    method: "DELETE",
+    path: "/cursors/{stream}",
+    metricRoute: "/cursors/:stream",
+    pattern: /^\/cursors\/([^/]+)$/,
+    paramNames: ["stream"],
+    authenticated: true,
+    operation: {
+      operationId: "storeDeleteCursor",
+      summary: "Delete an indexer cursor by stream name",
+      tags: ["Cursors"],
+      security: BEARER_SECURITY,
+      parameters: [STREAM_PARAM],
+      responses: {
+        "204": {
+          description: "Indexer cursor deleted.",
+        },
+        ...commonErrorResponses([400, 401, 405, 500, 501]),
+      },
+    },
+  },
+];
+
+export const API_ROUTES: readonly RouteSignature[] = API_ROUTE_TABLE.map(
+  ({ method, path }) => ({ method, path }),
+);
+
+export const STORE_ROUTES: readonly RouteSignature[] = STORE_ROUTE_TABLE.map(
+  ({ method, path }) => ({ method, path }),
+);
+
+function decodePathParam(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    throw new HttpRequestError(400, "Invalid path encoding");
+  }
+}
+
+export function metricRouteFor<OpId extends string>(
+  table: readonly RouteSpec<OpId>[],
+  path: string,
+): string {
+  for (const route of table) {
+    if (route.pattern.test(path)) {
+      return route.metricRoute;
+    }
+  }
+  return "unknown";
+}
+
+export function matchRouteTable<OpId extends string>(
+  table: readonly RouteSpec<OpId>[],
+  path: string,
+  method: string,
+): RouteMatchResult<OpId> {
+  let matchedPath: RouteSpec<OpId> | undefined;
+  for (const route of table) {
+    const match = route.pattern.exec(path);
+    if (!match) {
+      continue;
+    }
+    if (!matchedPath) {
+      matchedPath = route;
+    }
+    if (route.method === method) {
+      const params: Record<string, string> = {};
+      for (let index = 0; index < route.paramNames.length; index += 1) {
+        const name = route.paramNames[index] as string;
+        params[name] = decodePathParam(match[index + 1] as string);
+      }
+      return { status: "matched", route, params };
+    }
+  }
+  if (matchedPath) {
+    return {
+      status: "method_not_allowed",
+      authenticated: matchedPath.authenticated,
+      metricRoute: matchedPath.metricRoute,
+    };
+  }
+  return { status: "not_found" };
+}
+
+function buildPathsFromTable<OpId extends string>(
+  table: readonly RouteSpec<OpId>[],
+): Record<string, OpenApiPathItem> {
+  const paths: Record<string, OpenApiPathItem> = {};
+  for (const route of table) {
+    const item = paths[route.path] ?? {};
+    const methodKey = route.method.toLowerCase() as Lowercase<HttpMethod>;
+    item[methodKey] = structuredClone(route.operation);
+    paths[route.path] = item;
+  }
+  return paths;
+}
+
 export function createApiOpenApiDocument(): OpenApiDocument {
   return {
     openapi: "3.1.0",
@@ -661,164 +1274,7 @@ export function createApiOpenApiDocument(): OpenApiDocument {
         identifier: "MIT",
       },
     },
-    paths: {
-      "/health": {
-        get: {
-          operationId: "getApiHealth",
-          summary: "Check API server liveness",
-          tags: ["System"],
-          responses: {
-            "200": {
-              description: "Server is healthy.",
-              content: jsonContent("HealthResponse"),
-            },
-            ...commonErrorResponses([405]),
-          },
-        },
-      },
-      "/openapi.json": {
-        get: {
-          operationId: "getApiOpenApiDocument",
-          summary: "Fetch the OpenAPI 3.1 description of the operations API",
-          tags: ["System"],
-          responses: {
-            "200": {
-              description: "OpenAPI 3.1.0 JSON document.",
-              content: jsonContent("OpenApiDocument"),
-            },
-            ...commonErrorResponses([405]),
-          },
-        },
-      },
-      "/transfers": {
-        get: {
-          operationId: "listTransfers",
-          summary: "List stored transfer records",
-          tags: ["Transfers"],
-          security: BEARER_SECURITY,
-          responses: {
-            "200": {
-              description: "Stored transfer records.",
-              content: jsonContent("TransferListResponse"),
-            },
-            ...commonErrorResponses([401, 405, 500]),
-          },
-        },
-      },
-      "/transfers/{idempotencyKey}": {
-        get: {
-          operationId: "getTransfer",
-          summary: "Fetch a transfer record by idempotency key",
-          tags: ["Transfers"],
-          security: BEARER_SECURITY,
-          parameters: [IDEMPOTENCY_KEY_PARAM],
-          responses: {
-            "200": {
-              description: "Requested transfer record.",
-              content: jsonContent("TransferDetailResponse"),
-            },
-            ...commonErrorResponses([400, 401, 404, 405, 500]),
-          },
-        },
-      },
-      "/transfers/{idempotencyKey}/reconcile": {
-        post: {
-          operationId: "reconcileTransfer",
-          summary: "Apply burn, attestation, or mint evidence to a transfer",
-          tags: ["Transfers"],
-          security: BEARER_SECURITY,
-          parameters: [IDEMPOTENCY_KEY_PARAM],
-          requestBody: requestBody(
-            "ReconcileRequest",
-            "Reconciliation evidence hashes.",
-          ),
-          responses: {
-            "200": {
-              description: "Reconciliation outcome.",
-              content: jsonContent("ReconcileResponse"),
-            },
-            ...commonErrorResponses([400, 401, 404, 405, 409, 413, 415, 500]),
-          },
-        },
-      },
-      "/index/arc/{kind}": {
-        post: {
-          operationId: "indexArcRange",
-          summary: "Index an Arc block range for burns or mints",
-          tags: ["Indexer"],
-          security: BEARER_SECURITY,
-          parameters: [INDEX_KIND_PARAM],
-          requestBody: requestBody(
-            "ArcIndexRequest",
-            "Arc block range parameters.",
-          ),
-          responses: {
-            "200": {
-              description: "Arc range indexing summary.",
-              content: jsonContent("IndexResponse"),
-            },
-            ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
-          },
-        },
-      },
-      "/index/stellar/{kind}": {
-        post: {
-          operationId: "indexStellarRange",
-          summary: "Index a Stellar ledger range for burns or mints",
-          tags: ["Indexer"],
-          security: BEARER_SECURITY,
-          parameters: [INDEX_KIND_PARAM],
-          requestBody: requestBody(
-            "StellarIndexRequest",
-            "Stellar ledger range parameters.",
-          ),
-          responses: {
-            "200": {
-              description: "Stellar range indexing summary.",
-              content: jsonContent("IndexResponse"),
-            },
-            ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
-          },
-        },
-      },
-      "/sync/arc/{kind}": {
-        post: {
-          operationId: "syncArcCursor",
-          summary: "Advance an Arc indexer cursor for burns or mints",
-          tags: ["Sync"],
-          security: BEARER_SECURITY,
-          parameters: [INDEX_KIND_PARAM],
-          requestBody: requestBody("ArcSyncRequest", "Arc sync parameters."),
-          responses: {
-            "200": {
-              description: "Arc cursor sync result.",
-              content: jsonContent("ArcSyncResponse"),
-            },
-            ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
-          },
-        },
-      },
-      "/sync/stellar/{kind}": {
-        post: {
-          operationId: "syncStellarCursor",
-          summary: "Advance a Stellar indexer cursor for burns or mints",
-          tags: ["Sync"],
-          security: BEARER_SECURITY,
-          parameters: [INDEX_KIND_PARAM],
-          requestBody: requestBody(
-            "StellarSyncRequest",
-            "Stellar sync parameters.",
-          ),
-          responses: {
-            "200": {
-              description: "Stellar cursor sync result.",
-              content: jsonContent("StellarSyncResponse"),
-            },
-            ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
-          },
-        },
-      },
-    },
+    paths: buildPathsFromTable(API_ROUTE_TABLE),
     components: {
       securitySchemes: {
         bearerAuth: BEARER_SCHEME,
@@ -842,219 +1298,7 @@ export function createStoreOpenApiDocument(): OpenApiDocument {
         identifier: "MIT",
       },
     },
-    paths: {
-      "/health": {
-        get: {
-          operationId: "getStoreHealth",
-          summary: "Check store server liveness",
-          tags: ["System"],
-          responses: {
-            "200": {
-              description: "Store server is healthy.",
-              content: jsonContent("HealthResponse"),
-            },
-            ...commonErrorResponses([405]),
-          },
-        },
-      },
-      "/openapi.json": {
-        get: {
-          operationId: "getStoreOpenApiDocument",
-          summary: "Fetch the OpenAPI 3.1 description of the store API",
-          tags: ["System"],
-          responses: {
-            "200": {
-              description: "OpenAPI 3.1.0 JSON document.",
-              content: jsonContent("OpenApiDocument"),
-            },
-            ...commonErrorResponses([405]),
-          },
-        },
-      },
-      "/transfers": {
-        get: {
-          operationId: "storeListTransfers",
-          summary: "List stored transfer records",
-          tags: ["Transfers"],
-          security: BEARER_SECURITY,
-          responses: {
-            "200": {
-              description: "Stored transfer records.",
-              content: jsonContent("TransferListResponse"),
-            },
-            ...commonErrorResponses([401, 405, 500]),
-          },
-        },
-        post: {
-          operationId: "storeCreateTransfer",
-          summary: "Create a transfer record if the key does not exist",
-          tags: ["Transfers"],
-          security: BEARER_SECURITY,
-          requestBody: requestBody(
-            "TransferRecord",
-            "Transfer record to create.",
-          ),
-          responses: {
-            "200": {
-              description: "Creation result.",
-              content: jsonContent("CreateTransferResponse"),
-            },
-            ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
-          },
-        },
-      },
-      "/transfers/{idempotencyKey}": {
-        get: {
-          operationId: "storeGetTransfer",
-          summary: "Fetch a transfer record by idempotency key",
-          tags: ["Transfers"],
-          security: BEARER_SECURITY,
-          parameters: [IDEMPOTENCY_KEY_PARAM],
-          responses: {
-            "200": {
-              description: "Stored transfer record.",
-              content: jsonContent("TransferDetailResponse"),
-            },
-            ...commonErrorResponses([400, 401, 404, 405, 500]),
-          },
-        },
-        put: {
-          operationId: "storePutTransfer",
-          summary: "Replace or insert a transfer record",
-          tags: ["Transfers"],
-          security: BEARER_SECURITY,
-          parameters: [IDEMPOTENCY_KEY_PARAM],
-          requestBody: requestBody(
-            "TransferRecord",
-            "Transfer record whose idempotencyKey matches the request path.",
-          ),
-          responses: {
-            "204": {
-              description: "Transfer record persisted.",
-            },
-            ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
-          },
-        },
-        delete: {
-          operationId: "storeDeleteTransfer",
-          summary: "Delete a transfer record by idempotency key",
-          tags: ["Transfers"],
-          security: BEARER_SECURITY,
-          parameters: [IDEMPOTENCY_KEY_PARAM],
-          responses: {
-            "204": {
-              description: "Transfer record deleted.",
-            },
-            ...commonErrorResponses([400, 401, 405, 500]),
-          },
-        },
-      },
-      "/transfers/{idempotencyKey}/claim": {
-        post: {
-          operationId: "storeClaimTransferLease",
-          summary: "Claim a lease on a transfer record",
-          tags: ["Leases"],
-          security: BEARER_SECURITY,
-          parameters: [IDEMPOTENCY_KEY_PARAM],
-          requestBody: requestBody(
-            "LeaseRequest",
-            "Lease owner and duration in milliseconds.",
-          ),
-          responses: {
-            "200": {
-              description: "Lease claim outcome.",
-              content: jsonContent("TransferClaim"),
-            },
-            ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
-          },
-        },
-      },
-      "/transfers/{idempotencyKey}/renew": {
-        post: {
-          operationId: "storeRenewTransferLease",
-          summary: "Renew an active lease on a transfer record",
-          tags: ["Leases"],
-          security: BEARER_SECURITY,
-          parameters: [IDEMPOTENCY_KEY_PARAM],
-          requestBody: requestBody(
-            "LeaseRequest",
-            "Lease owner and renewal duration in milliseconds.",
-          ),
-          responses: {
-            "200": {
-              description: "Lease renewal outcome.",
-              content: jsonContent("RenewLeaseResponse"),
-            },
-            ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
-          },
-        },
-      },
-      "/transfers/{idempotencyKey}/release": {
-        post: {
-          operationId: "storeReleaseTransferLease",
-          summary: "Release an active lease on a transfer record",
-          tags: ["Leases"],
-          security: BEARER_SECURITY,
-          parameters: [IDEMPOTENCY_KEY_PARAM],
-          requestBody: requestBody(
-            "ReleaseLeaseRequest",
-            "Owner releasing the lease.",
-          ),
-          responses: {
-            "204": {
-              description: "Lease released.",
-            },
-            ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500]),
-          },
-        },
-      },
-      "/cursors/{stream}": {
-        get: {
-          operationId: "storeGetCursor",
-          summary: "Fetch an indexer cursor by stream name",
-          tags: ["Cursors"],
-          security: BEARER_SECURITY,
-          parameters: [STREAM_PARAM],
-          responses: {
-            "200": {
-              description: "Stored indexer cursor.",
-              content: jsonContent("CursorResponse"),
-            },
-            ...commonErrorResponses([400, 401, 404, 405, 500, 501]),
-          },
-        },
-        put: {
-          operationId: "storePutCursor",
-          summary: "Persist an indexer cursor for a stream",
-          tags: ["Cursors"],
-          security: BEARER_SECURITY,
-          parameters: [STREAM_PARAM],
-          requestBody: requestBody(
-            "IndexerCursor",
-            "Indexer cursor whose stream matches the request path.",
-          ),
-          responses: {
-            "204": {
-              description: "Indexer cursor persisted.",
-            },
-            ...commonErrorResponses([400, 401, 405, 409, 413, 415, 500, 501]),
-          },
-        },
-        delete: {
-          operationId: "storeDeleteCursor",
-          summary: "Delete an indexer cursor by stream name",
-          tags: ["Cursors"],
-          security: BEARER_SECURITY,
-          parameters: [STREAM_PARAM],
-          responses: {
-            "204": {
-              description: "Indexer cursor deleted.",
-            },
-            ...commonErrorResponses([400, 401, 405, 500, 501]),
-          },
-        },
-      },
-    },
+    paths: buildPathsFromTable(STORE_ROUTE_TABLE),
     components: {
       securitySchemes: {
         bearerAuth: BEARER_SCHEME,
@@ -1111,4 +1355,33 @@ export function assertRoutesDocumented(
     }
     throw new Error(`OpenAPI route mismatch: ${parts.join("; ")}`);
   }
+}
+
+export function assertServerRoutesDocumented<OpId extends string>(
+  table: readonly RouteSpec<OpId>[],
+  handlerOperationIds: readonly string[],
+  document: OpenApiDocument,
+): void {
+  const tableIds = new Set<string>(table.map((r) => r.operation.operationId));
+  const handlerSet = new Set<string>(handlerOperationIds);
+  const undocumentedHandlers = handlerOperationIds.filter(
+    (id) => !tableIds.has(id),
+  );
+  const unhandledRoutes = [...tableIds].filter((id) => !handlerSet.has(id));
+  if (undocumentedHandlers.length > 0 || unhandledRoutes.length > 0) {
+    const parts: string[] = [];
+    if (undocumentedHandlers.length > 0) {
+      parts.push(
+        `handlers missing from route table: ${undocumentedHandlers.join(", ")}`,
+      );
+    }
+    if (unhandledRoutes.length > 0) {
+      parts.push(`routes without handlers: ${unhandledRoutes.join(", ")}`);
+    }
+    throw new Error(`Server route table mismatch: ${parts.join("; ")}`);
+  }
+  assertRoutesDocumented(
+    table.map(({ method, path }) => ({ method, path })),
+    document,
+  );
 }
