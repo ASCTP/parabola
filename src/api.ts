@@ -8,15 +8,22 @@ import type { TransferStore } from "./execution/contracts.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
-  optionalBigInt,
-  optionalString,
   readJson,
-  requireObject,
-  requiredBigInt,
-  requiredNumber,
-  requiredString,
   sendJson,
 } from "./http-json.js";
+import {
+  API_ROUTES,
+  arcIndexRequestSchema,
+  arcSyncRequestSchema,
+  createApiOpenApiDocument,
+  createStoreOpenApiDocument,
+  type OpenApiDocument,
+  reconcileRequestSchema,
+  type RouteSignature,
+  STORE_ROUTES,
+  stellarIndexRequestSchema,
+  stellarSyncRequestSchema,
+} from "./openapi.js";
 import {
   InvalidIdempotencyKeyError,
   TransferConflictError,
@@ -32,7 +39,6 @@ import {
 } from "./indexer/errors.js";
 import type { SettlementMetrics } from "./observability.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
-import type { Network } from "./types.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -114,20 +120,12 @@ function messageFor(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function requiredNetwork(body: Record<string, unknown>): Network {
-  const value = requiredString(body, "network");
-  if (value !== "mainnet" && value !== "testnet") {
-    throw new HttpRequestError(400, "network must be mainnet or testnet");
-  }
-  return value;
-}
-
 function methodNotAllowed(response: ServerResponse): void {
   sendJson(response, 405, { error: "Method not allowed" });
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (path === "/health" || path === "/openapi.json" || path === "/transfers") {
     return path;
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
@@ -177,6 +175,15 @@ async function handle(
     return;
   }
 
+  if (path === "/openapi.json") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    sendJson(response, 200, createApiOpenApiDocument());
+    return;
+  }
+
   if (
     options.token !== undefined &&
     request.headers.authorization !== `Bearer ${options.token}`
@@ -216,16 +223,12 @@ async function handle(
       return;
     }
     const idempotencyKey = decodeURIComponent(reconcileMatch[1] as string);
-    const body = requireObject(
+    const evidence = reconcileRequestSchema.parse(
       await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
     );
     const outcome = await runtime.reconcile({
       idempotencyKey,
-      evidence: {
-        burnTxHash: optionalString(body, "burnTxHash"),
-        attestationHash: optionalString(body, "attestationHash"),
-        mintTxHash: optionalString(body, "mintTxHash"),
-      },
+      evidence,
     });
     sendJson(response, 200, outcome);
     return;
@@ -239,17 +242,13 @@ async function handle(
     }
     const chain = indexMatch[1] as "arc" | "stellar";
     const kind = indexMatch[2] as "burns" | "mints";
-    const body = requireObject(
-      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
+    const rawBody = await readJson(
+      request,
+      options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
     );
 
     if (chain === "arc") {
-      const indexOptions = {
-        network: requiredNetwork(body),
-        fromBlock: requiredBigInt(body, "fromBlock"),
-        toBlock: requiredBigInt(body, "toBlock"),
-        rpcUrl: optionalString(body, "rpcUrl"),
-      };
+      const indexOptions = arcIndexRequestSchema.parse(rawBody);
       const summary =
         kind === "burns"
           ? await runtime.indexArcBurns(indexOptions)
@@ -258,12 +257,7 @@ async function handle(
       return;
     }
 
-    const indexOptions = {
-      network: requiredNetwork(body),
-      startLedger: requiredNumber(body, "startLedger"),
-      endLedger: requiredNumber(body, "endLedger"),
-      rpcUrl: optionalString(body, "rpcUrl"),
-    };
+    const indexOptions = stellarIndexRequestSchema.parse(rawBody);
     const summary =
       kind === "burns"
         ? await runtime.indexStellarBurns(indexOptions)
@@ -280,18 +274,14 @@ async function handle(
     }
     const chain = syncMatch[1] as "arc" | "stellar";
     const kind = syncMatch[2] as "burns" | "mints";
-    const body = requireObject(
-      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
+    const rawBody = await readJson(
+      request,
+      options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
     );
 
     if (chain === "arc") {
       const syncOptions = {
-        network: requiredNetwork(body),
-        startBlock: requiredBigInt(body, "startBlock"),
-        confirmations: requiredNumber(body, "confirmations"),
-        reorgWindow: optionalBigInt(body, "reorgWindow"),
-        rpcUrl: optionalString(body, "rpcUrl"),
-        stream: optionalString(body, "stream"),
+        ...arcSyncRequestSchema.parse(rawBody),
         cursorStore: options.cursorStore,
       };
       const result =
@@ -303,10 +293,7 @@ async function handle(
     }
 
     const syncOptions = {
-      network: requiredNetwork(body),
-      startLedger: requiredNumber(body, "startLedger"),
-      rpcUrl: optionalString(body, "rpcUrl"),
-      stream: optionalString(body, "stream"),
+      ...stellarSyncRequestSchema.parse(rawBody),
       cursorStore: options.cursorStore,
     };
     const result =
@@ -320,6 +307,14 @@ async function handle(
   sendJson(response, 404, { error: "Not found" });
 }
 
+export {
+  API_ROUTES,
+  createApiOpenApiDocument,
+  createStoreOpenApiDocument,
+  STORE_ROUTES,
+  type OpenApiDocument,
+  type RouteSignature,
+};
 export {
   createStoreServer,
   type StoreAddress,

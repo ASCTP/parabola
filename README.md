@@ -361,10 +361,11 @@ const api = createApiServer({
 await api.listen();
 ```
 
-`GET /health` is unauthenticated and returns `{ "status": "ok" }`. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
+`GET /health` and `GET /openapi.json` are unauthenticated. `GET /health` returns `{ "status": "ok" }` and `GET /openapi.json` returns the OpenAPI 3.1.0 description generated from the server's request and response schemas (the store server also exposes its own document at `GET /openapi.json`). Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
 
 | Route | Method | Purpose |
 | --- | --- | --- |
+| `/openapi.json` | `GET` | Read the OpenAPI 3.1.0 description of the HTTP API |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
 | `/transfers/:idempotencyKey/reconcile` | `POST` | Apply `burnTxHash`, `attestationHash`, or `mintTxHash` evidence |
@@ -383,6 +384,8 @@ parabola sync --arc-start-block 1000000 --arc-confirmations 12
 parabola sync --stellar-start-ledger 500000 --watch --interval 15000
 parabola serve --token "$PARABOLA_API_TOKEN" --port 8787
 parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
+parabola openapi --server api
+parabola openapi --server store
 ```
 
 `--json` prints machine-readable output. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`.

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
+- OpenAPI 3.1.0 descriptions for the operations API and remote store server. Both servers validate incoming bodies through shared internal schemas, route requests from the shared route tables, and serve their OpenAPI documents unauthenticated at `GET /openapi.json`. `@asctp/parabola/api` exports `createApiOpenApiDocument()` and `createStoreOpenApiDocument()`, and the CLI adds `parabola openapi [--server api|store]`.
 
 ### Changed
 
