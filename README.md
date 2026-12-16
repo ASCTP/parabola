@@ -407,6 +407,35 @@ logger.log({
 
 The API records `parabola_api_requests_total` and `parabola_api_request_duration_ms` with method, route, and status labels, and can call `onRequest` for every completed request. The store server records `parabola_store_requests_total` and `parabola_store_request_duration_ms` with the same shape. The indexer worker records `parabola_indexer_task_total`, `parabola_indexer_task_duration_ms`, `parabola_indexer_cycle_total`, and `parabola_indexer_cycle_duration_ms`. The webhook dispatcher records `parabola_webhook_enqueued_total`, `parabola_webhook_delivery_attempt_total`, `parabola_webhook_delivery_total`, `parabola_webhook_delivery_duration_ms`, and `parabola_webhook_replay_total`. Pass `metrics` to `createApiServer`, `createStoreServer`, `createIndexerWorker`, or `WebhookDispatcher` to connect a collector.
 
+To export directly through `@opentelemetry/api` without adding an OpenTelemetry runtime dependency to Parabola, pass any OpenTelemetry `Meter` into `createOpenTelemetryMetrics(meter)`:
+
+```typescript
+import { metrics } from "@opentelemetry/api";
+import { createOpenTelemetryMetrics } from "@asctp/parabola/observability";
+
+const otelMetrics = createOpenTelemetryMetrics(
+  metrics.getMeter("@asctp/parabola"),
+);
+```
+
+Each instrument is created once per metric name with its unit, description, and explicit histogram bucket advice (`PARABOLA_METRIC_DEFINITIONS` and `RECOMMENDED_HISTOGRAM_BOUNDARIES`). `gauge()` calls are bridged through an `ObservableGauge` callback reporting the latest recorded value per label set; call `otelMetrics.dispose()` on shutdown to remove observable callbacks.
+
+| Metric | Kind | Unit | Labels | Recommended Histogram Boundaries (ms) |
+| --- | --- | --- | --- | --- |
+| `parabola_api_requests_total` | counter | `{request}` | `method`, `route`, `status` | — |
+| `parabola_api_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000` |
+| `parabola_store_requests_total` | counter | `{request}` | `method`, `route`, `status` | — |
+| `parabola_store_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000` |
+| `parabola_indexer_task_total` | counter | `{task}` | `task`, `status` | — |
+| `parabola_indexer_task_duration_ms` | histogram | `ms` | `task` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000` |
+| `parabola_indexer_cycle_total` | counter | `{cycle}` | `status` | — |
+| `parabola_indexer_cycle_duration_ms` | histogram | `ms` | — | `10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000, 60000` |
+| `parabola_webhook_enqueued_total` | counter | `{delivery}` | `event_type`, `endpoint_id` | — |
+| `parabola_webhook_delivery_attempt_total` | counter | `{attempt}` | `outcome` | — |
+| `parabola_webhook_delivery_total` | counter | `{delivery}` | `outcome` | — |
+| `parabola_webhook_delivery_duration_ms` | histogram | `ms` | `outcome` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000` |
+| `parabola_webhook_replay_total` | counter | `{replay}` | `endpoint_id` | — |
+
 ## Webhooks
 
 `@asctp/parabola/webhooks` delivers transfer events to your own systems with signed payloads, retries, and replay protection. It does not choose an event bus or a public endpoint. It hands you the dispatcher and a delivery store.
