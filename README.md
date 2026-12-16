@@ -371,7 +371,25 @@ await api.listen();
 | `/index/:chain/:kind` | `POST` | Scan an Arc block range or Stellar ledger range for `burns` or `mints` |
 | `/sync/:chain/:kind` | `POST` | Advance a durable cursor for `burns` or `mints` |
 
-Request bodies are JSON objects. Block numbers and ledger numbers accept decimal strings or safe integers, and responses serialize `bigint` values as strings. Invalid input returns `400`, a missing record returns `404`, lease and cursor conflicts return `409`, and unauthenticated operations return `401`.
+Request bodies are JSON objects. Block numbers and ledger numbers accept decimal strings or safe integers, and responses serialize `bigint` values as strings. Invalid input returns `400`, a missing record returns `404`, lease and cursor conflicts return `409`, unauthenticated operations return `401`, and repeated authentication failures return `429` with `Retry-After`.
+
+When `token` is configured on `createApiServer()` or `createStoreServer()`, tokens are compared in constant time via SHA-256 digests (`timingSafeEqual`), short tokens are rejected at startup, and failed attempts are tracked per client address in a bounded table with exponential backoff and temporary blocking. Tokens are never logged; pass `logger` to record `auth.failed` and `auth.blocked` events with the client address and failure counter. Override the defaults through `auth`:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `minTokenLength` | `32` | Minimum configured bearer token length |
+| `maxFailedAttempts` | `5` | Consecutive failures before blocking with `429` |
+| `baseDelayMs` | `100` | Initial backoff delay in ms (doubles per failure) |
+| `maxDelayMs` | `2000` | Maximum per-failure delay in ms |
+| `blockDurationMs` | `300000` | Block window duration in ms (5 minutes) |
+| `failureWindowMs` | `300000` | Window in ms before prior failures expire |
+| `maxTrackedAddresses` | `10000` | Maximum client addresses tracked in memory |
+
+Generate a strong bearer token from the CLI:
+
+```bash
+parabola token generate
+```
 
 The CLI is published as the `parabola` bin:
 

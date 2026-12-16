@@ -1,4 +1,5 @@
 import { createApiServer } from "./api.js";
+import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
@@ -30,6 +31,7 @@ Commands:
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
+  token      Generate strong bearer tokens
 
 Common options:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -71,6 +73,10 @@ store:
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8788)
   --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+
+token generate:
+  --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
+  --json                  Print machine-readable JSON
 `;
 
 interface ParsedArgs {
@@ -513,6 +519,21 @@ async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return await runUntilSignal(server, io);
 }
 
+async function tokenCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  if (parsed.positionals.length !== 1 || parsed.positionals[0] !== "generate") {
+    throw new Error("Usage: parabola token generate [--bytes <n>] [--json]");
+  }
+  assertKnownFlags(parsed, ["bytes", "json"]);
+  const bytes = integerFlag(
+    parsed,
+    "bytes",
+    DEFAULT_GENERATED_TOKEN_BYTES,
+  ) as number;
+  const token = generateAuthToken(bytes);
+  write(io, booleanFlag(parsed, "json") ? json({ token, bytes }) : token);
+  return 0;
+}
+
 async function runUntilSignal(
   server: {
     listen(): Promise<{ url: string }>;
@@ -547,6 +568,9 @@ export async function main(
     if (command === undefined || command === "help" || command === "--help") {
       write(io, USAGE.trimEnd());
       return 0;
+    }
+    if (command === "token") {
+      return await tokenCommand(parsed, io);
     }
     if (parsed.positionals.length > 0) {
       throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
