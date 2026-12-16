@@ -254,6 +254,54 @@ describe("webhook transport contract", () => {
           transports: { "": queue },
         }),
     ).toThrow(WebhookConfigurationError);
+
+    expect(
+      () =>
+        new WebhookEndpointManager(new MemoryWebhookEndpointStore(), {
+          transports: { "": queue },
+        }),
+    ).toThrow(WebhookConfigurationError);
+  });
+
+  it("treats http as registered by default when a manager or validator registry only specifies custom transports", async () => {
+    const queue = new FakeQueueTransport({ outcome: "delivered" });
+    const manager = new WebhookEndpointManager(
+      new MemoryWebhookEndpointStore(),
+      { transports: { queue } },
+    );
+
+    const defaultHttpEndpoint: WebhookEndpoint = {
+      id: "http_default",
+      url: "https://example.com/webhooks/default",
+      secret: SECRET,
+    };
+    const explicitHttpEndpoint: WebhookEndpoint = {
+      id: "http_explicit",
+      url: "https://example.com/webhooks/explicit",
+      secret: SECRET,
+      transport: "http",
+    };
+
+    await expect(manager.create(defaultHttpEndpoint)).resolves.toEqual(
+      defaultHttpEndpoint,
+    );
+    await expect(manager.create(explicitHttpEndpoint)).resolves.toEqual(
+      explicitHttpEndpoint,
+    );
+    await expect(manager.create(queueEndpoint())).resolves.toEqual(
+      queueEndpoint(),
+    );
+    await expect(
+      manager.create({
+        id: "http_bad_scheme",
+        url: "ftp://example.com/hook",
+        secret: SECRET,
+      }),
+    ).rejects.toThrow(/http or https/);
+
+    expect(() =>
+      assertWebhookEndpoint(defaultHttpEndpoint, { transports: { queue } }),
+    ).not.toThrow();
   });
 
   it("classifies HTTP statuses and Retry-After dates in HttpWebhookTransport", async () => {

@@ -1,6 +1,7 @@
 import type {
   WebhookEndpoint,
   WebhookEndpointStore,
+  WebhookTransport,
   WebhookTransportRegistry,
 } from "./contracts.js";
 import {
@@ -8,12 +9,32 @@ import {
   assertWebhookEndpoints,
 } from "./endpoint-validation.js";
 import {
+  WebhookConfigurationError,
   WebhookEndpointConflictError,
   WebhookEndpointNotFoundError,
 } from "./errors.js";
+import { defaultWebhookTransports } from "./http-transport.js";
 
 export interface WebhookEndpointManagerOptions {
   transports?: WebhookTransportRegistry;
+}
+
+function resolveManagerTransports(
+  transports?: WebhookTransportRegistry,
+): WebhookTransportRegistry | undefined {
+  if (!transports) {
+    return undefined;
+  }
+  const registry: Record<string, WebhookTransport> = defaultWebhookTransports();
+  for (const [key, transport] of Object.entries(transports)) {
+    if (key.trim() === "" || typeof transport?.deliver !== "function") {
+      throw new WebhookConfigurationError(
+        `Webhook transport ${key || "<empty>"} must provide a deliver function`,
+      );
+    }
+    registry[key] = transport;
+  }
+  return registry;
 }
 
 export class WebhookEndpointManager {
@@ -23,7 +44,7 @@ export class WebhookEndpointManager {
     private readonly store: WebhookEndpointStore,
     options: WebhookEndpointManagerOptions = {},
   ) {
-    this.transports = options.transports;
+    this.transports = resolveManagerTransports(options.transports);
   }
 
   async list(): Promise<WebhookEndpoint[]> {

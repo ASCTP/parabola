@@ -35,6 +35,10 @@ export function assertWebhookEndpoint(
   if (options.transports) {
     const transport = options.transports[transportName];
     if (!transport) {
+      if (transportName === DEFAULT_WEBHOOK_TRANSPORT) {
+        assertHttpWebhookDestination(endpoint.url, endpoint.id);
+        return;
+      }
       throw new WebhookConfigurationError(
         `Webhook transport ${transportName} is not registered`,
         endpoint.id,
