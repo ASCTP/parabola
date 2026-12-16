@@ -135,6 +135,10 @@ export const RECOMMENDED_HISTOGRAM_BOUNDARIES = {
   webhookDeliveryDurationMs: [
     5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000,
   ],
+  transferDurationMs: [
+    1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000, 600_000,
+    1_800_000,
+  ],
 } as const;
 
 export const PARABOLA_METRIC_DEFINITIONS: Readonly<
@@ -237,6 +241,44 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     unit: "{replay}",
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
+  },
+  parabola_transfers_total: {
+    name: "parabola_transfers_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description:
+      "Total cross-chain transfers recorded by route, speed, and outcome.",
+    labels: ["from", "to", "speed", "outcome"],
+  },
+  parabola_transfer_duration_ms: {
+    name: "parabola_transfer_duration_ms",
+    kind: "histogram",
+    unit: "ms",
+    description: "End-to-end duration of cross-chain transfers.",
+    labels: ["from", "to", "speed", "outcome"],
+    boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.transferDurationMs,
+  },
+  parabola_transfers_in_phase: {
+    name: "parabola_transfers_in_phase",
+    kind: "gauge",
+    unit: "{transfer}",
+    description: "Current number of active transfers in each lifecycle phase.",
+    labels: ["phase"],
+  },
+  parabola_transfers_stuck: {
+    name: "parabola_transfers_stuck",
+    kind: "gauge",
+    unit: "{transfer}",
+    description:
+      "Current number of transfers exceeding the stuck threshold per phase.",
+    labels: ["phase"],
+  },
+  parabola_indexer_lag_blocks: {
+    name: "parabola_indexer_lag_blocks",
+    kind: "gauge",
+    unit: "{block}",
+    description: "Blocks or ledgers behind chain head for each indexer stream.",
+    labels: ["chain", "stream"],
   },
 };
 
@@ -434,3 +476,5 @@ export class MemoryLogger implements SettlementLogger {
     this.records.length = 0;
   }
 }
+
+export * from "./observability-assets.js";

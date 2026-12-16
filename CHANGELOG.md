@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Importable Grafana dashboards, Prometheus alert rules, and a local Docker Compose observability stack under `deploy/observability/`. Typed dashboard and alert definitions (`PARABOLA_GRAFANA_DASHBOARDS`, `PARABOLA_PROMETHEUS_ALERT_RULES`, `validateObservabilityAssets()`, `extractPromqlMetricNames()`, `renderGrafanaDashboardJson()`, `renderPrometheusAlertRulesYaml()`) are exported from `@asctp/parabola/observability`, generated via `pnpm generate:observability`, and validated against `PARABOLA_METRIC_DEFINITIONS` and `promtool` in CI.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
