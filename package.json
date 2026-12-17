@@ -80,6 +80,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:load": "node scripts/run-load-tests.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint",
     "format": "biome format --write",
