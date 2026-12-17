@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Bulk stale transfer reconciler across `@asctp/parabola/execution`, `@asctp/parabola/runtime`, `@asctp/parabola/observability`, and CLI. Added `reconcileStale(store, options)` with bounded concurrency, shared rate limiting, lease skipping, per-record fault isolation, `onProgress` callbacks, `parabola_reconcile_stale_records_total` and `parabola_reconcile_stale_sweep_duration_ms` metrics, optional `staleReconcile` worker task in `createIndexerWorker()`, `parabola reconcile --stale` CLI mode, and documentation in `docs/STALE_RECONCILER.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

@@ -46,6 +46,7 @@ export {
   type IndexerTaskName,
   type IndexerWorker,
   type IndexerWorkerOptions,
+  type StaleReconcileWorkerOptions,
   type StellarWorkerStreamOptions,
   type WorkerCycleResult,
   type WorkerTaskResult,

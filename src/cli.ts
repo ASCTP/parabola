@@ -1,6 +1,7 @@
 import { createApiServer } from "./api.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import { reconcileStale } from "./execution/stale-reconciler.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
 import type { ChainId, Network } from "./types.js";
@@ -37,10 +38,15 @@ Common options:
   --json                  Print machine-readable JSON
 
 reconcile:
-  --key <idempotencyKey>  Required
+  --key <idempotencyKey>  Required unless --stale is set
   --burn-tx <hash>
   --attestation <hash>
   --mint-tx <hash>
+  --stale                 Sweep stale non-terminal records in bulk
+  --stale-after <ms>      Minimum age before a record is stale (default: 300000)
+  --concurrency <n>       Max concurrent reconciliations for --stale (default: 4)
+  --rate-limit <n>        Max reconciliations per second for --stale (default: 10)
+  --limit <n>             Maximum candidate records to sweep with --stale
 
 resolve:
   --from <arc|stellar>    Required
@@ -288,8 +294,37 @@ async function reconcileCommand(
     "burn-tx",
     "attestation",
     "mint-tx",
+    "stale",
+    "stale-after",
+    "concurrency",
+    "rate-limit",
+    "limit",
     "json",
   ]);
+
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const runtime = createSettlementRuntime(store);
+
+  if (booleanFlag(parsed, "stale")) {
+    const summary = await reconcileStale(store, {
+      staleAfterMs: integerFlag(parsed, "stale-after"),
+      concurrency: integerFlag(parsed, "concurrency"),
+      rateLimitPerSecond: integerFlag(parsed, "rate-limit"),
+      limit: integerFlag(parsed, "limit"),
+    });
+    if (booleanFlag(parsed, "json")) {
+      write(io, json(summary));
+      return summary.failed > 0 ? 1 : 0;
+    }
+    write(
+      io,
+      `scanned: ${summary.scanned}, repaired: ${summary.repaired}, unchanged: ${summary.unchanged}, skipped: ${summary.skipped}, failed: ${summary.failed}`,
+    );
+    return summary.failed > 0 ? 1 : 0;
+  }
+
   const idempotencyKey = requiredStringFlag(parsed, "key");
   const evidence = {
     burnTxHash: stringFlag(parsed, "burn-tx"),
@@ -306,10 +341,6 @@ async function reconcileCommand(
     );
   }
 
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
-  const runtime = createSettlementRuntime(store);
   const outcome = await runtime.reconcile({ idempotencyKey, evidence });
 
   if (booleanFlag(parsed, "json")) {
