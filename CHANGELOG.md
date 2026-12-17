@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Performance benchmark suite (`pnpm bench`, `scripts/bench.mjs`) covering memory and file stores, CCTP message and Stellar forward-hook decoding, webhook signing/verification, record JSON round-trip, and memory-backed API reads, plus baseline regression comparison (`pnpm bench:compare`, `scripts/bench-compare.mjs`), CI workflow (`.github/workflows/benchmarks.yml`), and documentation (`docs/BENCHMARKS.md`).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
