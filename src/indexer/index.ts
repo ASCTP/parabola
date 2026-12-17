@@ -21,6 +21,14 @@ export {
   type IndexerCursor,
   type IndexerCursorStore,
 } from "./cursor.js";
+export {
+  CursorHistoryManager,
+  CursorRewindError,
+  DEFAULT_CURSOR_HISTORY_LIMIT,
+  type CursorHistoryEntry,
+  type CursorHistoryManagerOptions,
+  type CursorRewindOptions,
+} from "./cursor-history.js";
 export { RemoteIndexerCursorStore } from "./remote-cursor-store.js";
 export {
   RemoteStoreError,
