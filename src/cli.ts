@@ -4,6 +4,7 @@ import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
 import type { ChainId, Network } from "./types.js";
+import { loadWatchSnapshot, runWatch } from "./watch.js";
 import {
   createIndexerWorker,
   type ArcWorkerStreamOptions,
@@ -25,6 +26,7 @@ const USAGE = `Usage: parabola <command> [options]
 
 Commands:
   list       List stored transfer records
+  watch      Live terminal dashboard of transfers and indexer status
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
   sync       Advance indexer cursors once or continuously
@@ -41,6 +43,10 @@ reconcile:
   --burn-tx <hash>
   --attestation <hash>
   --mint-tx <hash>
+
+watch:
+  --interval <ms>         Refresh interval (default: 2000)
+  --allow-reconcile       Allow triggering reconcile with 'r' key
 
 resolve:
   --from <arc|stellar>    Required
@@ -276,6 +282,43 @@ async function listCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     );
   }
   return 0;
+}
+
+async function watchCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertKnownFlags(parsed, [
+    "store-dir",
+    "interval",
+    "allow-reconcile",
+    "json",
+  ]);
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const runtime = createSettlementRuntime(store);
+
+  if (booleanFlag(parsed, "json")) {
+    const snapshot = await loadWatchSnapshot(store);
+    write(io, json(snapshot));
+    return 0;
+  }
+
+  return await runWatch({
+    loadSnapshot: () => loadWatchSnapshot(store),
+    intervalMs: integerFlag(parsed, "interval", 2_000),
+    allowReconcile: booleanFlag(parsed, "allow-reconcile"),
+    stdout: io.stdout,
+    onReconcile: async (record) => {
+      const outcome = await runtime.reconcile({
+        idempotencyKey: record.idempotencyKey,
+        evidence: {
+          burnTxHash: record.burnTxHash,
+          attestationHash: record.attestationHash,
+          mintTxHash: record.mintTxHash,
+        },
+      });
+      return `${outcome.record.idempotencyKey}: ${outcome.record.phase} (${outcome.changed ? "changed" : "unchanged"})`;
+    },
+  });
 }
 
 async function reconcileCommand(
@@ -555,6 +598,8 @@ export async function main(
     switch (command) {
       case "list":
         return await listCommand(parsed, io);
+      case "watch":
+        return await watchCommand(parsed, io);
       case "reconcile":
         return await reconcileCommand(parsed, io);
       case "resolve":
