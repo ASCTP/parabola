@@ -4,6 +4,12 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import {
+  authorizeHttpRequest,
+  requiredScopeForMethod,
+  resolveAuthenticator,
+  type Authenticator,
+} from "./auth.js";
 import type { TransferRecord, TransferStore } from "./execution/contracts.js";
 import {
   InvalidIdempotencyKeyError,
@@ -38,6 +44,7 @@ export interface StoreServerOptions {
   host?: string;
   port?: number;
   token?: string;
+  authenticator?: Authenticator;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
   onRequest?: (event: StoreRequestEvent) => void;
@@ -163,6 +170,7 @@ async function handle(
   request: IncomingMessage,
   response: ServerResponse,
   options: StoreServerOptions,
+  authenticator: Authenticator | undefined,
 ): Promise<void> {
   const path = requestPath(request);
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
@@ -176,11 +184,13 @@ async function handle(
     return;
   }
 
-  if (
-    options.token !== undefined &&
-    request.headers.authorization !== `Bearer ${options.token}`
-  ) {
-    sendJson(response, 401, { error: "Unauthorized" });
+  const caller = await authorizeHttpRequest(
+    request,
+    response,
+    authenticator,
+    requiredScopeForMethod(request.method),
+  );
+  if (!caller) {
     return;
   }
 
@@ -329,6 +339,7 @@ async function handle(
 }
 
 export function createStoreServer(options: StoreServerOptions): StoreServer {
+  const authenticator = resolveAuthenticator(options);
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
 
@@ -357,17 +368,20 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
+    void handle(request, response, options, authenticator).then(
+      observe,
+      (error) => {
+        if (response.headersSent) {
+          response.destroy();
+          observe();
+          return;
+        }
+        sendJson(response, statusFor(error), {
+          error: messageFor(error),
+        });
         observe();
-        return;
-      }
-      sendJson(response, statusFor(error), {
-        error: messageFor(error),
-      });
-      observe();
-    });
+      },
+    );
   });
 
   return {

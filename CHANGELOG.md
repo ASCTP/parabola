@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- JWT bearer authentication with JWKS caching, key rotation, and scope enforcement (`parabola:read` and `parabola:operate`) for the HTTP operations API and remote store server. Added `JwtAuthenticator`, `createJwtAuthenticator()`, `StaticTokenAuthenticator`, `CompositeAuthenticator`, and `Authenticator` contract in `@asctp/parabola/api` using `node:crypto` with zero new runtime dependencies, `WWW-Authenticate` headers on 401/403 responses, `--jwt-issuer` / `--jwt-audience` / `--jwks-uri` CLI flags on `serve` and `store`, and documentation in `docs/AUTH.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
