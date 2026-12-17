@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Configurable adapter validators, a shared chain adapter test kit, and a Solana devnet live probe in `@asctp/parabola/conformance`. `assertChainAdapterConforms()`, `assertSettlementDependenciesConform()`, and `probeChainAdapter()` now accept `ChainAdapterValidators` hooks (`validateChain`, `validateTransactionHash`, `validateRecipient`) and custom chain sets so non-EVM adapters can declare their own formats. Exported presets (`arcAdapterValidators`, `stellarAdapterValidators`, `solanaAdapterValidators`) and format helpers (`createAllowedChainsValidator`, `isEvmAddress`, `isEvmTransactionHash`, `isStellarAddress`, `isStellarTransactionHash`, `isSolanaAddress`, `isSolanaTransactionSignature`, `isNonEmptyString`), `runChainAdapterTestKit()`, and `probeSolanaDevnet()` (which skips with a clear message when `SOLANA_PRIVATE_KEY` or `SOLANA_RPC_URL` is unset).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
