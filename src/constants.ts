@@ -44,6 +44,10 @@ export const STELLAR_TESTNET = {
   cctpForwarder: "CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ",
   usdc: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
   usdcDecimals: 7,
+  // The classic asset behind `usdc`: a trustline names this code and issuer. Its Stellar Asset
+  // Contract id is `usdc` (checked in tests).
+  usdcCode: "USDC",
+  usdcIssuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
 } as const;
 
 export const STELLAR_MAINNET = {
@@ -58,6 +62,8 @@ export const STELLAR_MAINNET = {
   cctpForwarder: "CBZL2IH7F6BIDAA3WBNXYKIXSATJGMSW7K5P5MJ6STX5RXN47TZJDF5T",
   usdc: "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
   usdcDecimals: 7,
+  usdcCode: "USDC",
+  usdcIssuer: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 } as const;
 
 export type ArcConfig = typeof ARC_TESTNET | typeof ARC_MAINNET;

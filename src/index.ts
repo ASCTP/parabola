@@ -6,6 +6,16 @@ export { decodeStellarForwardHook } from "./utils/encoding.js";
 export { decimalsForChain } from "./utils/amount.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
+export {
+  buildStellarTrustlineTransaction,
+  InsufficientXlmForTrustlineError,
+  StellarAccountNotFoundError,
+  STELLAR_BASE_RESERVE_STROOPS,
+} from "./chains/stellar-trustline.js";
+export type {
+  BuildStellarTrustlineOptions,
+  StellarTrustlineTransaction,
+} from "./chains/stellar-trustline.js";
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
 // structurally similar but distinct Keypair types, which the compiler cannot reconcile and

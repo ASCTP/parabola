@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `buildStellarTrustlineTransaction(recipient, network?, { rpcUrl? })` builds the unsigned `changeTrust` transaction a Stellar recipient signs to receive USDC, for the network's classic USDC asset (whose Stellar Asset Contract is the configured USDC contract). It returns `{ status: "exists" }` when the trustline is already there, and throws `StellarAccountNotFoundError` for an account that does not exist or `InsufficientXlmForTrustlineError`, with the shortfall, when the account cannot hold the extra reserve plus the fee. `STELLAR_TESTNET` and `STELLAR_MAINNET` gain `usdcCode` and `usdcIssuer`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
