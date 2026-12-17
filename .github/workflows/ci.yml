@@ -38,6 +38,40 @@ jobs:
       - run: pnpm build
       - run: npm pack --dry-run
 
+  postgres-store:
+    name: PostgreSQL Transfer Store (Postgres 16)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: parabola_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install pg driver in temporary directory for integration test
+        run: npm install --no-save --prefix /tmp/pg-driver pg
+      - name: Run PostgreSQL transfer store suite
+        env:
+          DATABASE_URL: postgres://postgres:postgres@localhost:5432/parabola_test
+          NODE_PATH: /tmp/pg-driver/node_modules
+        run: pnpm vitest run tests/postgres/transfer-store.test.ts
+
   docs:
     name: Build documentation site
     runs-on: ubuntu-latest
