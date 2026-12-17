@@ -12,6 +12,13 @@ import {
   TransferNotFoundError,
 } from "./execution/errors.js";
 import {
+  applyServerHardening,
+  enforceRequestGuards,
+  normalizeRequestPath,
+  resolveHttpLimits,
+  type HttpServerLimits,
+} from "./http-hardening.js";
+import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   readJson,
@@ -39,6 +46,7 @@ export interface StoreServerOptions {
   port?: number;
   token?: string;
   maxBodyBytes?: number;
+  limits?: HttpServerLimits;
   metrics?: SettlementMetrics;
   onRequest?: (event: StoreRequestEvent) => void;
 }
@@ -163,8 +171,12 @@ async function handle(
   request: IncomingMessage,
   response: ServerResponse,
   options: StoreServerOptions,
+  limits: Required<HttpServerLimits>,
 ): Promise<void> {
-  const path = requestPath(request);
+  if (!enforceRequestGuards(request, response, limits)) {
+    return;
+  }
+  const path = normalizeRequestPath(request.url);
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
 
   if (path === "/health") {
@@ -329,46 +341,52 @@ async function handle(
 }
 
 export function createStoreServer(options: StoreServerOptions): StoreServer {
+  const limits = resolveHttpLimits(options.limits);
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
 
-  const server = createServer((request, response) => {
-    const startedAt = Date.now();
-    const method = request.method ?? "GET";
-    const route = routeFor(requestPath(request));
+  const server = createServer(
+    { maxHeaderSize: limits.maxHeaderSize },
+    (request, response) => {
+      const startedAt = Date.now();
+      const method = request.method ?? "GET";
+      const route = routeFor(requestPath(request));
 
-    const observe = () => {
-      const status = response.statusCode;
-      const durationMs = Date.now() - startedAt;
-      options.metrics?.counter("parabola_store_requests_total", 1, {
-        method,
-        route,
-        status: String(status),
-      });
-      options.metrics?.histogram(
-        "parabola_store_request_duration_ms",
-        durationMs,
-        {
+      const observe = () => {
+        const status = response.statusCode;
+        const durationMs = Date.now() - startedAt;
+        options.metrics?.counter("parabola_store_requests_total", 1, {
           method,
           route,
           status: String(status),
-        },
-      );
-      options.onRequest?.({ method, route, status, durationMs });
-    };
+        });
+        options.metrics?.histogram(
+          "parabola_store_request_duration_ms",
+          durationMs,
+          {
+            method,
+            route,
+            status: String(status),
+          },
+        );
+        options.onRequest?.({ method, route, status, durationMs });
+      };
 
-    void handle(request, response, options).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
+      void handle(request, response, options, limits).then(observe, (error) => {
+        if (response.headersSent) {
+          response.destroy();
+          observe();
+          return;
+        }
+        sendJson(response, statusFor(error), {
+          error: messageFor(error),
+        });
         observe();
-        return;
-      }
-      sendJson(response, statusFor(error), {
-        error: messageFor(error),
       });
-      observe();
-    });
-  });
+    },
+  );
+
+  applyServerHardening(server, limits);
 
   return {
     server,

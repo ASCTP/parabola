@@ -6,6 +6,13 @@ import {
 } from "node:http";
 import type { TransferStore } from "./execution/contracts.js";
 import {
+  applyServerHardening,
+  enforceRequestGuards,
+  normalizeRequestPath,
+  resolveHttpLimits,
+  type HttpServerLimits,
+} from "./http-hardening.js";
+import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   optionalBigInt,
@@ -65,6 +72,7 @@ export interface ApiServerOptions {
   port?: number;
   token?: string;
   maxBodyBytes?: number;
+  limits?: HttpServerLimits;
   metrics?: SettlementMetrics;
   onRequest?: (event: ApiRequestEvent) => void;
 }
@@ -161,12 +169,12 @@ async function handle(
   response: ServerResponse,
   options: ApiServerOptions,
   runtime: ApiRuntime,
+  limits: Required<HttpServerLimits>,
 ): Promise<void> {
-  const url = new URL(
-    request.url ?? "/",
-    `http://${request.headers.host ?? "localhost"}`,
-  );
-  const path = url.pathname;
+  if (!enforceRequestGuards(request, response, limits)) {
+    return;
+  }
+  const path = normalizeRequestPath(request.url);
 
   if (path === "/health") {
     if (request.method !== "GET") {
@@ -321,6 +329,12 @@ async function handle(
 }
 
 export {
+  DEFAULT_HTTP_LIMITS,
+  normalizeRequestPath,
+  resolveHttpLimits,
+  type HttpServerLimits,
+} from "./http-hardening.js";
+export {
   createStoreServer,
   type StoreAddress,
   type StoreRequestEvent,
@@ -330,44 +344,53 @@ export {
 
 export function createApiServer(options: ApiServerOptions): ApiServer {
   const runtime = options.runtime ?? createSettlementRuntime(options.store);
+  const limits = resolveHttpLimits(options.limits);
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
 
-  const server = createServer((request, response) => {
-    const startedAt = Date.now();
-    const method = request.method ?? "GET";
-    const route = routeFor(requestPath(request));
+  const server = createServer(
+    { maxHeaderSize: limits.maxHeaderSize },
+    (request, response) => {
+      const startedAt = Date.now();
+      const method = request.method ?? "GET";
+      const route = routeFor(requestPath(request));
 
-    const observe = () => {
-      const status = response.statusCode;
-      const durationMs = Date.now() - startedAt;
-      options.metrics?.counter("parabola_api_requests_total", 1, {
-        method,
-        route,
-        status: String(status),
-      });
-      options.metrics?.histogram(
-        "parabola_api_request_duration_ms",
-        durationMs,
-        {
+      const observe = () => {
+        const status = response.statusCode;
+        const durationMs = Date.now() - startedAt;
+        options.metrics?.counter("parabola_api_requests_total", 1, {
           method,
           route,
           status: String(status),
+        });
+        options.metrics?.histogram(
+          "parabola_api_request_duration_ms",
+          durationMs,
+          {
+            method,
+            route,
+            status: String(status),
+          },
+        );
+        options.onRequest?.({ method, route, status, durationMs });
+      };
+
+      void handle(request, response, options, runtime, limits).then(
+        observe,
+        (error) => {
+          if (response.headersSent) {
+            response.destroy();
+            observe();
+            return;
+          }
+          sendJson(response, statusFor(error), { error: messageFor(error) });
+          observe();
         },
       );
-      options.onRequest?.({ method, route, status, durationMs });
-    };
+    },
+  );
 
-    void handle(request, response, options, runtime).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
-        observe();
-        return;
-      }
-      sendJson(response, statusFor(error), { error: messageFor(error) });
-      observe();
-    });
-  });
+  applyServerHardening(server, limits);
 
   return {
     server,
