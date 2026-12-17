@@ -512,6 +512,20 @@ if (failed[0]) {
 }
 ```
 
+Operators can also manage endpoints and dead letters directly through the HTTP API (`/webhooks/endpoints`, `/webhooks/endpoints/:id/{enable,disable,rotate,test,redeliver}`, `/webhooks/deliveries/failed`, `/webhooks/deliveries/:id/redeliver`, documented in `GET /openapi.json`) or the CLI:
+
+```bash
+parabola webhooks add --id orders --url https://example.com/hooks --events transfer.minted,transfer.failed
+parabola webhooks list
+parabola webhooks rotate --id orders
+parabola webhooks test --id orders
+parabola webhooks failed --endpoint-id orders
+parabola webhooks redeliver --endpoint-id orders
+parabola webhooks remove --id orders
+```
+
+Signing secrets are returned in plaintext only when an endpoint is created or rotated, and are masked in all subsequent list, get, and audit log outputs. Endpoint validation rejects unsafe destinations (credentials in URLs, localhost, loopback, and private/link-local IP ranges) by default.
+
 ## Provider conformance
 
 `@asctp/parabola/conformance` ships the checks a custom `ChainAdapter` or complete `SettlementDependencies` implementation must pass.
@@ -609,7 +623,7 @@ This section collects what an integrator needs to know before running Parabola i
 
 - **The file stores coordinate one host.** `FileTransferStore` and `FileIndexerCursorStore` suit a single machine. For several hosts, run `createStoreServer()` and point workers at it with `RemoteTransferStore` and `RemoteIndexerCursorStore`. The server is the lease authority for its store, so run one server per store.
 - **The HTTP API and store server are operator surfaces.** They have optional bearer-token authentication. Per-route authorization, rate limiting, and TLS termination belong to your ingress and identity layer, so place them behind it before exposing them beyond a trusted network.
-- **Webhook delivery is at least once.** The dispatcher retries transient failures, so a receiver can see the same event more than once and must verify the signature and deduplicate on the event id. `FileWebhookEndpointStore` and `FileWebhookDeliveryStore` coordinate one host, so use shared stores when several dispatchers run. Failed deliveries are inspected and replayed with `WebhookEndpointManager`, `listFailed()`, and `redeliver()` from your own operator path.
+- **Webhook delivery is at least once.** The dispatcher retries transient failures, so a receiver can see the same event more than once and must verify the signature and deduplicate on the event id. `FileWebhookEndpointStore` and `FileWebhookDeliveryStore` coordinate one host, so use shared stores when several dispatchers run. Endpoints and failed deliveries can be managed through the HTTP API (`/webhooks/...`) or the `parabola webhooks` CLI (`list`, `add`, `remove`, `rotate`, `failed`, `redeliver`, `test`).
 - **Metrics and logging connect to your own stack.** `SettlementMetrics` and `SettlementLogger` are contracts. `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` cover tests and structured stdout, and your Prometheus, OpenTelemetry, or log pipeline plugs in through the same contracts.
 - **The npm package contains `dist/`, this README, and the license.** [INTEGRATION.md](https://github.com/ASCTP/parabola/blob/main/INTEGRATION.md) and [ARCHITECTURE.md](https://github.com/ASCTP/parabola/blob/main/ARCHITECTURE.md) are in the repository.
 

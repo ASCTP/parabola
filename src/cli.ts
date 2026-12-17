@@ -4,6 +4,16 @@ import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
 import type { ChainId, Network } from "./types.js";
+import { WebhookDispatcher } from "./webhooks/dispatcher.js";
+import { FileWebhookEndpointStore } from "./webhooks/endpoint-file-store.js";
+import { WebhookEndpointManager } from "./webhooks/endpoint-manager.js";
+import { WebhookEndpointNotFoundError } from "./webhooks/errors.js";
+import { FileWebhookDeliveryStore } from "./webhooks/file-store.js";
+import {
+  generateWebhookSecret,
+  maskWebhookEndpoint,
+  sendWebhookTestEvent,
+} from "./webhooks/test-event.js";
 import {
   createIndexerWorker,
   type ArcWorkerStreamOptions,
@@ -14,10 +24,13 @@ import {
 export interface CliIo {
   stdout: { write(chunk: string): unknown };
   stderr: { write(chunk: string): unknown };
+  fetch?: import("./webhooks/contracts.js").WebhookFetch;
 }
 
 const DEFAULT_STORE_DIR = ".parabola/transfers";
 const DEFAULT_CURSOR_DIR = ".parabola/cursors";
+const DEFAULT_WEBHOOK_ENDPOINTS_DIR = ".parabola/webhook-endpoints";
+const DEFAULT_WEBHOOK_DELIVERIES_DIR = ".parabola/webhook-deliveries";
 const DEFAULT_ARC_CONFIRMATIONS = 12;
 const DEFAULT_INTERVAL_MS = 15_000;
 
@@ -30,6 +43,7 @@ Commands:
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
+  webhooks   Manage webhook endpoints and failed deliveries
 
 Common options:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -60,10 +74,12 @@ sync:
   --interval <ms>         Watch interval (default: ${DEFAULT_INTERVAL_MS})
 
 serve:
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --host <name>           Bind address (default: 127.0.0.1)
-  --port <n>              Bind port (default: 8787)
-  --token <value>         Bearer token, or set PARABOLA_API_TOKEN
+  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --webhook-endpoints-dir <path>  Webhook endpoints directory (default: ${DEFAULT_WEBHOOK_ENDPOINTS_DIR})
+  --webhook-deliveries-dir <path> Webhook deliveries directory (default: ${DEFAULT_WEBHOOK_DELIVERIES_DIR})
+  --host <name>                   Bind address (default: 127.0.0.1)
+  --port <n>                      Bind port (default: 8787)
+  --token <value>                 Bearer token, or set PARABOLA_API_TOKEN
 
 store:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -71,6 +87,19 @@ store:
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8788)
   --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+
+webhooks <list|add|remove|rotate|failed|redeliver|test>:
+  --endpoints-dir <path>  Webhook endpoints directory (default: ${DEFAULT_WEBHOOK_ENDPOINTS_DIR})
+  --deliveries-dir <path> Webhook deliveries directory (default: ${DEFAULT_WEBHOOK_DELIVERIES_DIR})
+  --id <id>               Endpoint id (add, remove, rotate, test)
+  --url <url>             Endpoint URL (add)
+  --secret <value>        Signing secret (add, rotate; generated if omitted)
+  --events <csv>          Comma-separated event types (add)
+  --enabled / --no-enabled  Initial enabled state (add)
+  --endpoint-id <id>      Filter or target endpoint id (failed, redeliver)
+  --delivery-id <id>      Target delivery id (redeliver)
+  --limit <n>             Maximum failed deliveries to list (failed)
+  --timeout-ms <ms>       Test request timeout in ms (test)
 `;
 
 interface ParsedArgs {
@@ -468,6 +497,8 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "webhook-endpoints-dir",
+    "webhook-deliveries-dir",
     "host",
     "port",
     "token",
@@ -479,9 +510,25 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const cursorStore = new FileIndexerCursorStore(
     stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
   );
+  const webhookEndpointStore = new FileWebhookEndpointStore(
+    stringFlag(
+      parsed,
+      "webhook-endpoints-dir",
+      DEFAULT_WEBHOOK_ENDPOINTS_DIR,
+    ) as string,
+  );
+  const webhookDeliveryStore = new FileWebhookDeliveryStore(
+    stringFlag(
+      parsed,
+      "webhook-deliveries-dir",
+      DEFAULT_WEBHOOK_DELIVERIES_DIR,
+    ) as string,
+  );
   const api = createApiServer({
     store,
     cursorStore,
+    webhookEndpointStore,
+    webhookDeliveryStore,
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
@@ -536,18 +583,305 @@ async function runUntilSignal(
   return 0;
 }
 
+function parseEventsFlag(parsed: ParsedArgs): string[] | undefined {
+  const raw = stringFlag(parsed, "events");
+  if (raw === undefined) {
+    return undefined;
+  }
+  const events = raw
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry !== "");
+  if (events.length === 0) {
+    throw new Error("Option --events must list at least one event type");
+  }
+  return events;
+}
+
+async function webhooksCommand(argv: string[], io: CliIo): Promise<number> {
+  const [subcommand, ...rest] = argv;
+  if (!subcommand) {
+    throw new Error(
+      "Missing webhooks subcommand (list, add, remove, rotate, failed, redeliver, test)",
+    );
+  }
+  const parsed = parseArgs(rest);
+  if (parsed.positionals.length > 0) {
+    throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
+  }
+
+  const endpointsDir = () =>
+    stringFlag(
+      parsed,
+      "endpoints-dir",
+      DEFAULT_WEBHOOK_ENDPOINTS_DIR,
+    ) as string;
+  const deliveriesDir = () =>
+    stringFlag(
+      parsed,
+      "deliveries-dir",
+      DEFAULT_WEBHOOK_DELIVERIES_DIR,
+    ) as string;
+
+  switch (subcommand) {
+    case "list": {
+      assertKnownFlags(parsed, ["endpoints-dir", "json"]);
+      const manager = new WebhookEndpointManager(
+        new FileWebhookEndpointStore(endpointsDir()),
+      );
+      const endpoints = (await manager.list()).map(maskWebhookEndpoint);
+      if (booleanFlag(parsed, "json")) {
+        write(io, json(endpoints));
+        return 0;
+      }
+      if (endpoints.length === 0) {
+        write(io, "No webhook endpoints.");
+        return 0;
+      }
+      write(io, "ID\tURL\tENABLED\tEVENTS");
+      for (const endpoint of endpoints) {
+        write(
+          io,
+          [
+            endpoint.id,
+            endpoint.url,
+            endpoint.enabled ? "yes" : "no",
+            endpoint.events ? endpoint.events.join(",") : "*",
+          ].join("\t"),
+        );
+      }
+      return 0;
+    }
+
+    case "add": {
+      assertKnownFlags(parsed, [
+        "endpoints-dir",
+        "id",
+        "url",
+        "secret",
+        "events",
+        "enabled",
+        "json",
+      ]);
+      const manager = new WebhookEndpointManager(
+        new FileWebhookEndpointStore(endpointsDir()),
+      );
+      const events = parseEventsFlag(parsed);
+      const created = await manager.create({
+        id: requiredStringFlag(parsed, "id"),
+        url: requiredStringFlag(parsed, "url"),
+        secret: stringFlag(parsed, "secret") ?? generateWebhookSecret(),
+        ...(events !== undefined ? { events } : {}),
+        enabled: booleanFlag(parsed, "enabled", true),
+      });
+      if (booleanFlag(parsed, "json")) {
+        write(io, json({ ...created, enabled: created.enabled ?? true }));
+        return 0;
+      }
+      write(io, `Added webhook endpoint ${created.id} (${created.url})`);
+      write(io, `secret: ${created.secret}`);
+      return 0;
+    }
+
+    case "remove": {
+      assertKnownFlags(parsed, ["endpoints-dir", "id", "json"]);
+      const id = requiredStringFlag(parsed, "id");
+      const manager = new WebhookEndpointManager(
+        new FileWebhookEndpointStore(endpointsDir()),
+      );
+      await manager.remove(id);
+      if (booleanFlag(parsed, "json")) {
+        write(io, json({ deleted: true, id }));
+        return 0;
+      }
+      write(io, `Removed webhook endpoint ${id}`);
+      return 0;
+    }
+
+    case "rotate": {
+      assertKnownFlags(parsed, ["endpoints-dir", "id", "secret", "json"]);
+      const id = requiredStringFlag(parsed, "id");
+      const manager = new WebhookEndpointManager(
+        new FileWebhookEndpointStore(endpointsDir()),
+      );
+      const existing = await manager.get(id);
+      if (!existing) {
+        throw new WebhookEndpointNotFoundError(id);
+      }
+      const updated = await manager.update({
+        ...existing,
+        secret: stringFlag(parsed, "secret") ?? generateWebhookSecret(),
+      });
+      if (booleanFlag(parsed, "json")) {
+        write(io, json({ ...updated, enabled: updated.enabled ?? true }));
+        return 0;
+      }
+      write(io, `Rotated secret for webhook endpoint ${updated.id}`);
+      write(io, `secret: ${updated.secret}`);
+      return 0;
+    }
+
+    case "failed": {
+      assertKnownFlags(parsed, [
+        "endpoints-dir",
+        "deliveries-dir",
+        "endpoint-id",
+        "limit",
+        "json",
+      ]);
+      const endpointId = stringFlag(parsed, "endpoint-id");
+      const limit = integerFlag(parsed, "limit");
+      if (limit !== undefined && limit === 0) {
+        throw new Error("--limit must be a positive integer");
+      }
+      const dispatcher = new WebhookDispatcher({
+        endpointStore: new FileWebhookEndpointStore(endpointsDir()),
+        store: new FileWebhookDeliveryStore(deliveriesDir()),
+      });
+      let deliveries = await dispatcher.listFailed(
+        endpointId === undefined ? limit : undefined,
+      );
+      if (endpointId !== undefined) {
+        deliveries = deliveries.filter(
+          (delivery) => delivery.endpointId === endpointId,
+        );
+        if (limit !== undefined) {
+          deliveries = deliveries.slice(0, limit);
+        }
+      }
+      if (booleanFlag(parsed, "json")) {
+        write(io, json(deliveries));
+        return 0;
+      }
+      if (deliveries.length === 0) {
+        write(io, "No failed webhook deliveries.");
+        return 0;
+      }
+      write(io, "ID\tENDPOINT\tEVENT\tATTEMPTS\tSTATUS\tERROR");
+      for (const delivery of deliveries) {
+        write(
+          io,
+          [
+            delivery.id,
+            delivery.endpointId,
+            delivery.event.type,
+            String(delivery.attempts),
+            delivery.responseStatus !== undefined
+              ? String(delivery.responseStatus)
+              : "-",
+            delivery.lastError ?? "-",
+          ].join("\t"),
+        );
+      }
+      return 0;
+    }
+
+    case "redeliver": {
+      assertKnownFlags(parsed, [
+        "endpoints-dir",
+        "deliveries-dir",
+        "delivery-id",
+        "endpoint-id",
+        "json",
+      ]);
+      const deliveryId = stringFlag(parsed, "delivery-id");
+      const endpointId = stringFlag(parsed, "endpoint-id");
+      if ((deliveryId === undefined) === (endpointId === undefined)) {
+        throw new Error(
+          "Provide exactly one of --delivery-id or --endpoint-id",
+        );
+      }
+      const endpointStore = new FileWebhookEndpointStore(endpointsDir());
+      const dispatcher = new WebhookDispatcher({
+        endpointStore,
+        store: new FileWebhookDeliveryStore(deliveriesDir()),
+      });
+      if (deliveryId !== undefined) {
+        const delivery = await dispatcher.redeliver(deliveryId);
+        if (booleanFlag(parsed, "json")) {
+          write(io, json(delivery));
+          return 0;
+        }
+        write(
+          io,
+          `Requeued delivery ${delivery.id} for ${delivery.endpointId}`,
+        );
+        return 0;
+      }
+      const manager = new WebhookEndpointManager(endpointStore);
+      const existing = await manager.get(endpointId as string);
+      if (!existing) {
+        throw new WebhookEndpointNotFoundError(endpointId as string);
+      }
+      const failed = (await dispatcher.listFailed()).filter(
+        (delivery) => delivery.endpointId === endpointId,
+      );
+      const deliveries = [];
+      for (const delivery of failed) {
+        deliveries.push(await dispatcher.redeliver(delivery.id));
+      }
+      if (booleanFlag(parsed, "json")) {
+        write(io, json(deliveries));
+        return 0;
+      }
+      write(
+        io,
+        `Requeued ${deliveries.length} failed ${deliveries.length === 1 ? "delivery" : "deliveries"} for ${endpointId}`,
+      );
+      return 0;
+    }
+
+    case "test": {
+      assertKnownFlags(parsed, ["endpoints-dir", "id", "timeout-ms", "json"]);
+      const id = requiredStringFlag(parsed, "id");
+      const timeoutMs = integerFlag(parsed, "timeout-ms");
+      const manager = new WebhookEndpointManager(
+        new FileWebhookEndpointStore(endpointsDir()),
+      );
+      const existing = await manager.get(id);
+      if (!existing) {
+        throw new WebhookEndpointNotFoundError(id);
+      }
+      const result = await sendWebhookTestEvent(existing, {
+        http: io.fetch,
+        timeoutMs,
+      });
+      if (booleanFlag(parsed, "json")) {
+        write(io, json(result));
+        return result.ok ? 0 : 1;
+      }
+      const statusText =
+        result.responseStatus !== undefined
+          ? `HTTP ${result.responseStatus}`
+          : (result.error ?? "failed");
+      write(
+        io,
+        `${result.endpointId}: ${result.ok ? "ok" : "failed"} (${statusText}, ${result.durationMs}ms)`,
+      );
+      return result.ok ? 0 : 1;
+    }
+
+    default:
+      throw new Error(`Unknown webhooks subcommand: ${subcommand}`);
+  }
+}
+
 export async function main(
   argv: string[],
   io: CliIo = { stdout: process.stdout, stderr: process.stderr },
 ): Promise<number> {
   const [command, ...rest] = argv;
-  const parsed = parseArgs(rest);
 
   try {
     if (command === undefined || command === "help" || command === "--help") {
       write(io, USAGE.trimEnd());
       return 0;
     }
+    if (command === "webhooks") {
+      return await webhooksCommand(rest, io);
+    }
+
+    const parsed = parseArgs(rest);
     if (parsed.positionals.length > 0) {
       throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
     }

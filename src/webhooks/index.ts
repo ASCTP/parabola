@@ -23,6 +23,18 @@ export {
   assertWebhookEndpoint,
   assertWebhookEndpoints,
 } from "./endpoint-validation.js";
+export type { WebhookEndpointValidationOptions } from "./endpoint-validation.js";
+export {
+  generateWebhookSecret,
+  MASKED_WEBHOOK_SECRET,
+  maskWebhookEndpoint,
+  sendWebhookTestEvent,
+} from "./test-event.js";
+export type {
+  MaskedWebhookEndpoint,
+  WebhookTestOptions,
+  WebhookTestResult,
+} from "./test-event.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
 export { MemoryWebhookEndpointStore } from "./endpoint-memory-store.js";
 export { FileWebhookEndpointStore } from "./endpoint-file-store.js";

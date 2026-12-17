@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Webhook endpoint management and failed delivery handling in the HTTP operations API (`@asctp/parabola/api`) and CLI (`parabola webhooks`). Adds `/webhooks/endpoints` CRUD, `enable`, `disable`, `rotate`, `test`, `/webhooks/deliveries/failed`, single and per-endpoint `redeliver` routes, `GET /openapi.json` (`buildOpenApiDocument()`), scoped bearer tokens (`tokens` with `webhooks:read`/`webhooks:write`/`transfers:read`/`transfers:write`/`indexer:write`), and mutation audit entries (`onAudit` and `logger`).
+- `parabola webhooks` CLI subcommands (`list`, `add`, `remove`, `rotate`, `failed`, `redeliver`, `test`) backed by `WebhookEndpointManager`, `WebhookDispatcher`, and `sendWebhookTestEvent()`.
+- Unsafe destination rejection in `assertWebhookEndpoint()` (blocking credentials, localhost, loopback, and private/link-local IPs by default), plus `generateWebhookSecret()`, `maskWebhookEndpoint()`, and `sendWebhookTestEvent()` in `@asctp/parabola/webhooks`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
