@@ -24,6 +24,7 @@ export {
   IrisRequestError,
 } from "./errors.js";
 export type { TransferErrorCode } from "./errors.js";
+export { InvalidTransferMetadataError } from "./execution/errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {
   ChainId,
@@ -40,6 +41,7 @@ export type {
   ArcDestinationOptions,
   StellarDestinationOptions,
   TransferParams,
+  TransferMetadata,
   TransferResult,
   EstimateFeeParams,
   FeeEstimate,

@@ -9,10 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Caller-supplied `metadata` and `tags` on durable runtime transfer parameters. Metadata is limited to 32 entries with keys of 1-64 characters from `A-Za-z0-9._-` and values of up to 256 printable ASCII characters; tags are limited to 32 unique values of 1-64 characters from `A-Za-z0-9._:/-`. Secret-like values (Stellar secret seeds, PEM private key blocks, secret/token assignments, API keys, JWTs) are rejected with `InvalidTransferMetadataError`. They are persisted on the transfer record, surfaced in API responses, CLI `--json` output, exports, reports, and webhook payloads, and available to `TransferStore.list()` filters (`metadata`, `tags`, `search`), `GET /transfers` query parameters, and `parabola list --metadata/--tag/--search`. Metadata is stored in the transfer store and sent to webhook receivers, never placed on chain.
+- Transfer record schema versioning. New records carry `schemaVersion: 2`; legacy plain JSON records are upgraded on read by `migrateTransferRecord()`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
 
+- Transfer webhook payloads (documented payload change): `event.data` now includes `schemaVersion`, `metadata`, and `tags` when present. Receivers with strict payload validation must allow these additive fields.
 - Development tooling is updated to patched versions. Vitest and its coverage plugin move to 4.1.12, vite in the demo app and website moves to 6.4.6, tsup builds with esbuild 0.28.2 through a scoped override, and the lockfile resolves patched releases of follow-redirects, smol-toml, postcss, and source-map-js. This clears every open Dependabot alert and does not change the published package.
 
 ## [0.5.0] - 2026-11-24
