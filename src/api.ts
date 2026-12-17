@@ -30,9 +30,31 @@ import {
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
-import type { SettlementMetrics } from "./observability.js";
+import type { SettlementLogger, SettlementMetrics } from "./observability.js";
+import { buildOpenApiDocument, type OpenApiDocument } from "./openapi.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
+import type {
+  WebhookDeliveryStore,
+  WebhookEndpoint,
+  WebhookEndpointStore,
+  WebhookFetch,
+} from "./webhooks/contracts.js";
+import { WebhookDispatcher } from "./webhooks/dispatcher.js";
+import { WebhookEndpointManager } from "./webhooks/endpoint-manager.js";
+import {
+  InvalidWebhookEventError,
+  WebhookConfigurationError,
+  WebhookDeliveryNotFoundError,
+  WebhookDeliveryStateError,
+  WebhookEndpointConflictError,
+  WebhookEndpointNotFoundError,
+} from "./webhooks/errors.js";
+import {
+  generateWebhookSecret,
+  maskWebhookEndpoint,
+  sendWebhookTestEvent,
+} from "./webhooks/test-event.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -50,6 +72,31 @@ export type ApiRuntime = Pick<
   | "syncStellarMints"
 >;
 
+export type ApiScope =
+  | "*"
+  | "transfers:read"
+  | "transfers:write"
+  | "indexer:write"
+  | "webhooks:read"
+  | "webhooks:write";
+
+export interface ApiTokenConfig {
+  token: string;
+  scopes: readonly ApiScope[];
+  subject?: string;
+}
+
+export interface AuditEntry {
+  timestamp: number;
+  action: string;
+  resource: string;
+  resourceId?: string;
+  actor?: string;
+  method: string;
+  route: string;
+  details?: Record<string, unknown>;
+}
+
 export interface ApiRequestEvent {
   method: string;
   route: string;
@@ -60,13 +107,20 @@ export interface ApiRequestEvent {
 export interface ApiServerOptions {
   store: TransferStore;
   cursorStore: IndexerCursorStore;
+  webhookEndpointStore?: WebhookEndpointStore;
+  webhookDeliveryStore?: WebhookDeliveryStore;
+  webhookHttp?: WebhookFetch;
+  allowUnsafeWebhookUrls?: boolean;
   runtime?: ApiRuntime;
   host?: string;
   port?: number;
   token?: string;
+  tokens?: readonly ApiTokenConfig[];
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  logger?: SettlementLogger;
   onRequest?: (event: ApiRequestEvent) => void;
+  onAudit?: (entry: AuditEntry) => void;
 }
 
 export interface ApiAddress {
@@ -85,13 +139,19 @@ function statusFor(error: unknown): number {
   if (error instanceof HttpRequestError) {
     return error.status;
   }
-  if (error instanceof TransferNotFoundError) {
+  if (
+    error instanceof TransferNotFoundError ||
+    error instanceof WebhookEndpointNotFoundError ||
+    error instanceof WebhookDeliveryNotFoundError
+  ) {
     return 404;
   }
   if (
     error instanceof TransferConflictError ||
     error instanceof TransferLeaseLostError ||
-    error instanceof IndexerCursorError
+    error instanceof IndexerCursorError ||
+    error instanceof WebhookEndpointConflictError ||
+    error instanceof WebhookDeliveryStateError
   ) {
     return 409;
   }
@@ -100,6 +160,8 @@ function statusFor(error: unknown): number {
     error instanceof InvalidIdempotencyKeyError ||
     error instanceof InvalidIndexerRangeError ||
     error instanceof InvalidLedgerRangeError ||
+    error instanceof WebhookConfigurationError ||
+    error instanceof InvalidWebhookEventError ||
     error instanceof RangeError
   ) {
     return 400;
@@ -127,7 +189,13 @@ function methodNotAllowed(response: ServerResponse): void {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (
+    path === "/health" ||
+    path === "/openapi.json" ||
+    path === "/transfers" ||
+    path === "/webhooks/endpoints" ||
+    path === "/webhooks/deliveries/failed"
+  ) {
     return path;
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
@@ -142,6 +210,27 @@ function routeFor(path: string): string {
   if (/^\/sync\/(arc|stellar)\/(burns|mints)$/.test(path)) {
     return "/sync/:chain/:kind";
   }
+  if (/^\/webhooks\/endpoints\/[^/]+$/.test(path)) {
+    return "/webhooks/endpoints/:id";
+  }
+  if (/^\/webhooks\/endpoints\/[^/]+\/enable$/.test(path)) {
+    return "/webhooks/endpoints/:id/enable";
+  }
+  if (/^\/webhooks\/endpoints\/[^/]+\/disable$/.test(path)) {
+    return "/webhooks/endpoints/:id/disable";
+  }
+  if (/^\/webhooks\/endpoints\/[^/]+\/rotate$/.test(path)) {
+    return "/webhooks/endpoints/:id/rotate";
+  }
+  if (/^\/webhooks\/endpoints\/[^/]+\/test$/.test(path)) {
+    return "/webhooks/endpoints/:id/test";
+  }
+  if (/^\/webhooks\/endpoints\/[^/]+\/redeliver$/.test(path)) {
+    return "/webhooks/endpoints/:id/redeliver";
+  }
+  if (/^\/webhooks\/deliveries\/[^/]+\/redeliver$/.test(path)) {
+    return "/webhooks/deliveries/:id/redeliver";
+  }
   return "unknown";
 }
 
@@ -154,6 +243,155 @@ function requestPath(request: IncomingMessage): string {
   } catch {
     return "/";
   }
+}
+
+interface AuthPrincipal {
+  scopes: readonly ApiScope[];
+  subject?: string;
+}
+
+function authenticate(
+  request: IncomingMessage,
+  options: ApiServerOptions,
+): AuthPrincipal | undefined {
+  const configuredTokens: ApiTokenConfig[] = [];
+  if (options.token !== undefined) {
+    configuredTokens.push({
+      token: options.token,
+      scopes: ["*"],
+      subject: "default",
+    });
+  }
+  if (options.tokens !== undefined) {
+    configuredTokens.push(...options.tokens);
+  }
+  if (configuredTokens.length === 0) {
+    return { scopes: ["*"] };
+  }
+  const authHeader = request.headers.authorization;
+  if (!authHeader?.startsWith("Bearer ")) {
+    return undefined;
+  }
+  const presented = authHeader.slice("Bearer ".length);
+  const matched = configuredTokens.find((entry) => entry.token === presented);
+  if (!matched) {
+    return undefined;
+  }
+  return {
+    scopes: matched.scopes,
+    subject: matched.subject,
+  };
+}
+
+function requireScope(principal: AuthPrincipal, scope: ApiScope): void {
+  if (principal.scopes.includes("*") || principal.scopes.includes(scope)) {
+    return;
+  }
+  throw new HttpRequestError(403, `Missing required scope: ${scope}`);
+}
+
+function emitAudit(
+  options: ApiServerOptions,
+  principal: AuthPrincipal,
+  request: IncomingMessage,
+  path: string,
+  action: string,
+  resource: string,
+  resourceId?: string,
+  details?: Record<string, unknown>,
+): void {
+  const entry: AuditEntry = {
+    timestamp: Date.now(),
+    action,
+    resource,
+    ...(resourceId !== undefined ? { resourceId } : {}),
+    ...(principal.subject !== undefined ? { actor: principal.subject } : {}),
+    method: request.method ?? "POST",
+    route: routeFor(path),
+    ...(details !== undefined ? { details } : {}),
+  };
+  options.onAudit?.(entry);
+  options.logger?.log({
+    level: "info",
+    event: `audit.${action}`,
+    timestamp: entry.timestamp,
+    fields: {
+      resource: entry.resource,
+      ...(entry.resourceId !== undefined
+        ? { resourceId: entry.resourceId }
+        : {}),
+      ...(entry.actor !== undefined ? { actor: entry.actor } : {}),
+      method: entry.method,
+      route: entry.route,
+      ...(entry.details !== undefined ? entry.details : {}),
+    },
+  });
+}
+
+function optionalEvents(body: Record<string, unknown>): string[] | undefined {
+  const value = body.events;
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (
+    !Array.isArray(value) ||
+    value.some((item) => typeof item !== "string" || item.trim() === "")
+  ) {
+    throw new HttpRequestError(
+      400,
+      "events must be an array of non-empty strings",
+    );
+  }
+  return [...value];
+}
+
+function optionalBoolean(
+  body: Record<string, unknown>,
+  name: string,
+): boolean | undefined {
+  const value = body[name];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== "boolean") {
+    throw new HttpRequestError(400, `${name} must be a boolean`);
+  }
+  return value;
+}
+
+async function readOptionalJsonObject(
+  request: IncomingMessage,
+  maxBodyBytes: number,
+): Promise<Record<string, unknown>> {
+  const contentType = request.headers["content-type"];
+  if (!contentType) {
+    return {};
+  }
+  return requireObject(await readJson(request, maxBodyBytes));
+}
+
+function requireWebhookManager(
+  options: ApiServerOptions,
+): WebhookEndpointManager {
+  if (!options.webhookEndpointStore) {
+    throw new HttpRequestError(501, "Webhook endpoint store is not configured");
+  }
+  return new WebhookEndpointManager(options.webhookEndpointStore);
+}
+
+function requireWebhookDispatcher(
+  options: ApiServerOptions,
+): WebhookDispatcher {
+  if (!options.webhookEndpointStore || !options.webhookDeliveryStore) {
+    throw new HttpRequestError(501, "Webhook stores are not configured");
+  }
+  return new WebhookDispatcher({
+    endpointStore: options.webhookEndpointStore,
+    store: options.webhookDeliveryStore,
+    http: options.webhookHttp,
+    metrics: options.metrics,
+    logger: options.logger,
+  });
 }
 
 async function handle(
@@ -177,10 +415,17 @@ async function handle(
     return;
   }
 
-  if (
-    options.token !== undefined &&
-    request.headers.authorization !== `Bearer ${options.token}`
-  ) {
+  if (path === "/openapi.json") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    sendJson(response, 200, buildOpenApiDocument());
+    return;
+  }
+
+  const principal = authenticate(request, options);
+  if (!principal) {
     sendJson(response, 401, { error: "Unauthorized" });
     return;
   }
@@ -190,6 +435,7 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
+    requireScope(principal, "transfers:read");
     sendJson(response, 200, { transfers: await options.store.list() });
     return;
   }
@@ -200,6 +446,7 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
+    requireScope(principal, "transfers:read");
     const idempotencyKey = decodeURIComponent(transferMatch[1] as string);
     const record = await options.store.get(idempotencyKey);
     if (!record) {
@@ -215,6 +462,7 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
+    requireScope(principal, "transfers:write");
     const idempotencyKey = decodeURIComponent(reconcileMatch[1] as string);
     const body = requireObject(
       await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
@@ -237,6 +485,7 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
+    requireScope(principal, "indexer:write");
     const chain = indexMatch[1] as "arc" | "stellar";
     const kind = indexMatch[2] as "burns" | "mints";
     const body = requireObject(
@@ -278,6 +527,7 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
+    requireScope(principal, "indexer:write");
     const chain = syncMatch[1] as "arc" | "stellar";
     const kind = syncMatch[2] as "burns" | "mints";
     const body = requireObject(
@@ -317,8 +567,344 @@ async function handle(
     return;
   }
 
+  if (path === "/webhooks/endpoints") {
+    if (request.method === "GET") {
+      requireScope(principal, "webhooks:read");
+      const manager = requireWebhookManager(options);
+      const endpoints = (await manager.list()).map(maskWebhookEndpoint);
+      sendJson(response, 200, { endpoints });
+      return;
+    }
+    if (request.method === "POST") {
+      requireScope(principal, "webhooks:write");
+      const manager = requireWebhookManager(options);
+      const body = requireObject(
+        await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
+      );
+      const endpoint: WebhookEndpoint = {
+        id: requiredString(body, "id"),
+        url: requiredString(body, "url"),
+        secret: optionalString(body, "secret") ?? generateWebhookSecret(),
+        ...(optionalEvents(body) !== undefined
+          ? { events: optionalEvents(body) }
+          : {}),
+        enabled: optionalBoolean(body, "enabled") ?? true,
+      };
+      const created = await manager.create(endpoint);
+      emitAudit(
+        options,
+        principal,
+        request,
+        path,
+        "webhook.endpoint.created",
+        "webhook_endpoint",
+        created.id,
+        {
+          url: created.url,
+          enabled: created.enabled ?? true,
+          ...(created.events !== undefined ? { events: created.events } : {}),
+        },
+      );
+      sendJson(response, 201, {
+        endpoint: {
+          ...created,
+          enabled: created.enabled ?? true,
+        },
+      });
+      return;
+    }
+    methodNotAllowed(response);
+    return;
+  }
+
+  const webhookEndpointMatch = /^\/webhooks\/endpoints\/([^/]+)$/.exec(path);
+  if (webhookEndpointMatch) {
+    const id = decodeURIComponent(webhookEndpointMatch[1] as string);
+    if (request.method === "GET") {
+      requireScope(principal, "webhooks:read");
+      const manager = requireWebhookManager(options);
+      const endpoint = await manager.get(id);
+      if (!endpoint) {
+        throw new WebhookEndpointNotFoundError(id);
+      }
+      sendJson(response, 200, { endpoint: maskWebhookEndpoint(endpoint) });
+      return;
+    }
+    if (request.method === "PATCH") {
+      requireScope(principal, "webhooks:write");
+      const manager = requireWebhookManager(options);
+      const existing = await manager.get(id);
+      if (!existing) {
+        throw new WebhookEndpointNotFoundError(id);
+      }
+      const body = requireObject(
+        await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
+      );
+      const nextUrl = optionalString(body, "url") ?? existing.url;
+      const nextEnabled =
+        optionalBoolean(body, "enabled") ?? existing.enabled ?? true;
+      const nextEvents =
+        body.events === null
+          ? undefined
+          : (optionalEvents(body) ?? existing.events);
+      const updated: WebhookEndpoint = {
+        id: existing.id,
+        url: nextUrl,
+        secret: existing.secret,
+        enabled: nextEnabled,
+        ...(nextEvents !== undefined ? { events: nextEvents } : {}),
+      };
+      await manager.update(updated);
+      emitAudit(
+        options,
+        principal,
+        request,
+        path,
+        "webhook.endpoint.updated",
+        "webhook_endpoint",
+        updated.id,
+        {
+          url: updated.url,
+          enabled: updated.enabled ?? true,
+          ...(updated.events !== undefined ? { events: updated.events } : {}),
+        },
+      );
+      sendJson(response, 200, { endpoint: maskWebhookEndpoint(updated) });
+      return;
+    }
+    if (request.method === "DELETE") {
+      requireScope(principal, "webhooks:write");
+      const manager = requireWebhookManager(options);
+      await manager.remove(id);
+      emitAudit(
+        options,
+        principal,
+        request,
+        path,
+        "webhook.endpoint.deleted",
+        "webhook_endpoint",
+        id,
+      );
+      sendJson(response, 200, { deleted: true, id });
+      return;
+    }
+    methodNotAllowed(response);
+    return;
+  }
+
+  const webhookToggleMatch =
+    /^\/webhooks\/endpoints\/([^/]+)\/(enable|disable)$/.exec(path);
+  if (webhookToggleMatch) {
+    if (request.method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    requireScope(principal, "webhooks:write");
+    const id = decodeURIComponent(webhookToggleMatch[1] as string);
+    const enabled = webhookToggleMatch[2] === "enable";
+    const manager = requireWebhookManager(options);
+    const existing = await manager.get(id);
+    if (!existing) {
+      throw new WebhookEndpointNotFoundError(id);
+    }
+    const updated: WebhookEndpoint = {
+      ...existing,
+      enabled,
+    };
+    await manager.update(updated);
+    emitAudit(
+      options,
+      principal,
+      request,
+      path,
+      enabled ? "webhook.endpoint.enabled" : "webhook.endpoint.disabled",
+      "webhook_endpoint",
+      id,
+      { enabled },
+    );
+    sendJson(response, 200, { endpoint: maskWebhookEndpoint(updated) });
+    return;
+  }
+
+  const webhookRotateMatch = /^\/webhooks\/endpoints\/([^/]+)\/rotate$/.exec(
+    path,
+  );
+  if (webhookRotateMatch) {
+    if (request.method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    requireScope(principal, "webhooks:write");
+    const id = decodeURIComponent(webhookRotateMatch[1] as string);
+    const manager = requireWebhookManager(options);
+    const existing = await manager.get(id);
+    if (!existing) {
+      throw new WebhookEndpointNotFoundError(id);
+    }
+    const body = await readOptionalJsonObject(
+      request,
+      options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+    );
+    const nextSecret =
+      optionalString(body, "secret") ?? generateWebhookSecret();
+    const updated: WebhookEndpoint = {
+      ...existing,
+      secret: nextSecret,
+    };
+    await manager.update(updated);
+    emitAudit(
+      options,
+      principal,
+      request,
+      path,
+      "webhook.endpoint.rotated",
+      "webhook_endpoint",
+      id,
+    );
+    sendJson(response, 200, {
+      endpoint: {
+        ...updated,
+        enabled: updated.enabled ?? true,
+      },
+    });
+    return;
+  }
+
+  const webhookTestMatch = /^\/webhooks\/endpoints\/([^/]+)\/test$/.exec(path);
+  if (webhookTestMatch) {
+    if (request.method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    requireScope(principal, "webhooks:write");
+    const id = decodeURIComponent(webhookTestMatch[1] as string);
+    const manager = requireWebhookManager(options);
+    const existing = await manager.get(id);
+    if (!existing) {
+      throw new WebhookEndpointNotFoundError(id);
+    }
+    const result = await sendWebhookTestEvent(existing, {
+      http: options.webhookHttp,
+      validation: { allowUnsafeUrls: options.allowUnsafeWebhookUrls },
+    });
+    emitAudit(
+      options,
+      principal,
+      request,
+      path,
+      "webhook.endpoint.tested",
+      "webhook_endpoint",
+      id,
+      {
+        eventId: result.eventId,
+        ok: result.ok,
+        ...(result.responseStatus !== undefined
+          ? { responseStatus: result.responseStatus }
+          : {}),
+        durationMs: result.durationMs,
+      },
+    );
+    sendJson(response, 200, { result });
+    return;
+  }
+
+  const webhookEndpointRedeliverMatch =
+    /^\/webhooks\/endpoints\/([^/]+)\/redeliver$/.exec(path);
+  if (webhookEndpointRedeliverMatch) {
+    if (request.method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    requireScope(principal, "webhooks:write");
+    const id = decodeURIComponent(webhookEndpointRedeliverMatch[1] as string);
+    const manager = requireWebhookManager(options);
+    const existing = await manager.get(id);
+    if (!existing) {
+      throw new WebhookEndpointNotFoundError(id);
+    }
+    const dispatcher = requireWebhookDispatcher(options);
+    const failed = (await dispatcher.listFailed()).filter(
+      (delivery) => delivery.endpointId === id,
+    );
+    const deliveries = [];
+    for (const delivery of failed) {
+      deliveries.push(await dispatcher.redeliver(delivery.id));
+    }
+    emitAudit(
+      options,
+      principal,
+      request,
+      path,
+      "webhook.deliveries.redelivered",
+      "webhook_endpoint",
+      id,
+      { count: deliveries.length },
+    );
+    sendJson(response, 200, { deliveries });
+    return;
+  }
+
+  if (path === "/webhooks/deliveries/failed") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    requireScope(principal, "webhooks:read");
+    const dispatcher = requireWebhookDispatcher(options);
+    const endpointId = url.searchParams.get("endpointId") ?? undefined;
+    const rawLimit = url.searchParams.get("limit");
+    let limit: number | undefined;
+    if (rawLimit !== null && rawLimit !== "") {
+      const parsedLimit = Number(rawLimit);
+      if (!Number.isInteger(parsedLimit) || parsedLimit <= 0) {
+        throw new HttpRequestError(400, "limit must be a positive integer");
+      }
+      limit = parsedLimit;
+    }
+    let deliveries = await dispatcher.listFailed(
+      endpointId === undefined ? limit : undefined,
+    );
+    if (endpointId !== undefined) {
+      deliveries = deliveries.filter(
+        (delivery) => delivery.endpointId === endpointId,
+      );
+      if (limit !== undefined) {
+        deliveries = deliveries.slice(0, limit);
+      }
+    }
+    sendJson(response, 200, { deliveries });
+    return;
+  }
+
+  const webhookDeliveryRedeliverMatch =
+    /^\/webhooks\/deliveries\/([^/]+)\/redeliver$/.exec(path);
+  if (webhookDeliveryRedeliverMatch) {
+    if (request.method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    requireScope(principal, "webhooks:write");
+    const id = decodeURIComponent(webhookDeliveryRedeliverMatch[1] as string);
+    const dispatcher = requireWebhookDispatcher(options);
+    const delivery = await dispatcher.redeliver(id);
+    emitAudit(
+      options,
+      principal,
+      request,
+      path,
+      "webhook.delivery.redelivered",
+      "webhook_delivery",
+      delivery.id,
+      { endpointId: delivery.endpointId },
+    );
+    sendJson(response, 200, { delivery });
+    return;
+  }
+
   sendJson(response, 404, { error: "Not found" });
 }
+
+export { buildOpenApiDocument, type OpenApiDocument };
 
 export {
   createStoreServer,
