@@ -4,8 +4,15 @@ export { getAttestation } from "./iris/poll.js";
 export { decodeCctpMessage } from "./utils/message.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
 export { decimalsForChain } from "./utils/amount.js";
-export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
-export { checkStellarRecipientReady } from "./chains/stellar.js";
+export {
+  arcTestnetChain,
+  arcMainnetChain,
+  isNonceUsedOnArc,
+} from "./chains/arc.js";
+export {
+  checkStellarRecipientReady,
+  isNonceUsedOnStellar,
+} from "./chains/stellar.js";
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
 // structurally similar but distinct Keypair types, which the compiler cannot reconcile and
@@ -22,6 +29,7 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  AlreadyMintedError,
 } from "./errors.js";
 export type { TransferErrorCode } from "./errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";

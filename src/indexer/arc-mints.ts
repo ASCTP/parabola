@@ -201,3 +201,53 @@ export async function indexArcMints(
 
   return summary;
 }
+
+const DEFAULT_MINT_LOOKUP_LOOKBACK_BLOCKS = 10_000n;
+
+/**
+ * Best-effort lookup for the Arc MessageReceived transaction hash matching a
+ * used CCTP V2 nonce in recent blocks. Returns undefined when no matching log
+ * is found or the RPC query fails.
+ */
+export async function findArcMintTxHashByNonce(params: {
+  nonce: Hex;
+  sourceDomain?: number;
+  network: ArcMintIndexOptions["network"];
+  rpcUrl?: string;
+  lookbackBlocks?: bigint;
+}): Promise<string | undefined> {
+  try {
+    const arc = arcConfig(params.network);
+    const chain =
+      params.network === "mainnet" ? arcMainnetChain : arcTestnetChain;
+    const client = createPublicClient({
+      chain,
+      transport: http(params.rpcUrl ?? arc.rpcUrl),
+    });
+    const toBlock = await client.getBlockNumber();
+    const lookback =
+      params.lookbackBlocks ?? DEFAULT_MINT_LOOKUP_LOOKBACK_BLOCKS;
+    const fromBlock = toBlock > lookback ? toBlock - lookback : 0n;
+
+    const logs = (await client.getLogs({
+      address: arc.messageTransmitterV2 as Hex,
+      event: messageReceivedEvent,
+      args: { nonce: params.nonce },
+      fromBlock,
+      toBlock,
+    })) as Array<{
+      transactionHash?: Hex | null;
+      args?: MessageReceivedArgs;
+    }>;
+
+    const match = logs.find(
+      (log) =>
+        log.transactionHash &&
+        (params.sourceDomain === undefined ||
+          log.args?.sourceDomain === params.sourceDomain),
+    );
+    return match?.transactionHash ?? undefined;
+  } catch {
+    return undefined;
+  }
+}

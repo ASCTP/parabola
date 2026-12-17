@@ -1,15 +1,19 @@
 import {
   approveUsdcOnArc,
   burnUsdcOnArcWithStellarForward,
+  isNonceUsedOnArc,
   receiveMessageOnArc,
 } from "../chains/arc.js";
 import {
   approveUsdcOnStellar,
   burnUsdcOnStellar,
   checkStellarRecipientReady,
+  isNonceUsedOnStellar,
   mintAndForwardOnStellar,
 } from "../chains/stellar.js";
 import { ARC_DOMAIN, STELLAR_DOMAIN, stellarConfig } from "../constants.js";
+import { findArcMintTxHashByNonce } from "../indexer/arc-mints.js";
+import { findStellarMintTxHashByNonce } from "../indexer/stellar-mints.js";
 import {
   fetchFastTransferFeeBps,
   getAttestation,
@@ -105,6 +109,24 @@ const arcChainAdapter: ChainAdapter = {
     });
     return { transactionHash };
   },
+
+  async checkMintStatus(request) {
+    const minted = await isNonceUsedOnArc({
+      nonce: request.nonce,
+      network: request.network,
+      rpcUrl: request.rpcUrl,
+    });
+    if (!minted) {
+      return { minted: false };
+    }
+    const mintTxHash = await findArcMintTxHashByNonce({
+      nonce: request.nonce,
+      sourceDomain: request.sourceDomain,
+      network: request.network,
+      rpcUrl: request.rpcUrl,
+    });
+    return { minted: true, mintTxHash };
+  },
 };
 
 const stellarChainAdapter: ChainAdapter = {
@@ -167,6 +189,23 @@ const stellarChainAdapter: ChainAdapter = {
         `Stellar recipient ${request.recipient} exists but has no USDC trustline. It must add a trustline for the USDC asset before it can receive USDC.`,
       );
     }
+  },
+
+  async checkMintStatus(request) {
+    const minted = await isNonceUsedOnStellar({
+      nonce: request.nonce,
+      network: request.network,
+      rpcUrl: request.rpcUrl,
+    });
+    if (!minted) {
+      return { minted: false };
+    }
+    const mintTxHash = await findStellarMintTxHashByNonce({
+      nonce: request.nonce,
+      network: request.network,
+      rpcUrl: request.rpcUrl,
+    });
+    return { minted: true, mintTxHash };
   },
 };
 

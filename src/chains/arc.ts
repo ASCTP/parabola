@@ -78,6 +78,13 @@ const messageTransmitterV2Abi = [
     ],
     outputs: [{ name: "success", type: "bool" }],
   },
+  {
+    type: "function",
+    name: "usedNonces",
+    stateMutability: "view",
+    inputs: [{ name: "nonce", type: "bytes32" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
 ] as const;
 
 const erc20Abi = [
@@ -254,4 +261,24 @@ export async function receiveMessageOnArc(params: {
     params.network,
     params.rpcUrl,
   );
+}
+
+/**
+ * Reads MessageTransmitterV2.usedNonces(nonce) on Arc to determine whether a
+ * CCTP V2 message has already been received on-chain.
+ */
+export async function isNonceUsedOnArc(params: {
+  nonce: Hex;
+  network: Network;
+  /** Overrides the Arc RPC endpoint. Falls back to the network's public default. */
+  rpcUrl?: string;
+}): Promise<boolean> {
+  const arc = arcConfig(params.network);
+  const used = await publicClient(params.network, params.rpcUrl).readContract({
+    address: arc.messageTransmitterV2 as Hex,
+    abi: messageTransmitterV2Abi,
+    functionName: "usedNonces",
+    args: [params.nonce],
+  });
+  return used !== 0n;
 }
