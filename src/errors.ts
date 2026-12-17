@@ -84,3 +84,35 @@ export class SubmissionTimeoutError extends Error {
     this.hash = hash;
   }
 }
+
+/**
+ * Thrown when resolving a Solana burn whose transaction has not yet reached
+ * finalized commitment (or is not yet visible on the RPC node).
+ */
+export class SolanaBurnNotFinalizedError extends Error {
+  readonly signature: string;
+
+  constructor(signature: string) {
+    super(`Solana transaction ${signature} is not finalized`);
+    this.name = "SolanaBurnNotFinalizedError";
+    this.signature = signature;
+  }
+}
+
+/**
+ * Thrown when a finalized Solana transaction does not contain a valid CCTP V2
+ * MessageSent event data account.
+ */
+export class SolanaNotCctpBurnError extends Error {
+  readonly signature: string;
+
+  constructor(signature: string, reason?: string) {
+    super(
+      reason
+        ? `Solana transaction ${signature} is not a CCTP burn: ${reason}`
+        : `Solana transaction ${signature} is not a CCTP burn`,
+    );
+    this.name = "SolanaNotCctpBurnError";
+    this.signature = signature;
+  }
+}
