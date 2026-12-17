@@ -70,17 +70,18 @@ describe("chain adapter conformance", () => {
     expect(() => {
       assertChainAdapterConforms(fakeChainAdapter("arc"));
       assertChainAdapterConforms(fakeChainAdapter("stellar"));
+      assertChainAdapterConforms(fakeChainAdapter("solana"));
     }).not.toThrow();
   });
 
   it("rejects an adapter with an unknown chain", () => {
     const adapter = {
       ...fakeChainAdapter("arc"),
-      chain: "solana",
+      chain: "ethereum",
     } as unknown as ChainAdapter;
 
     expect(() => assertChainAdapterConforms(adapter)).toThrow(
-      /expected "arc" or "stellar"/,
+      /expected one of arc, stellar, solana/,
     );
   });
 

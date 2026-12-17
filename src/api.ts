@@ -243,31 +243,31 @@ async function handle(
       await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
     );
 
-    if (chain === "arc") {
-      const indexOptions = {
-        network: requiredNetwork(body),
-        fromBlock: requiredBigInt(body, "fromBlock"),
-        toBlock: requiredBigInt(body, "toBlock"),
-        rpcUrl: optionalString(body, "rpcUrl"),
-      };
-      const summary =
-        kind === "burns"
-          ? await runtime.indexArcBurns(indexOptions)
-          : await runtime.indexArcMints(indexOptions);
-      sendJson(response, 200, { summary });
-      return;
-    }
-
-    const indexOptions = {
-      network: requiredNetwork(body),
-      startLedger: requiredNumber(body, "startLedger"),
-      endLedger: requiredNumber(body, "endLedger"),
-      rpcUrl: optionalString(body, "rpcUrl"),
+    const indexHandlers: Record<"arc" | "stellar", () => Promise<unknown>> = {
+      arc: () => {
+        const indexOptions = {
+          network: requiredNetwork(body),
+          fromBlock: requiredBigInt(body, "fromBlock"),
+          toBlock: requiredBigInt(body, "toBlock"),
+          rpcUrl: optionalString(body, "rpcUrl"),
+        };
+        return kind === "burns"
+          ? runtime.indexArcBurns(indexOptions)
+          : runtime.indexArcMints(indexOptions);
+      },
+      stellar: () => {
+        const indexOptions = {
+          network: requiredNetwork(body),
+          startLedger: requiredNumber(body, "startLedger"),
+          endLedger: requiredNumber(body, "endLedger"),
+          rpcUrl: optionalString(body, "rpcUrl"),
+        };
+        return kind === "burns"
+          ? runtime.indexStellarBurns(indexOptions)
+          : runtime.indexStellarMints(indexOptions);
+      },
     };
-    const summary =
-      kind === "burns"
-        ? await runtime.indexStellarBurns(indexOptions)
-        : await runtime.indexStellarMints(indexOptions);
+    const summary = await indexHandlers[chain]();
     sendJson(response, 200, { summary });
     return;
   }
@@ -284,35 +284,35 @@ async function handle(
       await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
     );
 
-    if (chain === "arc") {
-      const syncOptions = {
-        network: requiredNetwork(body),
-        startBlock: requiredBigInt(body, "startBlock"),
-        confirmations: requiredNumber(body, "confirmations"),
-        reorgWindow: optionalBigInt(body, "reorgWindow"),
-        rpcUrl: optionalString(body, "rpcUrl"),
-        stream: optionalString(body, "stream"),
-        cursorStore: options.cursorStore,
-      };
-      const result =
-        kind === "burns"
-          ? await runtime.syncArcBurns(syncOptions)
-          : await runtime.syncArcMints(syncOptions);
-      sendJson(response, 200, { result });
-      return;
-    }
-
-    const syncOptions = {
-      network: requiredNetwork(body),
-      startLedger: requiredNumber(body, "startLedger"),
-      rpcUrl: optionalString(body, "rpcUrl"),
-      stream: optionalString(body, "stream"),
-      cursorStore: options.cursorStore,
+    const syncHandlers: Record<"arc" | "stellar", () => Promise<unknown>> = {
+      arc: () => {
+        const syncOptions = {
+          network: requiredNetwork(body),
+          startBlock: requiredBigInt(body, "startBlock"),
+          confirmations: requiredNumber(body, "confirmations"),
+          reorgWindow: optionalBigInt(body, "reorgWindow"),
+          rpcUrl: optionalString(body, "rpcUrl"),
+          stream: optionalString(body, "stream"),
+          cursorStore: options.cursorStore,
+        };
+        return kind === "burns"
+          ? runtime.syncArcBurns(syncOptions)
+          : runtime.syncArcMints(syncOptions);
+      },
+      stellar: () => {
+        const syncOptions = {
+          network: requiredNetwork(body),
+          startLedger: requiredNumber(body, "startLedger"),
+          rpcUrl: optionalString(body, "rpcUrl"),
+          stream: optionalString(body, "stream"),
+          cursorStore: options.cursorStore,
+        };
+        return kind === "burns"
+          ? runtime.syncStellarBurns(syncOptions)
+          : runtime.syncStellarMints(syncOptions);
+      },
     };
-    const result =
-      kind === "burns"
-        ? await runtime.syncStellarBurns(syncOptions)
-        : await runtime.syncStellarMints(syncOptions);
+    const result = await syncHandlers[chain]();
     sendJson(response, 200, { result });
     return;
   }

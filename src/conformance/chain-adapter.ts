@@ -16,8 +16,24 @@ export class ConformanceError extends Error {
   }
 }
 
+const OTHER_CHAIN: Record<ChainId, ChainId> = {
+  arc: "stellar",
+  stellar: "arc",
+  solana: "arc",
+};
+
+const VALID_CHAINS: Record<ChainId, true> = {
+  arc: true,
+  stellar: true,
+  solana: true,
+};
+
+function isChainId(value: unknown): value is ChainId {
+  return typeof value === "string" && Object.hasOwn(VALID_CHAINS, value);
+}
+
 function otherChain(chain: ChainId): ChainId {
-  return chain === "arc" ? "stellar" : "arc";
+  return OTHER_CHAIN[chain];
 }
 
 function assertReceiptHash(
@@ -43,10 +59,10 @@ export function assertChainAdapterConforms(adapter: ChainAdapter): void {
   if (typeof adapter !== "object" || adapter === null) {
     throw new ConformanceError("chain", "adapter must be an object");
   }
-  if (adapter.chain !== "arc" && adapter.chain !== "stellar") {
+  if (!isChainId(adapter.chain)) {
     throw new ConformanceError(
       "chain",
-      `expected "arc" or "stellar", received ${String(adapter.chain)}`,
+      `expected one of ${Object.keys(VALID_CHAINS).join(", ")}, received ${String(adapter.chain)}`,
     );
   }
   if (typeof adapter.burn !== "function") {

@@ -207,10 +207,22 @@ function bigintFlag(parsed: ParsedArgs, name: string): bigint | undefined {
   }
 }
 
+const VALID_CHAINS: Record<ChainId, true> = {
+  arc: true,
+  stellar: true,
+  solana: true,
+};
+
+function isChainId(value: string): value is ChainId {
+  return Object.hasOwn(VALID_CHAINS, value);
+}
+
 function chainFlag(parsed: ParsedArgs): ChainId {
   const value = requiredStringFlag(parsed, "from");
-  if (value !== "arc" && value !== "stellar") {
-    throw new Error("--from must be arc or stellar");
+  if (!isChainId(value)) {
+    throw new Error(
+      `--from must be one of ${Object.keys(VALID_CHAINS).join(", ")}`,
+    );
   }
   return value;
 }
