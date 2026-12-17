@@ -6,6 +6,8 @@ import type { CliIo } from "../src/cli.js";
 import { main } from "../src/cli.js";
 import type { TransferRecord } from "../src/execution/contracts.js";
 import { FileTransferStore } from "../src/execution/file-store.js";
+import { FileIndexerCursorStore } from "../src/indexer/cursor.js";
+import { createStoreServer } from "../src/store-server.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
 
@@ -106,6 +108,68 @@ describe("parabola CLI", () => {
     const parsed = JSON.parse(output.stdout.join("")) as TransferRecord[];
     expect(parsed).toHaveLength(1);
     expect(parsed[0]?.idempotencyKey).toBe("order-1");
+  });
+
+  it("uses a remote store for list and serve when configured", async () => {
+    const store = new FileTransferStore(directory);
+    await store.create(record());
+    const storeServer = createStoreServer({
+      transferStore: store,
+      cursorStore: new FileIndexerCursorStore(cursorDirectory),
+      port: 0,
+      token: "store-token",
+    });
+    const storeAddress = await storeServer.listen();
+    try {
+      const listed = capture();
+      await expect(
+        main(
+          [
+            "list",
+            "--store-url",
+            storeAddress.url,
+            "--store-token",
+            "store-token",
+            "--json",
+          ],
+          listed.io,
+        ),
+      ).resolves.toBe(0);
+      const records = JSON.parse(listed.stdout.join("")) as TransferRecord[];
+      expect(records[0]?.idempotencyKey).toBe("order-1");
+
+      const served = capture();
+      const running = main(
+        [
+          "serve",
+          "--store-url",
+          storeAddress.url,
+          "--store-token",
+          "store-token",
+          "--port",
+          "0",
+        ],
+        served.io,
+      );
+      for (
+        let attempt = 0;
+        attempt < 100 && served.stdout.length === 0;
+        attempt += 1
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      const match = /Listening on (\S+)/.exec(served.stdout.join(""));
+      expect(match).not.toBeNull();
+      const response = await fetch(`${match?.[1]}/transfers`);
+      expect(response.status).toBe(200);
+      const body = (await response.json()) as { transfers: TransferRecord[] };
+      expect(body.transfers).toHaveLength(1);
+
+      process.emit("SIGINT");
+      await expect(running).resolves.toBe(0);
+    } finally {
+      await storeServer.close();
+    }
   });
 
   it("reconciles burn evidence into the store", async () => {

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Helm chart at `deploy/helm/parabola` for the API, indexer worker, and store server. It includes services and optional ingresses for the server roles, health probes with a startup probe for the store server, pod disruption budgets, resource requests and limits, and a service account. Values support exactly one of file (persistent volume), PostgreSQL (existing secret), or remote store modes, reject inline secret values, and reference all tokens and connection strings from existing Kubernetes Secrets. Chart fixtures are covered by `pnpm test:helm`, `tests/helm-chart.test.ts`, and a kind cluster readiness job in CI.
+- Remote store configuration in the operator CLI. `list`, `reconcile`, `resolve`, `sync`, and `serve` accept `--store-url` and `--store-token` or `PARABOLA_STORE_URL` and `PARABOLA_STORE_TOKEN`, switching from local file stores to `RemoteTransferStore` and `RemoteIndexerCursorStore`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
