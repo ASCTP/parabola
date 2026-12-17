@@ -173,6 +173,27 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     labels: ["method", "route", "status"],
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.storeRequestDurationMs,
   },
+  parabola_store_client_circuit_breaker_state: {
+    name: "parabola_store_client_circuit_breaker_state",
+    kind: "gauge",
+    unit: "{state}",
+    description:
+      "Current remote store client circuit breaker state (0=closed, 1=half_open, 2=open).",
+  },
+  parabola_store_client_circuit_breaker_transitions_total: {
+    name: "parabola_store_client_circuit_breaker_transitions_total",
+    kind: "counter",
+    unit: "{transition}",
+    description: "Total remote store client circuit breaker state transitions.",
+    labels: ["from", "to"],
+  },
+  parabola_store_client_retries_total: {
+    name: "parabola_store_client_retries_total",
+    kind: "counter",
+    unit: "{retry}",
+    description: "Total retried requests issued by the remote store client.",
+    labels: ["method"],
+  },
   parabola_indexer_task_total: {
     name: "parabola_indexer_task_total",
     kind: "counter",
