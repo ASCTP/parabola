@@ -1,17 +1,35 @@
-import { isConnected, requestAccess, getAddress, signTransaction as freighterSignTransaction } from "@stellar/freighter-api";
-import type { StellarSigner } from "@asctp/parabola";
+import {
+  isConnected,
+  requestAccess,
+  getAddress,
+  signTransaction as freighterSignTransaction,
+} from "@stellar/freighter-api";
+import type { StellarWalletsKitLike } from "@asctp/parabola";
 
 /**
- * Connects to the Freighter browser extension and returns a StellarSigner whose
- * signTransaction callback delegates to Freighter. This is the extension point
- * StellarSigner exists for: it doesn't need a raw Keypair, just anything that can turn
- * an unsigned XDR into a signed one.
- *
- * Freighter's own API never throws on failure: every call resolves to
- * `{ ...data, error? }`, so every call site here checks `.error` explicitly rather than
- * relying on try/catch.
+ * Freighter exposed through the same signTransaction shape Stellar Wallets Kit uses, so the
+ * demo's signer comes from Parabola's stellarSignerFromKit() and swaps to the real kit by
+ * replacing this object. Freighter resolves failures as `{ error }` rather than throwing;
+ * the adapter throws so stellarSignerFromKit() can map rejections and locked wallets to
+ * typed StellarSignerError codes.
  */
-export async function connectStellarWallet(): Promise<{ signer: StellarSigner; address: string }> {
+export const freighterKit: StellarWalletsKitLike = {
+  async signTransaction(xdr, { networkPassphrase, address }) {
+    const result = await freighterSignTransaction(xdr, {
+      networkPassphrase,
+      address,
+    });
+    if (result.error) {
+      throw new Error(`Freighter declined to sign: ${result.error}`);
+    }
+    return { signedTxXdr: result.signedTxXdr };
+  },
+};
+
+export async function connectStellarWallet(): Promise<{
+  kit: StellarWalletsKitLike;
+  address: string;
+}> {
   const connected = await isConnected();
   if (connected.error || !connected.isConnected) {
     throw new Error("Freighter not found. Install the Freighter browser extension to continue.");
@@ -26,20 +44,8 @@ export async function connectStellarWallet(): Promise<{ signer: StellarSigner; a
   if (addressResult.error) {
     throw new Error(`Could not read Freighter address: ${addressResult.error}`);
   }
-  const address = addressResult.address;
 
-  const signer: StellarSigner = {
-    publicKey: address,
-    signTransaction: async (xdr: string, networkPassphrase: string): Promise<string> => {
-      const result = await freighterSignTransaction(xdr, { networkPassphrase, address });
-      if (result.error) {
-        throw new Error(`Freighter declined to sign: ${result.error}`);
-      }
-      return result.signedTxXdr;
-    },
-  };
-
-  return { signer, address };
+  return { kit: freighterKit, address: addressResult.address };
 }
 
 /**
