@@ -93,7 +93,9 @@ describe("memory transfer store leases", () => {
 
     await store.delete("order-1");
 
-    await expect(store.claim("order-1", "owner-b", 60_000)).resolves.toEqual({
+    await expect(
+      store.claim("order-1", "owner-b", 60_000),
+    ).resolves.toMatchObject({
       status: "claimed",
     });
   });

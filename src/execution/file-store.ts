@@ -15,9 +15,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import type {
   TransferClaim,
   TransferLease,
+  TransferPutOptions,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import { StaleLeaseError } from "./errors.js";
 
 const LEASE_LOCK_STALE_MS = 5_000;
 const LEASE_LOCK_RETRY_MS = 10;
@@ -199,7 +201,25 @@ export class FileTransferStore implements TransferStore {
     return true;
   }
 
-  async put(record: TransferRecord): Promise<void> {
+  async put(
+    record: TransferRecord,
+    options?: TransferPutOptions,
+  ): Promise<void> {
+    if (options?.fencingToken !== undefined) {
+      await this.withLeaseLock(async () => {
+        const lease = await this.readLease(record.idempotencyKey);
+        const currentToken = lease?.fencingToken ?? 0;
+        if ((options.fencingToken as number) < currentToken) {
+          throw new StaleLeaseError(
+            record.idempotencyKey,
+            options.fencingToken as number,
+            currentToken,
+          );
+        }
+        await this.writeJson(this.pathFor(record.idempotencyKey), record);
+      });
+      return;
+    }
     await mkdir(this.directory, { recursive: true });
     await this.writeJson(this.pathFor(record.idempotencyKey), record);
   }
@@ -223,11 +243,15 @@ export class FileTransferStore implements TransferStore {
       if (lease && lease.expiresAt > now && lease.owner !== owner) {
         return { status: "busy", record };
       }
+      const nextToken = (lease?.fencingToken ?? 0) + 1;
       await this.writeJson(this.leasePathFor(idempotencyKey), {
         owner,
         expiresAt: now + leaseMs,
+        fencingToken: nextToken,
       });
-      return record ? { status: "claimed", record } : { status: "claimed" };
+      return record
+        ? { status: "claimed", fencingToken: nextToken, record }
+        : { status: "claimed", fencingToken: nextToken };
     });
   }
 
@@ -245,6 +269,7 @@ export class FileTransferStore implements TransferStore {
       await this.writeJson(this.leasePathFor(idempotencyKey), {
         owner,
         expiresAt: now + leaseMs,
+        fencingToken: lease.fencingToken,
       });
       return true;
     });
@@ -254,7 +279,11 @@ export class FileTransferStore implements TransferStore {
     await this.withLeaseLock(async () => {
       const lease = await this.readLease(idempotencyKey);
       if (lease?.owner === owner) {
-        await this.unlinkIfPresent(this.leasePathFor(idempotencyKey));
+        await this.writeJson(this.leasePathFor(idempotencyKey), {
+          owner: "",
+          expiresAt: 0,
+          fencingToken: lease.fencingToken ?? 0,
+        });
       }
     });
   }
