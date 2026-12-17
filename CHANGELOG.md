@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Explicit HTTP server hardening and request limits for both `createApiServer()` and `createStoreServer()`. Added `DEFAULT_HTTP_LIMITS`, `resolveHttpLimits()`, `normalizeRequestPath()`, and `limits` option covering `maxHeaderSize` (16 KiB), `maxHeadersCount` (64), `headersTimeoutMs` (10s), `requestTimeoutMs` (30s), `keepAliveTimeoutMs` (5s), and `maxConnections` (256), returning `431` / `408` / `400` with `Connection: close`, rejecting unsupported methods (`405`) and encoded/traversal paths (`400`), raw-socket hardening tests, and documentation in `docs/SERVER_HARDENING.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
