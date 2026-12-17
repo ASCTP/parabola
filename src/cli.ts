@@ -1,4 +1,4 @@
-import { createApiServer } from "./api.js";
+import { createApiServer, type RateLimitOptions } from "./api.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
@@ -60,17 +60,29 @@ sync:
   --interval <ms>         Watch interval (default: ${DEFAULT_INTERVAL_MS})
 
 serve:
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --host <name>           Bind address (default: 127.0.0.1)
-  --port <n>              Bind port (default: 8787)
-  --token <value>         Bearer token, or set PARABOLA_API_TOKEN
+  --cursor-dir <path>            Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --host <name>                  Bind address (default: 127.0.0.1)
+  --port <n>                     Bind port (default: 8787)
+  --token <value>                Bearer token, or set PARABOLA_API_TOKEN
+  --rate-limit-read <n>          Read requests allowed per interval
+  --rate-limit-read-burst <n>    Read burst capacity (default: --rate-limit-read)
+  --rate-limit-operate <n>       Operate requests allowed per interval
+  --rate-limit-operate-burst <n> Operate burst capacity (default: --rate-limit-operate)
+  --rate-limit-interval <ms>     Rate limit refill interval in ms (default: 60000)
+  --rate-limit-max-identities <n> Max tracked caller identities (default: 10000)
 
 store:
-  --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --host <name>           Bind address (default: 127.0.0.1)
-  --port <n>              Bind port (default: 8788)
-  --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+  --store-dir <path>             Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --cursor-dir <path>            Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --host <name>                  Bind address (default: 127.0.0.1)
+  --port <n>                     Bind port (default: 8788)
+  --token <value>                Bearer token, or set PARABOLA_STORE_TOKEN
+  --rate-limit-read <n>          Read requests allowed per interval
+  --rate-limit-read-burst <n>    Read burst capacity (default: --rate-limit-read)
+  --rate-limit-operate <n>       Operate requests allowed per interval
+  --rate-limit-operate-burst <n> Operate burst capacity (default: --rate-limit-operate)
+  --rate-limit-interval <ms>     Rate limit refill interval in ms (default: 60000)
+  --rate-limit-max-identities <n> Max tracked caller identities (default: 10000)
 `;
 
 interface ParsedArgs {
@@ -464,6 +476,48 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return 0;
 }
 
+const DEFAULT_RATE_LIMIT_INTERVAL_MS = 60_000;
+
+function rateLimitOptionsFromArgs(
+  parsed: ParsedArgs,
+): RateLimitOptions | undefined {
+  const readRequests = integerFlag(parsed, "rate-limit-read");
+  const readBurst = integerFlag(parsed, "rate-limit-read-burst");
+  const operateRequests = integerFlag(parsed, "rate-limit-operate");
+  const operateBurst = integerFlag(parsed, "rate-limit-operate-burst");
+  const intervalMs = integerFlag(
+    parsed,
+    "rate-limit-interval",
+    DEFAULT_RATE_LIMIT_INTERVAL_MS,
+  ) as number;
+  const maxIdentities = integerFlag(parsed, "rate-limit-max-identities");
+
+  if (readRequests === undefined && operateRequests === undefined) {
+    if (readBurst !== undefined || operateBurst !== undefined) {
+      throw new Error(
+        "Rate limit burst flags require --rate-limit-read or --rate-limit-operate",
+      );
+    }
+    return undefined;
+  }
+
+  return {
+    ...(readRequests !== undefined
+      ? { read: { requests: readRequests, intervalMs, burst: readBurst } }
+      : {}),
+    ...(operateRequests !== undefined
+      ? {
+          operate: {
+            requests: operateRequests,
+            intervalMs,
+            burst: operateBurst,
+          },
+        }
+      : {}),
+    ...(maxIdentities !== undefined ? { maxIdentities } : {}),
+  };
+}
+
 async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
     "store-dir",
@@ -471,6 +525,12 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     "host",
     "port",
     "token",
+    "rate-limit-read",
+    "rate-limit-read-burst",
+    "rate-limit-operate",
+    "rate-limit-operate-burst",
+    "rate-limit-interval",
+    "rate-limit-max-identities",
   ]);
 
   const store = new FileTransferStore(
@@ -485,6 +545,7 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
+    rateLimit: rateLimitOptionsFromArgs(parsed),
   });
 
   return await runUntilSignal(api, io);
@@ -497,6 +558,12 @@ async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     "host",
     "port",
     "token",
+    "rate-limit-read",
+    "rate-limit-read-burst",
+    "rate-limit-operate",
+    "rate-limit-operate-burst",
+    "rate-limit-interval",
+    "rate-limit-max-identities",
   ]);
 
   const server = createStoreServer({
@@ -509,6 +576,7 @@ async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8788) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_STORE_TOKEN),
+    rateLimit: rateLimitOptionsFromArgs(parsed),
   });
   return await runUntilSignal(server, io);
 }

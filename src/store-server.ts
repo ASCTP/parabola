@@ -28,6 +28,7 @@ import {
   InvalidIndexerCursorError,
 } from "./indexer/errors.js";
 import type { SettlementMetrics } from "./observability.js";
+import { RateLimiter, type RateLimitOptions } from "./rate-limit.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
@@ -39,6 +40,7 @@ export interface StoreServerOptions {
   port?: number;
   token?: string;
   maxBodyBytes?: number;
+  rateLimit?: RateLimitOptions;
   metrics?: SettlementMetrics;
   onRequest?: (event: StoreRequestEvent) => void;
 }
@@ -163,6 +165,7 @@ async function handle(
   request: IncomingMessage,
   response: ServerResponse,
   options: StoreServerOptions,
+  rateLimiter: RateLimiter | undefined,
 ): Promise<void> {
   const path = requestPath(request);
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
@@ -181,6 +184,13 @@ async function handle(
     request.headers.authorization !== `Bearer ${options.token}`
   ) {
     sendJson(response, 401, { error: "Unauthorized" });
+    return;
+  }
+
+  if (
+    rateLimiter &&
+    !rateLimiter.checkRequest(request, response, options.metrics)
+  ) {
     return;
   }
 
@@ -329,6 +339,9 @@ async function handle(
 }
 
 export function createStoreServer(options: StoreServerOptions): StoreServer {
+  const rateLimiter = options.rateLimit
+    ? new RateLimiter(options.rateLimit)
+    : undefined;
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
 
@@ -357,17 +370,20 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
+    void handle(request, response, options, rateLimiter).then(
+      observe,
+      (error) => {
+        if (response.headersSent) {
+          response.destroy();
+          observe();
+          return;
+        }
+        sendJson(response, statusFor(error), {
+          error: messageFor(error),
+        });
         observe();
-        return;
-      }
-      sendJson(response, statusFor(error), {
-        error: messageFor(error),
-      });
-      observe();
-    });
+      },
+    );
   });
 
   return {
