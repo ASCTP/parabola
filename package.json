@@ -68,7 +68,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "schemas"
   ],
   "engines": {
     "node": ">=20"
@@ -84,6 +85,7 @@
     "lint": "biome lint",
     "format": "biome format --write",
     "format:check": "biome format",
+    "schemas:generate": "node scripts/generate-webhook-schemas.mjs",
     "verify:addresses": "node scripts/verify-contract-addresses.mjs",
     "check:endpoints": "node scripts/check-endpoints.mjs",
     "docs:dev": "pnpm --filter parabola-docs dev",

@@ -5,10 +5,13 @@ import type {
   TransferWebhookEventType,
 } from "./contracts.js";
 
+import { WEBHOOK_EVENT_SCHEMA_VERSION } from "./schemas.js";
+
 export interface TransferWebhookEventOptions {
   id?: string;
   type?: TransferWebhookEventType;
   createdAt?: number;
+  schemaVersion?: number;
 }
 
 function typeForPhase(
@@ -42,6 +45,7 @@ export function transferWebhookEvent(
   }
 
   return {
+    schemaVersion: options.schemaVersion ?? WEBHOOK_EVENT_SCHEMA_VERSION,
     id,
     type: options.type ?? typeForPhase(record.phase),
     createdAt,

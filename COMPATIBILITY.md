@@ -20,6 +20,14 @@ It also includes the `parabola` command line interface: command names, option na
 
 The HTTP routes served by `createApiServer()` and `createStoreServer()`, the webhook signature format, the metric names, and the on-disk layout of the file stores are public as well.
 
+### Webhook event schema versioning
+
+Every transfer webhook payload carries an integer `schemaVersion` (currently `1`) and has a published Draft 2020-12 JSON Schema under `schemas/webhooks/v1/` (shipped in the npm package and documentation site).
+
+- Adding an optional field to a webhook event payload is non-breaking and stays within the current `schemaVersion`.
+- Removing, renaming, or changing the type of an existing field requires bumping `schemaVersion`.
+- When `schemaVersion` increases, Parabola continues emitting the previous schema version for existing endpoints for at least **6 months (or 2 minor releases, whichever is longer)**, announced in `CHANGELOG.md`, so receivers can migrate without downtime.
+
 Anything not exported from an entry point is internal. Importing from `dist/` paths, or from files that are not listed in `exports`, is unsupported and can change in any release.
 
 ## Versioning

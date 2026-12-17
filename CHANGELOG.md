@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Versioned webhook event schemas and dependency-free validators in `@asctp/parabola/webhooks` (`WEBHOOK_EVENT_SCHEMA_VERSION`, `TRANSFER_WEBHOOK_EVENT_TYPES`, `buildTransferEventJsonSchema()`, `buildAllWebhookJsonSchemas()`, `validateWebhookEvent()`, `validateTransferWebhookEvent()`). `transferWebhookEvent()` now includes `schemaVersion: 1`, JSON Schema files are committed and published under `schemas/webhooks/v1/` (and synced to the docs site), and schema evolution guarantees are documented in `COMPATIBILITY.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
