@@ -1,6 +1,16 @@
 export { transfer, completeMint, resolveBurn } from "./transfer.js";
 export { estimateFee } from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
+export {
+  SOLANA_CCTP_DOMAIN,
+  extractCctpMessageFromMessageSentAccount,
+  isSolanaSignature,
+  resolveSolanaBurn,
+} from "./iris/solana-burn.js";
+export type {
+  ResolveSolanaBurnParams,
+  ResolvedSolanaBurn,
+} from "./iris/solana-burn.js";
 export { decodeCctpMessage } from "./utils/message.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
 export { decimalsForChain } from "./utils/amount.js";
@@ -22,6 +32,8 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  SolanaBurnNotFinalizedError,
+  SolanaNotCctpBurnError,
 } from "./errors.js";
 export type { TransferErrorCode } from "./errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
