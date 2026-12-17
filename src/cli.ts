@@ -1,4 +1,5 @@
 import { createApiServer } from "./api.js";
+import { loadCliConfig, maskResolvedConfig } from "./cli-config.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
@@ -25,6 +26,7 @@ const USAGE = `Usage: parabola <command> [options]
 
 Commands:
   list       List stored transfer records
+  config     Inspect resolved CLI configuration (config show)
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
   sync       Advance indexer cursors once or continuously
@@ -32,6 +34,8 @@ Commands:
   store      Start the HTTP store and lease server
 
 Common options:
+  --config <path>         Path to JSON config file (auto-discovers parabola.config.json)
+  --profile <name>        Named profile from config file, or set PARABOLA_PROFILE
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
   --network <name>        mainnet or testnet (default: mainnet)
   --json                  Print machine-readable JSON
@@ -246,10 +250,54 @@ function summarizeCycle(cycle: WorkerCycleResult): string {
     .join("\n");
 }
 
+async function configCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const subcommand = parsed.positionals[0];
+  if (subcommand !== "show" || parsed.positionals.length > 1) {
+    throw new Error(
+      "Usage: parabola config show [--config <path>] [--profile <name>] [--json]",
+    );
+  }
+  assertKnownFlags(parsed, ["config", "profile", "json"]);
+  const resolved = await loadCliConfig({
+    configPath: stringFlag(parsed, "config"),
+    profile: stringFlag(parsed, "profile"),
+  });
+  const masked = maskResolvedConfig(resolved);
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(masked));
+    return 0;
+  }
+  write(io, `network: ${masked.network} (${masked.sources.network})`);
+  write(io, `store.dir: ${masked.store.dir} (${masked.sources["store.dir"]})`);
+  write(
+    io,
+    `store.cursorDir: ${masked.store.cursorDir} (${masked.sources["store.cursorDir"]})`,
+  );
+  write(io, `api.host: ${masked.api.host} (${masked.sources["api.host"]})`);
+  write(io, `api.port: ${masked.api.port} (${masked.sources["api.port"]})`);
+  if (masked.api.token !== undefined) {
+    write(
+      io,
+      `api.token: ${masked.api.token} (${masked.sources["api.token"]})`,
+    );
+  }
+  if (masked.store.token !== undefined) {
+    write(
+      io,
+      `store.token: ${masked.store.token} (${masked.sources["store.token"]})`,
+    );
+  }
+  return 0;
+}
+
 async function listCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertKnownFlags(parsed, ["store-dir", "json"]);
+  assertKnownFlags(parsed, ["config", "profile", "store-dir", "json"]);
+  const config = await loadCliConfig({
+    configPath: stringFlag(parsed, "config"),
+    profile: stringFlag(parsed, "profile"),
+  });
   const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    stringFlag(parsed, "store-dir", config.store.dir) as string,
   );
   const records = await store.list();
 
@@ -548,13 +596,15 @@ export async function main(
       write(io, USAGE.trimEnd());
       return 0;
     }
-    if (parsed.positionals.length > 0) {
+    if (command !== "config" && parsed.positionals.length > 0) {
       throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
     }
 
     switch (command) {
       case "list":
         return await listCommand(parsed, io);
+      case "config":
+        return await configCommand(parsed, io);
       case "reconcile":
         return await reconcileCommand(parsed, io);
       case "resolve":

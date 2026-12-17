@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- CLI configuration files and named profiles (`src/cli-config.ts` and `src/cli.ts`). Added auto-discovery (`parabola.config.json` / `.parabolarc.json`), `--config` / `--profile` / `PARABOLA_PROFILE` support, `${ENV_VAR}` expansion, literal secret rejection, field-path `ConfigValidationError`, `parabola config show` with masked secrets and value sources, and documentation in `docs/CONFIG.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
