@@ -32,3 +32,13 @@ export {
   type TransferEvidence,
 } from "./reconciler.js";
 export { resultFromRecord } from "./record.js";
+export {
+  createDirectoryArchiveSink,
+  createFunctionArchiveSink,
+  importArchivedTransfers,
+  pruneTransfers,
+  type ArchiveSink,
+  type ImportArchiveSummary,
+  type PrunePolicy,
+  type PruneSummary,
+} from "./prune.js";

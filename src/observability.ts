@@ -238,6 +238,18 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
+  parabola_transfers_archived_total: {
+    name: "parabola_transfers_archived_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description: "Total terminal transfer records written to an archive sink.",
+  },
+  parabola_transfers_pruned_total: {
+    name: "parabola_transfers_pruned_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description: "Total terminal transfer records pruned from the store.",
+  },
 };
 
 export interface OpenTelemetryMetricsOptions {
