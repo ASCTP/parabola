@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Mutation testing with Stryker and `@stryker-mutator/vitest-runner` targeting `src/kernel/state.ts`, `src/execution/executor.ts`, `src/execution/reconciler.ts`, and `src/webhooks/signature.ts`. Added `stryker.config.mjs`, `pnpm test:mutation` script, scheduled/on-demand GitHub Actions workflow `.github/workflows/mutation.yml` with report artifact upload, mutation-hardening tests in `tests/mutation-hardening.test.ts`, and documentation (baseline, thresholds, and equivalent-mutant ignore list) in `docs/MUTATION_TESTING.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

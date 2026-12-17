@@ -80,6 +80,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:mutation": "stryker run",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint",
     "format": "biome format --write",
@@ -113,6 +114,8 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
+    "@stryker-mutator/core": "^10.1.1",
+    "@stryker-mutator/vitest-runner": "^10.1.1",
     "@types/node": "^26.1.1",
     "@vitest/coverage-v8": "^4.1.12",
     "tsup": "^8.3.0",
