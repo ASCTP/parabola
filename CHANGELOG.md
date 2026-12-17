@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- PostgreSQL transfer store with atomic row-level leases at `@asctp/parabola/postgres` (`PostgresTransferStore`, `migratePostgres()`, `SqlClient`, `PostgresSchemaVersionError`, `POSTGRES_SCHEMA_VERSION`) using database-clock (`NOW()`) lease expiry, zero added runtime dependencies, a Postgres 16 CI integration job, and adapter docs (`docs/POSTGRES.md`).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
