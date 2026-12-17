@@ -29,3 +29,19 @@ export class IndexerCursorError extends Error {
     this.name = new.target.name;
   }
 }
+
+export class LedgerRangeUnavailableError extends Error {
+  readonly startLedger: number;
+  readonly endLedger: number;
+  readonly reason: string;
+
+  constructor(startLedger: number, endLedger: number, reason: string) {
+    super(
+      `Ledger range ${startLedger}..${endLedger} is unavailable: ${reason}`,
+    );
+    this.name = new.target.name;
+    this.startLedger = startLedger;
+    this.endLedger = endLedger;
+    this.reason = reason;
+  }
+}

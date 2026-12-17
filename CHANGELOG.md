@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Stellar event history beyond the Soroban RPC retention window (`src/indexer/stellar-horizon.ts` and `src/indexer/stellar-events.ts`). Detects `oldestLedger` from RPC health, splits requested ranges across the boundary, falls back to Stellar Horizon (`createHorizonEventReader()`, `extractContractEventsFromMetaXdr()`) for older ledgers, tags events with `source: "rpc" | "horizon"` and surfaces counts in `IndexerSummary.sources`, throws `LedgerRangeUnavailableError` when neither source can serve the range, and documents usage in `docs/STELLAR_HISTORY.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

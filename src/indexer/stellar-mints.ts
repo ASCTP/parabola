@@ -7,9 +7,13 @@ import {
   type ReconcileTransferOutcome,
 } from "../execution/reconciler.js";
 import { toRawAmount } from "../utils/amount.js";
-import type { IndexerSummary, StellarMintIndexOptions } from "./contracts.js";
+import type {
+  IndexerSummary,
+  StellarEventSource,
+  StellarMintIndexOptions,
+} from "./contracts.js";
 import { InvalidLedgerRangeError } from "./errors.js";
-import { readStellarEvents } from "./stellar-events.js";
+import { readStellarEventsWithSource } from "./stellar-events.js";
 
 const EVENT_NAME = "mint_and_forward";
 
@@ -18,6 +22,7 @@ interface StellarMintLog {
   forwardRecipient: string;
   token: string;
   amount: bigint;
+  source?: StellarEventSource;
 }
 
 function decodeMint(event: rpc.Api.EventResponse): StellarMintLog | undefined {
@@ -58,11 +63,12 @@ function decodeMint(event: rpc.Api.EventResponse): StellarMintLog | undefined {
 export async function readStellarMints(
   options: StellarMintIndexOptions,
 ): Promise<StellarMintLog[]> {
-  return readStellarEvents(
+  const tagged = await readStellarEventsWithSource(
     options,
     stellarConfig(options.network).cctpForwarder,
     decodeMint,
   );
+  return tagged.map(({ event, source }) => ({ ...event, source }));
 }
 
 function matchesMint(record: TransferRecord, mint: StellarMintLog): boolean {
@@ -111,6 +117,15 @@ export async function indexStellarMints(
   }
 
   const mints = await readStellarMints(options);
+  const sources: Partial<Record<StellarEventSource, number>> = {};
+  for (const mint of mints) {
+    if (mint.source) {
+      sources[mint.source] = (sources[mint.source] ?? 0) + 1;
+    }
+  }
+  if (Object.keys(sources).length > 0) {
+    summary.sources = sources;
+  }
   for (const record of candidates) {
     const matches = mints.filter((mint) => matchesMint(record, mint));
     if (matches.length === 0) {
