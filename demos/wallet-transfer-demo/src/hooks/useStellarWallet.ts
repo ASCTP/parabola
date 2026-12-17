@@ -1,20 +1,22 @@
 import { useCallback, useEffect, useState } from "react";
-import type { StellarSigner } from "@asctp/parabola";
+import type { StellarWalletsKitLike } from "@asctp/parabola";
 import { connectStellarWallet, stellarWalletStillConnected } from "../lib/stellarWallet.js";
+import { useStellarSigner } from "./useStellarSigner.js";
 import type { WalletStatus } from "./useArcWallet.js";
 
 export function useStellarWallet() {
   const [status, setStatus] = useState<WalletStatus>("idle");
-  const [signer, setSigner] = useState<StellarSigner | null>(null);
+  const [kit, setKit] = useState<StellarWalletsKitLike | null>(null);
   const [address, setAddress] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const signer = useStellarSigner(kit, address);
 
   const connect = useCallback(async () => {
     setStatus("connecting");
     setError(null);
     try {
       const result = await connectStellarWallet();
-      setSigner(result.signer);
+      setKit(result.kit);
       setAddress(result.address);
       setStatus("connected");
     } catch (err) {
@@ -24,7 +26,7 @@ export function useStellarWallet() {
   }, []);
 
   const disconnect = useCallback(() => {
-    setSigner(null);
+    setKit(null);
     setAddress(null);
     setStatus("idle");
     setError(null);

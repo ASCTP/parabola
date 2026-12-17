@@ -6,6 +6,8 @@ export { decodeStellarForwardHook } from "./utils/encoding.js";
 export { decimalsForChain } from "./utils/amount.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
+export { stellarSignerFromKit } from "./kit-signer.js";
+export type { StellarWalletsKitLike } from "./kit-signer.js";
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
 // structurally similar but distinct Keypair types, which the compiler cannot reconcile and
@@ -22,8 +24,12 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  StellarSignerError,
 } from "./errors.js";
-export type { TransferErrorCode } from "./errors.js";
+export type {
+  TransferErrorCode,
+  StellarSignerErrorCode,
+} from "./errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {
   ChainId,

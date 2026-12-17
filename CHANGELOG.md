@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `stellarSignerFromKit(kit, address)` builds a `StellarSigner` from a Stellar Wallets Kit instance (or any structurally compatible object), calling the kit with the network passphrase and address on each signature. The returned envelope is verified to be the same transaction hash that was sent and to carry a valid signature from the address for that network; failures throw `StellarSignerError` with a `code` (`USER_REJECTED`, `WALLET_LOCKED`, `UNSUPPORTED_NETWORK`, `NETWORK_MISMATCH`, `MODIFIED_TRANSACTION`, `UNSIGNED_TRANSACTION`, `INVALID_SIGNATURE`, `INVALID_RESPONSE`, `INVALID_ADDRESS`, `SIGNING_FAILED`). No Stellar Wallets Kit package is added as a dependency. The demo's `useStellarSigner` hook wraps it for React.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
