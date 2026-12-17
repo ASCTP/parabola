@@ -13,6 +13,8 @@ export type {
   IndexerSummary,
   StellarBurnIndexOptions,
   StellarEventReader,
+  StellarEventSource,
+  StellarHorizonReader,
   StellarMintIndexOptions,
 } from "./contracts.js";
 export {
@@ -31,14 +33,23 @@ export {
   InvalidIndexerCursorError,
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
+  LedgerRangeUnavailableError,
 } from "./errors.js";
+export {
+  createHorizonEventReader,
+  defaultHorizonUrl,
+  extractContractEventsFromMetaXdr,
+  type HorizonEventReaderOptions,
+} from "./stellar-horizon.js";
 export {
   indexStellarBurns,
   readStellarBurns,
 } from "./stellar-burns.js";
 export {
   readStellarEvents,
+  readStellarEventsWithSource,
   type StellarEventRange,
+  type TaggedStellarEvent,
 } from "./stellar-events.js";
 export {
   indexStellarMints,

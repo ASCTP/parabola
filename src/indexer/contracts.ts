@@ -9,10 +9,21 @@ export interface ArcBurnIndexOptions {
   rpcUrl?: string;
 }
 
+export type StellarEventSource = "rpc" | "horizon";
+
 export interface StellarEventReader {
   getEvents(
     request: rpc.Api.GetEventsRequest,
   ): Promise<rpc.Api.GetEventsResponse>;
+  getHealth?(): Promise<{ oldestLedger?: number; latestLedger?: number }>;
+}
+
+export interface StellarHorizonReader {
+  getContractEvents(request: {
+    contractId: string;
+    startLedger: number;
+    endLedger: number;
+  }): Promise<rpc.Api.EventResponse[]>;
 }
 
 export interface StellarBurnIndexOptions {
@@ -20,7 +31,10 @@ export interface StellarBurnIndexOptions {
   startLedger: number;
   endLedger: number;
   rpcUrl?: string;
+  horizonUrl?: string;
   reader?: StellarEventReader;
+  horizonReader?: StellarHorizonReader;
+  fetch?: typeof globalThis.fetch;
 }
 
 export interface ArcMintIndexOptions {
@@ -35,7 +49,10 @@ export interface StellarMintIndexOptions {
   startLedger: number;
   endLedger: number;
   rpcUrl?: string;
+  horizonUrl?: string;
   reader?: StellarEventReader;
+  horizonReader?: StellarHorizonReader;
+  fetch?: typeof globalThis.fetch;
 }
 
 export interface IndexerSummary {
@@ -44,4 +61,5 @@ export interface IndexerSummary {
   ambiguous: string[];
   skipped: string[];
   busy: string[];
+  sources?: Partial<Record<StellarEventSource, number>>;
 }
