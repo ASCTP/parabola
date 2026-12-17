@@ -11,6 +11,7 @@ import {
 } from "../errors.js";
 import { TransferProgressError } from "./errors.js";
 import type {
+  ChainId,
   CompleteMintParams,
   CompleteMintResult,
   ResolveBurnParams,
@@ -27,6 +28,7 @@ import {
 import { parseUsdcAmount } from "../utils/encoding.js";
 import { decodeCctpMessage } from "../utils/message.js";
 import type {
+  ChainAdapter,
   SettlementDependencies,
   SettlementKernel,
   TransferProgress,
@@ -36,6 +38,29 @@ import type {
 import { transition, type TransferPhase } from "./state.js";
 
 const FAST_ESTIMATED_DURATION_SECONDS = 15;
+
+function rpcUrlFor(
+  chain: ChainId,
+  urls: { arc?: string; stellar?: string },
+): string | undefined {
+  const byChain: Record<ChainId, string | undefined> = {
+    arc: urls.arc,
+    stellar: urls.stellar,
+    solana: undefined,
+  };
+  return byChain[chain];
+}
+
+function requireChainAdapter(
+  chains: SettlementDependencies["chains"],
+  chain: ChainId,
+): ChainAdapter {
+  const adapter = chains[chain];
+  if (!adapter) {
+    throw new Error(`No chain adapter is configured for ${chain}`);
+  }
+  return adapter;
+}
 
 function progressReporter(handler?: TransferProgressHandler) {
   return async (progress: TransferProgress): Promise<void> => {
@@ -109,8 +134,9 @@ export function createSettlementKernel(
       const fee =
         transferMode === "fast" ? fromRawAmount(feeRaw, params.from) : "0";
 
-      const sourceAdapter = deps.chains[params.from];
-      const destinationAdapter = deps.chains[params.to];
+      const sourceAdapter = requireChainAdapter(deps.chains, params.from);
+      const destinationAdapter = requireChainAdapter(deps.chains, params.to);
+      const rpcUrls = { arc: arcRpcUrl, stellar: stellarRpcUrl };
 
       let phase: TransferPhase = "planned";
 
@@ -118,7 +144,7 @@ export function createSettlementKernel(
         await destinationAdapter.assertCanReceive?.({
           recipient: params.recipient,
           network,
-          rpcUrl: params.to === "stellar" ? stellarRpcUrl : arcRpcUrl,
+          rpcUrl: rpcUrlFor(params.to, rpcUrls),
         });
       } catch (err) {
         transition(phase, { type: "BURN_FAILED" });
@@ -138,7 +164,7 @@ export function createSettlementKernel(
           maxFeeRaw,
           minFinalityThreshold,
           signer: params.signer,
-          rpcUrl: params.from === "arc" ? arcRpcUrl : stellarRpcUrl,
+          rpcUrl: rpcUrlFor(params.from, rpcUrls),
         });
         burnTxHash = burn.transactionHash;
       } catch (err) {
@@ -194,7 +220,7 @@ export function createSettlementKernel(
             message: attestation.message as `0x${string}`,
             attestation: attestation.attestation as `0x${string}`,
             signer: options.destinationSigner,
-            rpcUrl: params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+            rpcUrl: rpcUrlFor(params.to, rpcUrls),
           });
           mintTxHash = mint.transactionHash;
           phase = transition(phase, { type: "MINT_CONFIRMED" });
@@ -281,6 +307,9 @@ export function createSettlementKernel(
           attestationHash: attestation.attestation,
         });
 
+        const destinationAdapter = requireChainAdapter(deps.chains, params.to);
+        const rpcUrls = { arc: arcRpcUrl, stellar: stellarRpcUrl };
+
         if (params.to === "stellar") {
           const { forwardRecipient } = decodeCctpMessage(attestation.message);
           if (!forwardRecipient) {
@@ -288,10 +317,10 @@ export function createSettlementKernel(
               `Burn ${params.burnTxHash} carries no readable Stellar forward recipient, so the account this mint would pay cannot be determined. Refusing to submit a mint to an unknown destination.`,
             );
           }
-          await deps.chains.stellar.assertCanReceive?.({
+          await destinationAdapter.assertCanReceive?.({
             recipient: forwardRecipient,
             network,
-            rpcUrl: stellarRpcUrl,
+            rpcUrl: rpcUrlFor(params.to, rpcUrls),
           });
         }
 
@@ -301,14 +330,14 @@ export function createSettlementKernel(
           burnTxHash: params.burnTxHash,
           attestationHash: attestation.attestation,
         });
-        const mint = await deps.chains[params.to].mint({
+        const mint = await destinationAdapter.mint({
           from: params.from,
           to: params.to,
           network,
           message: attestation.message as `0x${string}`,
           attestation: attestation.attestation as `0x${string}`,
           signer: params.signer,
-          rpcUrl: params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+          rpcUrl: rpcUrlFor(params.to, rpcUrls),
         });
         phase = transition(phase, { type: "MINT_CONFIRMED" });
         await report({

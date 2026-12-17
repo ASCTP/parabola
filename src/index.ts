@@ -27,6 +27,7 @@ export type { TransferErrorCode } from "./errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {
   ChainId,
+  ChainTypeMap,
   Network,
   TransferSpeed,
   TransferMode,
@@ -34,11 +35,14 @@ export type {
   ArcSigner,
   StellarSigner,
   StellarSignFunction,
+  SolanaSigner,
+  SolanaSignFunction,
   Signer,
   TransferOptions,
   TransferOptionsBase,
   ArcDestinationOptions,
   StellarDestinationOptions,
+  SolanaDestinationOptions,
   TransferParams,
   TransferResult,
   EstimateFeeParams,

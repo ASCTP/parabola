@@ -51,10 +51,14 @@ export class ChainAdapterRegistry {
     return [...this.adapters.keys()];
   }
 
-  toRecord(): Record<ChainId, ChainAdapter> {
-    return {
-      arc: this.require("arc"),
-      stellar: this.require("stellar"),
-    };
+  toRecord(): Partial<Record<ChainId, ChainAdapter>> {
+    if (this.adapters.size === 0) {
+      throw new ProviderRegistryError("No chain adapters are registered");
+    }
+    const record: Partial<Record<ChainId, ChainAdapter>> = {};
+    for (const [chain, adapter] of this.adapters) {
+      record[chain] = adapter;
+    }
+    return record;
   }
 }

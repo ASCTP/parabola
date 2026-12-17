@@ -52,7 +52,7 @@ Parabola publishes ESM and CommonJS builds with type declarations. TypeScript co
 
 ## Supported networks
 
-Parabola supports Circle's Arc network and Stellar through CCTP V2, on mainnet and testnet. Contract addresses and domain identifiers in `src/constants.ts` are verified against live networks in CI. A change to an address or domain identifier is a release note item, because it changes where funds move.
+Parabola supports Circle's Arc network and Stellar through CCTP V2, on mainnet and testnet. The public `ChainId` union and direction parameter types (`TransferParams`, `CompleteMintParams`, `EstimateFeeParams`, `ResolveBurnParams`) are derived from `ChainTypeMap` and also include `"solana"` so Solana adapters can be added without breaking the type surface again; adding a new chain to `ChainId` is a breaking change for consumers that switch exhaustively on `ChainId`. Contract addresses and domain identifiers in `src/constants.ts` are verified against live networks in CI. A change to an address or domain identifier is a release note item, because it changes where funds move.
 
 ## Deprecation
 
