@@ -4,10 +4,12 @@ const approveUsdcOnArc = vi.fn();
 const burnUsdcOnArc = vi.fn();
 const burnUsdcOnArcWithStellarForward = vi.fn();
 const receiveMessageOnArc = vi.fn();
+const isNonceUsedOnArc = vi.fn();
 const approveUsdcOnStellar = vi.fn();
 const burnUsdcOnStellar = vi.fn();
 const mintAndForwardOnStellar = vi.fn();
 const checkStellarRecipientReady = vi.fn();
+const isNonceUsedOnStellar = vi.fn();
 const fetchFastTransferFeeBps = vi.fn();
 const pollForAttestation = vi.fn();
 const getAttestation = vi.fn();
@@ -18,6 +20,7 @@ vi.mock("../src/chains/arc.js", () => ({
   burnUsdcOnArcWithStellarForward: (...args: unknown[]) =>
     burnUsdcOnArcWithStellarForward(...args),
   receiveMessageOnArc: (...args: unknown[]) => receiveMessageOnArc(...args),
+  isNonceUsedOnArc: (...args: unknown[]) => isNonceUsedOnArc(...args),
 }));
 
 vi.mock("../src/chains/stellar.js", () => ({
@@ -27,6 +30,7 @@ vi.mock("../src/chains/stellar.js", () => ({
     mintAndForwardOnStellar(...args),
   checkStellarRecipientReady: (...args: unknown[]) =>
     checkStellarRecipientReady(...args),
+  isNonceUsedOnStellar: (...args: unknown[]) => isNonceUsedOnStellar(...args),
 }));
 
 vi.mock("../src/iris/poll.js", () => ({

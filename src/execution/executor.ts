@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { TransferError } from "../errors.js";
+import { AlreadyMintedError, TransferError } from "../errors.js";
 import type {
   SettlementKernel,
   TransferProgress,
@@ -18,6 +18,7 @@ import {
   TransferLeaseLostError,
   TransferPersistenceError,
 } from "./errors.js";
+import { reconcileRecord } from "./reconciler.js";
 import { resultFromRecord } from "./record.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
@@ -188,6 +189,37 @@ async function persistFailure(
   }
 }
 
+async function reconcileAlreadyMinted(
+  store: TransferStore,
+  record: TransferRecord,
+  err: AlreadyMintedError,
+): Promise<ExecuteTransferOutcome> {
+  reconcileRecord(record, {
+    burnTxHash: err.burnTxHash,
+    attestationHash: err.attestationHash,
+    mintTxHash: err.mintTxHash,
+    alreadyMinted: true,
+  });
+  const result = resultFromRecord(record);
+  if (!result) {
+    throw new Error(
+      `Failed to derive result for already-minted transfer ${record.idempotencyKey}`,
+    );
+  }
+  record.result = result;
+  try {
+    await store.put(record);
+  } catch (putErr) {
+    throw new TransferPersistenceError(
+      "Failed to persist reconciled already-minted transfer state",
+      record,
+      result,
+      { cause: putErr },
+    );
+  }
+  return { record, result };
+}
+
 async function resumeTransfer(
   kernel: SettlementKernel,
   store: TransferStore,
@@ -217,6 +249,9 @@ async function resumeTransfer(
     });
   } catch (err) {
     rethrowProgressError(err, record);
+    if (err instanceof AlreadyMintedError) {
+      return reconcileAlreadyMinted(store, record, err);
+    }
     record.phase = "recoverable";
     record.error = err instanceof Error ? err.message : String(err);
     record.updatedAt = Date.now();
@@ -382,6 +417,9 @@ export async function executeTransfer(
       });
     } catch (err) {
       rethrowProgressError(err, record);
+      if (err instanceof AlreadyMintedError) {
+        return reconcileAlreadyMinted(store, record, err);
+      }
       if (err instanceof TransferError) {
         record.phase = "recoverable";
         record.burnTxHash = err.burnTxHash;
