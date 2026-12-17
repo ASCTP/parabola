@@ -1,3 +1,4 @@
+import { runIndexerCursorStoreSuite } from "../../src/conformance/stores.js";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -34,13 +35,6 @@ afterEach(async () => {
 });
 
 describe("MemoryIndexerCursorStore", () => {
-  it("stores and retrieves a cursor", async () => {
-    const store = new MemoryIndexerCursorStore();
-    await store.put(cursor());
-
-    expect(await store.get("arc:mainnet:burns")).toEqual(cursor());
-  });
-
   it("returns copies rather than mutable internal state", async () => {
     const store = new MemoryIndexerCursorStore();
     await store.put(cursor());
@@ -52,27 +46,6 @@ describe("MemoryIndexerCursorStore", () => {
     first.blockNumber = 999n;
 
     expect(await store.get("arc:mainnet:burns")).toEqual(cursor());
-  });
-
-  it("overwrites and deletes cursors", async () => {
-    const store = new MemoryIndexerCursorStore();
-    await store.put(cursor());
-    await store.put(
-      cursor({ blockNumber: 200n, blockHash: OTHER_HASH, updatedAt: 2 }),
-    );
-
-    expect(await store.get("arc:mainnet:burns")).toMatchObject({
-      blockNumber: 200n,
-      blockHash: OTHER_HASH,
-    });
-
-    await store.delete("arc:mainnet:burns");
-    expect(await store.get("arc:mainnet:burns")).toBeUndefined();
-  });
-
-  it("returns undefined for an unknown stream", async () => {
-    const store = new MemoryIndexerCursorStore();
-    expect(await store.get("missing")).toBeUndefined();
   });
 
   it("rejects invalid cursors", async () => {
@@ -157,3 +130,15 @@ describe("FileIndexerCursorStore", () => {
     expect(await readdir(directory)).toEqual([]);
   });
 });
+
+runIndexerCursorStoreSuite(
+  "MemoryIndexerCursorStore",
+  () => new MemoryIndexerCursorStore(),
+  { describe, it, expect },
+);
+
+runIndexerCursorStoreSuite(
+  "FileIndexerCursorStore",
+  () => new FileIndexerCursorStore(directory),
+  { describe, it, expect },
+);

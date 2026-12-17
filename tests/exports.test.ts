@@ -45,6 +45,10 @@ describe("package subpath exports", () => {
   });
 
   it("exposes the conformance surface", () => {
+    expect(conformance.runTransferStoreSuite).toBeTypeOf("function");
+    expect(conformance.runIndexerCursorStoreSuite).toBeTypeOf("function");
+    expect(conformance.runWebhookEndpointStoreSuite).toBeTypeOf("function");
+    expect(conformance.runWebhookDeliveryStoreSuite).toBeTypeOf("function");
     expect(conformance.ConformanceError).toBeTypeOf("function");
     expect(conformance.assertChainAdapterConforms).toBeTypeOf("function");
     expect(conformance.assertSettlementDependenciesConform).toBeTypeOf(
