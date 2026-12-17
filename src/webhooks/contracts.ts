@@ -15,6 +15,7 @@ export interface WebhookEndpoint {
 }
 
 export interface WebhookEvent<T = unknown> {
+  schemaVersion?: number;
   id: string;
   type: string;
   createdAt: number;
@@ -82,5 +83,6 @@ export type TransferWebhookEventType =
   | "transfer.failed";
 
 export interface TransferWebhookEvent extends WebhookEvent<TransferRecord> {
+  schemaVersion: number;
   type: TransferWebhookEventType;
 }

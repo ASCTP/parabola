@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://useparabola.vercel.app/schemas/webhooks/v1/transfer.pending.v1.schema.json",
+  "title": "Parabola Webhook Event: transfer.pending (v1)",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "id",
+    "type",
+    "createdAt",
+    "data"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Payload schema version."
+    },
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique webhook event identifier."
+    },
+    "type": {
+      "type": "string",
+      "const": "transfer.pending",
+      "description": "Webhook event type."
+    },
+    "createdAt": {
+      "type": "number",
+      "description": "Event creation timestamp in Unix milliseconds."
+    },
+    "data": {
+      "type": "object",
+      "required": [
+        "idempotencyKey",
+        "phase",
+        "from",
+        "to",
+        "network",
+        "amount",
+        "recipient",
+        "createdAt",
+        "updatedAt"
+      ],
+      "properties": {
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1
+        },
+        "phase": {
+          "type": "string",
+          "enum": [
+            "created",
+            "burning",
+            "burned",
+            "attesting",
+            "attested",
+            "minting",
+            "minted",
+            "pending",
+            "recoverable",
+            "failed"
+          ]
+        },
+        "from": {
+          "type": "string",
+          "enum": [
+            "arc",
+            "stellar"
+          ]
+        },
+        "to": {
+          "type": "string",
+          "enum": [
+            "arc",
+            "stellar"
+          ]
+        },
+        "network": {
+          "type": "string",
+          "enum": [
+            "mainnet",
+            "testnet"
+          ]
+        },
+        "amount": {
+          "type": "string",
+          "minLength": 1
+        },
+        "recipient": {
+          "type": "string",
+          "minLength": 1
+        },
+        "speed": {
+          "type": "string",
+          "enum": [
+            "fast",
+            "standard"
+          ]
+        },
+        "burnTxHash": {
+          "type": "string"
+        },
+        "attestationHash": {
+          "type": "string"
+        },
+        "mintTxHash": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "number"
+        },
+        "updatedAt": {
+          "type": "number"
+        },
+        "error": {
+          "type": "string"
+        },
+        "result": {
+          "type": "object"
+        }
+      }
+    }
+  }
+}

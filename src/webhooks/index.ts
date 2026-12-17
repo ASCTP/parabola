@@ -40,6 +40,18 @@ export type {
 export { transferWebhookEvent } from "./transfer-event.js";
 export type { TransferWebhookEventOptions } from "./transfer-event.js";
 export {
+  buildAllWebhookJsonSchemas,
+  buildTransferEventJsonSchema,
+  TRANSFER_WEBHOOK_EVENT_TYPES,
+  validateTransferWebhookEvent,
+  validateWebhookEvent,
+  WEBHOOK_EVENT_SCHEMA_VERSION,
+} from "./schemas.js";
+export type {
+  WebhookSchemaValidationError,
+  WebhookSchemaValidationResult,
+} from "./schemas.js";
+export {
   WebhookDispatcher,
   webhookDeliveryId,
 } from "./dispatcher.js";
