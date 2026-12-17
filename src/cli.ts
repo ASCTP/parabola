@@ -1,7 +1,13 @@
 import { createApiServer } from "./api.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
-import { FileIndexerCursorStore } from "./indexer/cursor.js";
+import { RemoteTransferStore } from "./execution/remote-store.js";
+import type { TransferStore } from "./execution/contracts.js";
+import {
+  FileIndexerCursorStore,
+  type IndexerCursorStore,
+} from "./indexer/cursor.js";
+import { RemoteIndexerCursorStore } from "./indexer/remote-cursor-store.js";
 import { createSettlementRuntime } from "./runtime.js";
 import type { ChainId, Network } from "./types.js";
 import {
@@ -33,6 +39,8 @@ Commands:
 
 Common options:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --store-url <url>       Remote store server URL, or set PARABOLA_STORE_URL
+  --store-token <value>   Remote store bearer token, or set PARABOLA_STORE_TOKEN
   --network <name>        mainnet or testnet (default: mainnet)
   --json                  Print machine-readable JSON
 
@@ -235,6 +243,40 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+interface StoreHandles {
+  store: TransferStore;
+  cursorStore: IndexerCursorStore;
+}
+
+function openStores(parsed: ParsedArgs): StoreHandles {
+  const storeUrl = stringFlag(
+    parsed,
+    "store-url",
+    process.env.PARABOLA_STORE_URL,
+  );
+  if (storeUrl !== undefined) {
+    const token = stringFlag(
+      parsed,
+      "store-token",
+      process.env.PARABOLA_STORE_TOKEN,
+    );
+    return {
+      store: new RemoteTransferStore({ url: storeUrl, token }),
+      cursorStore: new RemoteIndexerCursorStore({ url: storeUrl, token }),
+    };
+  }
+  return {
+    store: new FileTransferStore(
+      stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    ),
+    cursorStore: new FileIndexerCursorStore(
+      stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
+    ),
+  };
+}
+
+const STORE_OPTIONS = ["store-dir", "store-url", "store-token"];
+
 function summarizeCycle(cycle: WorkerCycleResult): string {
   return cycle.tasks
     .map((task) => {
@@ -247,10 +289,8 @@ function summarizeCycle(cycle: WorkerCycleResult): string {
 }
 
 async function listCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertKnownFlags(parsed, ["store-dir", "json"]);
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
+  assertKnownFlags(parsed, [...STORE_OPTIONS, "json"]);
+  const { store } = openStores(parsed);
   const records = await store.list();
 
   if (booleanFlag(parsed, "json")) {
@@ -283,7 +323,7 @@ async function reconcileCommand(
   io: CliIo,
 ): Promise<number> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "key",
     "burn-tx",
     "attestation",
@@ -306,9 +346,7 @@ async function reconcileCommand(
     );
   }
 
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
+  const { store } = openStores(parsed);
   const runtime = createSettlementRuntime(store);
   const outcome = await runtime.reconcile({ idempotencyKey, evidence });
 
@@ -330,13 +368,17 @@ async function reconcileCommand(
 }
 
 async function resolveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertKnownFlags(parsed, ["store-dir", "from", "burn-tx", "network", "json"]);
+  assertKnownFlags(parsed, [
+    ...STORE_OPTIONS,
+    "from",
+    "burn-tx",
+    "network",
+    "json",
+  ]);
   const from = chainFlag(parsed);
   const burnTxHash = requiredStringFlag(parsed, "burn-tx");
   const network = networkFlag(parsed);
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
+  const { store } = openStores(parsed);
   const runtime = createSettlementRuntime(store);
   const resolved = await runtime.resolveBurn({ from, burnTxHash, network });
 
@@ -394,7 +436,7 @@ function stellarOptions(
 
 async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "cursor-dir",
     "network",
     "arc-start-block",
@@ -419,12 +461,7 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     );
   }
 
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
-  const cursorStore = new FileIndexerCursorStore(
-    stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
-  );
+  const { store, cursorStore } = openStores(parsed);
   const runtime = createSettlementRuntime(store);
   const watch = booleanFlag(parsed, "watch");
   const asJson = booleanFlag(parsed, "json");
@@ -466,19 +503,14 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
 
 async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "cursor-dir",
     "host",
     "port",
     "token",
   ]);
 
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
-  const cursorStore = new FileIndexerCursorStore(
-    stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
-  );
+  const { store, cursorStore } = openStores(parsed);
   const api = createApiServer({
     store,
     cursorStore,
