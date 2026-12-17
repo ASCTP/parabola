@@ -56,6 +56,11 @@ export interface TransferOptionsBase {
    * client broadcasts. No effect on Stellar.
    */
   arcRpcUrl?: string;
+  /**
+   * Controls EIP-5792 atomic approve+burn batching on Arc smart-account signers.
+   * Default: "auto" (uses atomic batching when supported, falls back to two transactions).
+   */
+  batching?: "auto" | "off";
 }
 
 /**
