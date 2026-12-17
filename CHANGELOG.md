@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Stuck transfer detection and quarantine across `@asctp/parabola/execution`, `@asctp/parabola/webhooks`, `@asctp/parabola/observability`, CLI, and HTTP API. Added `DEFAULT_STUCK_THRESHOLDS`, `DEFAULT_MAX_PHASE_ATTEMPTS`, `findStuckTransfers()`, `recordPhaseFailure()`, and `unquarantineTransfer()`, per-phase attempt/error tracking and quarantine skipping in `executeTransfer()` and `reconcileTransfer()`, single-emission `transfer.stuck` / `transfer.quarantined` webhook events and metrics, `parabola stuck` / `parabola unquarantine` CLI commands, `GET /transfers/stuck` / `POST /transfers/:idempotencyKey/unquarantine` API routes, and documentation in `docs/STUCK_TRANSFERS.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

@@ -79,7 +79,9 @@ export type TransferWebhookEventType =
   | "transfer.minted"
   | "transfer.pending"
   | "transfer.recoverable"
-  | "transfer.failed";
+  | "transfer.failed"
+  | "transfer.stuck"
+  | "transfer.quarantined";
 
 export interface TransferWebhookEvent extends WebhookEvent<TransferRecord> {
   type: TransferWebhookEventType;

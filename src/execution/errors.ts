@@ -5,6 +5,7 @@ export type TransferConflictReason =
   | "in_progress"
   | "recoverable"
   | "failed"
+  | "quarantined"
   | "mismatch";
 
 export class InvalidIdempotencyKeyError extends Error {
