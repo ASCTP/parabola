@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- In-memory simulated CCTP network (`createSimulatedNetwork()`) in `@asctp/parabola/conformance` with Arc and Stellar chain adapters, attestation and fee adapters, virtual clock, balance and fee modeling, nonce replay protection, deterministic fault injection (`rpc_error`, `attestation_never_arrives`, `mint_revert`, `lost_response_after_submit`), conformance harness verification, and usage documentation (`docs/SIMULATED_NETWORK.md`).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
