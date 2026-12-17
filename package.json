@@ -86,6 +86,8 @@
     "format:check": "biome format",
     "verify:addresses": "node scripts/verify-contract-addresses.mjs",
     "check:endpoints": "node scripts/check-endpoints.mjs",
+    "sbom": "node scripts/generate-sbom.mjs",
+    "sbom:check": "node scripts/generate-sbom.mjs --check",
     "docs:dev": "pnpm --filter parabola-docs dev",
     "docs:build": "pnpm --filter parabola-docs build",
     "smoke": "node scripts/testnet-smoke.mjs",
