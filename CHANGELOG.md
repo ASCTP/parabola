@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `create-parabola-app` project scaffolder in `packages/create-parabola-app`. It prompts for a template (`backend`, `next`, or `worker`), a store (`file` or `postgres`), and a network, with non-interactive `--template`, `--store`, and `--network` flags. Each generated project includes `parabola.config.ts`, `.env.example` with empty secret placeholders, a `Dockerfile`, scripts, tests, and a README, defaults to testnet, and pins `@asctp/parabola` and its dependencies to current versions.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
