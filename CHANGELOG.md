@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AWS Terraform module in `terraform/modules/parabola-aws` that deploys the API, indexer worker, and store server roles on ECS Fargate behind HTTPS load balancers, an encrypted RDS PostgreSQL instance with backups and an RDS-managed master password secret, least-path security groups, and retained CloudWatch log groups. Includes minimal and high availability examples, mocked-provider plan tests run in CI, a cost-driver guide, and a documented testnet apply procedure. Secret values are never accepted as defaults or exposed as outputs.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
