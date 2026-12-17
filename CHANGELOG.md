@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Load test suite for the HTTP operations API and remote store server (`pnpm test:load`, `scripts/run-load-tests.mjs`, k6 scenarios under `load-tests/k6/`), nightly CI workflow (`.github/workflows/load-tests.yml`) with latency and error-rate thresholds, and measured capacity documentation (`docs/LOAD_TESTING.md`).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
