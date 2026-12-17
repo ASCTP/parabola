@@ -21,6 +21,7 @@ export {
   TransferError,
   SubmissionTimeoutError,
   AttestationNotReadyError,
+  CctpMessageDecodeError,
   IrisRequestError,
 } from "./errors.js";
 export type { TransferErrorCode } from "./errors.js";
