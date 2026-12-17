@@ -137,6 +137,38 @@ console.log(result);
 
 See [`examples/stellar-to-arc.ts`](examples/stellar-to-arc.ts) for the full working file.
 
+## Signing with Stellar Wallets Kit
+
+If your app lets users pick a Stellar wallet, pass the Stellar Wallets Kit instance to `stellarSignerFromKit(kit, address)`. The kit is typed structurally, so Parabola does not depend on the kit package:
+
+```typescript
+import { StellarWalletsKit } from "@creit.tech/stellar-wallets-kit";
+import { transfer, stellarSignerFromKit, StellarSignerError } from "@asctp/parabola";
+
+const kit = new StellarWalletsKit({ network: "TESTNET", selectedWalletId: "freighter" });
+const address = (await kit.getAddress()).address;
+const signer = stellarSignerFromKit(kit, address);
+
+try {
+  await transfer({
+    from: "stellar",
+    to: "arc",
+    amount: "25.00",
+    recipient: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+    speed: "standard",
+    signer,
+    network: "testnet",
+  });
+} catch (err) {
+  if (err instanceof StellarSignerError && err.code === "USER_REJECTED") {
+    // the user declined in the wallet
+  }
+  throw err;
+}
+```
+
+On every signature the kit is called with the SDK's network passphrase and the address. The returned envelope must be the same transaction hash that was sent and carry a signature from that address for that network, so a wallet or extension that swaps or edits the transaction is rejected with `StellarSignerError` code `MODIFIED_TRANSACTION` instead of submitting something the caller did not build. User rejection, a locked wallet and an unsupported network map to `USER_REJECTED`, `WALLET_LOCKED` and `UNSUPPORTED_NETWORK`; signing for a different network maps to `NETWORK_MISMATCH`. See [`demos/wallet-transfer-demo/src/hooks/useStellarSigner.ts`](demos/wallet-transfer-demo/src/hooks/useStellarSigner.ts) for a React hook wrapper.
+
 ## Fee estimation
 
 ```typescript
