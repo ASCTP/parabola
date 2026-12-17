@@ -13,9 +13,13 @@ export class MemoryTransferStore implements TransferStore {
   private readonly records = new Map<string, TransferRecord>();
   private readonly leases = new Map<string, TransferLease>();
 
-  async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
+  private read(idempotencyKey: string): TransferRecord | undefined {
     const record = this.records.get(idempotencyKey);
     return record ? clone(record) : undefined;
+  }
+
+  async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
+    return this.read(idempotencyKey);
   }
 
   async list(): Promise<TransferRecord[]> {
@@ -52,7 +56,8 @@ export class MemoryTransferStore implements TransferStore {
   ): Promise<TransferClaim> {
     const now = Date.now();
     const lease = this.leases.get(idempotencyKey);
-    const record = await this.get(idempotencyKey);
+    // Do not yield between reading the lease and assigning its owner.
+    const record = this.read(idempotencyKey);
     if (lease && lease.expiresAt > now && lease.owner !== owner) {
       return { status: "busy", record };
     }
