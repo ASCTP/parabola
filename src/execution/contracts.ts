@@ -16,6 +16,8 @@ export interface TransferRecord {
   recipient: string;
   /** Address that submits the source-chain burn, when known. Used for reconciliation. */
   sourceAddress?: string;
+  /** Optional destination-chain address restricted to submitting the mint. */
+  destinationCaller?: string;
   transferMode?: TransferMode;
   fee?: string;
   burnTxHash?: string;

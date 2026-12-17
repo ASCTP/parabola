@@ -56,6 +56,11 @@ export interface TransferOptionsBase {
    * client broadcasts. No effect on Stellar.
    */
   arcRpcUrl?: string;
+  /**
+   * Optional destination-chain address permitted to submit the mint.
+   * When omitted, CCTP sets destinationCaller to zero (any relayer may mint).
+   */
+  destinationCaller?: string;
 }
 
 /**
