@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Typed browser-safe HTTP client for the operations API (`@asctp/parabola/api-client` and re-exported from `@asctp/parabola/api`). Added `createApiClient()` and `ApiClientError` with methods for every operations API route, bearer auth (static or async provider), optional `429` `Retry-After` retries, timeouts and `AbortSignal`, `bigint` / timestamp normalization, `iterateTransfers()` async pagination iterator, `streamEvents()` SSE/NDJSON helper, and documentation in `docs/API_CLIENT.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
