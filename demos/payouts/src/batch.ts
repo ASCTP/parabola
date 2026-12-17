@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import type { SettlementRuntime } from "@asctp/parabola/runtime";
 import type { TransferParams } from "@asctp/parabola";
 import type {
@@ -21,6 +20,14 @@ export class PayoutBatchError extends Error {
     super(message);
     this.name = "PayoutBatchError";
   }
+}
+
+/**
+ * Batch ids are generated with the platform UUID generator rather than
+ * `node:crypto`, so the same module runs in the browser demo and in Node.
+ */
+function newBatchId(): string {
+  return globalThis.crypto.randomUUID();
 }
 
 /** Idempotency key for a row. Derived, so a retry can never pay twice. */
@@ -57,7 +64,7 @@ export async function createPayoutBatch(
     throw new PayoutBatchError("invalid_batch", "A batch needs at least one row");
   }
   const now = Date.now();
-  const id = options.id ?? randomUUID();
+  const id = options.id ?? newBatchId();
   const batch: PayoutBatch = {
     id,
     state: "draft",

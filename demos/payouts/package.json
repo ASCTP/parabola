@@ -1,7 +1,6 @@
 {
   "name": "payouts-demo",
   "private": true,
-  "ignore": true,
   "version": "0.1.0",
   "description": "Batch payout reference: upload a CSV, validate and simulate every row, require a second approver, then execute through the durable runtime.",
   "type": "module",
