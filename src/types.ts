@@ -52,6 +52,10 @@ export interface TransferOptionsBase {
    */
   stellarRpcUrl?: string;
   /**
+   * Maximum total Stellar fee in stroops tolerated after adding resource and inclusion fee headroom.
+   */
+  maxStellarFee?: number;
+  /**
    * Overrides the Arc RPC URL. Only used for reading receipts; the signer's own
    * client broadcasts. No effect on Stellar.
    */
@@ -154,6 +158,10 @@ export interface CompleteMintOptions {
    * rate-limited; supply your own provider for real usage. No effect on Arc.
    */
   stellarRpcUrl?: string;
+  /**
+   * Maximum total Stellar fee in stroops tolerated after adding resource and inclusion fee headroom.
+   */
+  maxStellarFee?: number;
   /** Overrides the Arc RPC URL. No effect on Stellar. */
   arcRpcUrl?: string;
 }
