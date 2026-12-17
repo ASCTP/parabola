@@ -5,6 +5,20 @@ export { decodeCctpMessage } from "./utils/message.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
 export { decimalsForChain } from "./utils/amount.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
+export {
+  ArcFeeCeilingExceededError,
+  DEFAULT_PRIORITY_FEE_PER_GAS,
+  DEFAULT_REPLACEMENT_BUMP_BPS,
+  bumpArcGasFees,
+  computeArcGasFees,
+  submitArcWithReplacement,
+} from "./chains/arc-gas.js";
+export type {
+  ArcComputedFees,
+  ArcGasOptions,
+  ArcReplacementResult,
+  SubmitArcWithReplacementParams,
+} from "./chains/arc-gas.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
