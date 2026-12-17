@@ -1,3 +1,8 @@
+import { transferHooks } from "../stores/hooks.js";
+import {
+  runIndexerCursorStoreSuite,
+  runTransferStoreSuite,
+} from "../../src/conformance/stores.js";
 import { afterEach, describe, expect, it } from "vitest";
 import type { TransferRecord } from "../../src/execution/contracts.js";
 import { MemoryTransferStore } from "../../src/execution/memory-store.js";
@@ -295,3 +300,15 @@ describe("store server routes", () => {
     expect(response.status).toBe(405);
   });
 });
+
+runTransferStoreSuite(
+  "RemoteTransferStore",
+  async () => new RemoteTransferStore({ url: (await start()).url }),
+  transferHooks,
+);
+
+runIndexerCursorStoreSuite(
+  "RemoteIndexerCursorStore",
+  async () => new RemoteIndexerCursorStore({ url: (await start()).url }),
+  { describe, it, expect },
+);

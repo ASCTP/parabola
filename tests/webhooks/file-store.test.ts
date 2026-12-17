@@ -1,3 +1,4 @@
+import { runWebhookDeliveryStoreSuite } from "../../src/conformance/stores.js";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -125,48 +126,6 @@ describe("file webhook delivery store", () => {
     ).toEqual(["a", "b"]);
   });
 
-  it("lists only pending deliveries that are due", async () => {
-    const store = new FileWebhookDeliveryStore(directory);
-    await store.create(delivery("due", { nextAttemptAt: 1_000 }));
-    await store.create(delivery("future", { nextAttemptAt: 3_000 }));
-    await store.create(
-      delivery("delivered", {
-        status: "delivered",
-        nextAttemptAt: 1_000,
-      }),
-    );
-
-    expect((await store.listDue(2_000)).map((item) => item.id)).toEqual([
-      "due",
-    ]);
-    expect(await store.listDue(2_000, 0)).toEqual([]);
-  });
-
-  it("lists failed deliveries in update order", async () => {
-    const store = new FileWebhookDeliveryStore(directory);
-    await store.create(
-      delivery("later", {
-        status: "failed",
-        updatedAt: 2_000,
-      }),
-    );
-    await store.create(
-      delivery("earlier", {
-        status: "failed",
-        updatedAt: 1_000,
-      }),
-    );
-    await store.create(delivery("pending"));
-
-    expect((await store.listFailed()).map((item) => item.id)).toEqual([
-      "earlier",
-      "later",
-    ]);
-    expect((await store.listFailed(1)).map((item) => item.id)).toEqual([
-      "earlier",
-    ]);
-  });
-
   it("rejects an invalid due limit", async () => {
     const store = new FileWebhookDeliveryStore(directory);
 
@@ -175,3 +134,9 @@ describe("file webhook delivery store", () => {
     await expect(store.listFailed(-1)).rejects.toThrow(RangeError);
   });
 });
+
+runWebhookDeliveryStoreSuite(
+  "FileWebhookDeliveryStore",
+  () => new FileWebhookDeliveryStore(directory),
+  { describe, it, expect },
+);

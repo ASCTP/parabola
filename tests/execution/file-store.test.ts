@@ -1,3 +1,5 @@
+import { transferHooks } from "../stores/hooks.js";
+import { runTransferStoreSuite } from "../../src/conformance/stores.js";
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,12 +35,6 @@ afterEach(async () => {
 });
 
 describe("file transfer store", () => {
-  it("returns undefined for an unknown key", async () => {
-    const store = new FileTransferStore(directory);
-
-    await expect(store.get("missing")).resolves.toBeUndefined();
-  });
-
   it("creates a record that survives reopening the store", async () => {
     const expected = record();
     const store = new FileTransferStore(directory);
@@ -47,16 +43,6 @@ describe("file transfer store", () => {
     await expect(
       new FileTransferStore(directory).get("order-1"),
     ).resolves.toEqual(expected);
-  });
-
-  it("does not overwrite a record that already exists", async () => {
-    const store = new FileTransferStore(directory);
-    await store.create(record());
-
-    await expect(
-      store.create(record({ amount: "99", phase: "minted" })),
-    ).resolves.toBe(false);
-    await expect(store.get("order-1")).resolves.toEqual(record());
   });
 
   it("replaces a record through an atomic temporary file", async () => {
@@ -70,16 +56,6 @@ describe("file transfer store", () => {
     await expect(readdir(directory)).resolves.toEqual([
       `${encodeURIComponent("order-1")}.json`,
     ]);
-  });
-
-  it("deletes a record and treats a missing delete as a no-op", async () => {
-    const store = new FileTransferStore(directory);
-    await store.create(record());
-
-    await store.delete("order-1");
-
-    await expect(store.get("order-1")).resolves.toBeUndefined();
-    await expect(store.delete("order-1")).resolves.toBeUndefined();
   });
 
   it("encodes unsafe keys and creates nested directories", async () => {
@@ -150,27 +126,6 @@ describe("file transfer store", () => {
     ).resolves.toMatchObject({ status: "busy" });
   });
 
-  it("renews a lease only for its owner", async () => {
-    const store = new FileTransferStore(directory);
-    await store.claim("order-1", "owner-a", 60_000);
-
-    await expect(store.renew("order-1", "owner-a", 60_000)).resolves.toBe(true);
-    await expect(store.renew("order-1", "owner-b", 60_000)).resolves.toBe(
-      false,
-    );
-  });
-
-  it("releases a lease and allows another owner to claim", async () => {
-    const store = new FileTransferStore(directory);
-    await store.claim("order-1", "owner-a", 60_000);
-
-    await store.release("order-1", "owner-a");
-
-    await expect(
-      store.claim("order-1", "owner-b", 60_000),
-    ).resolves.toMatchObject({ status: "claimed" });
-  });
-
   it("reclaims an expired lease", async () => {
     const store = new FileTransferStore(directory);
     await store.claim("order-1", "owner-a", 0);
@@ -197,16 +152,10 @@ describe("file transfer store", () => {
       "claimed",
     ]);
   });
-
-  it("removes the lease when a record is deleted", async () => {
-    const store = new FileTransferStore(directory);
-    await store.create(record());
-    await store.claim("order-1", "owner-a", 60_000);
-
-    await store.delete("order-1");
-
-    await expect(store.claim("order-1", "owner-b", 60_000)).resolves.toEqual({
-      status: "claimed",
-    });
-  });
 });
+
+runTransferStoreSuite(
+  "FileTransferStore",
+  () => new FileTransferStore(directory),
+  transferHooks,
+);
