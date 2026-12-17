@@ -80,11 +80,11 @@ describe("transfer reconciler", () => {
       }),
     ).rejects.toBeInstanceOf(TransferNotFoundError);
 
-    await expect(store.claim("missing", "other-owner", 1_000)).resolves.toEqual(
-      {
-        status: "claimed",
-      },
-    );
+    await expect(
+      store.claim("missing", "other-owner", 1_000),
+    ).resolves.toMatchObject({
+      status: "claimed",
+    });
   });
 
   it("promotes a burning transfer with observed burn evidence", async () => {

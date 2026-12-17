@@ -1,9 +1,11 @@
 import type {
   TransferClaim,
   TransferLease,
+  TransferPutOptions,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import { StaleLeaseError } from "./errors.js";
 
 function clone(record: TransferRecord): TransferRecord {
   return structuredClone(record);
@@ -12,6 +14,7 @@ function clone(record: TransferRecord): TransferRecord {
 export class MemoryTransferStore implements TransferStore {
   private readonly records = new Map<string, TransferRecord>();
   private readonly leases = new Map<string, TransferLease>();
+  private readonly fencingTokens = new Map<string, number>();
 
   async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
     const record = this.records.get(idempotencyKey);
@@ -36,7 +39,21 @@ export class MemoryTransferStore implements TransferStore {
     return true;
   }
 
-  async put(record: TransferRecord): Promise<void> {
+  async put(
+    record: TransferRecord,
+    options?: TransferPutOptions,
+  ): Promise<void> {
+    const currentToken = this.fencingTokens.get(record.idempotencyKey) ?? 0;
+    if (
+      options?.fencingToken !== undefined &&
+      options.fencingToken < currentToken
+    ) {
+      throw new StaleLeaseError(
+        record.idempotencyKey,
+        options.fencingToken,
+        currentToken,
+      );
+    }
     this.records.set(record.idempotencyKey, clone(record));
   }
 
@@ -56,11 +73,16 @@ export class MemoryTransferStore implements TransferStore {
     if (lease && lease.expiresAt > now && lease.owner !== owner) {
       return { status: "busy", record };
     }
+    const nextToken = (this.fencingTokens.get(idempotencyKey) ?? 0) + 1;
+    this.fencingTokens.set(idempotencyKey, nextToken);
     this.leases.set(idempotencyKey, {
       owner,
       expiresAt: now + leaseMs,
+      fencingToken: nextToken,
     });
-    return record ? { status: "claimed", record } : { status: "claimed" };
+    return record
+      ? { status: "claimed", fencingToken: nextToken, record }
+      : { status: "claimed", fencingToken: nextToken };
   }
 
   async renew(

@@ -1,11 +1,13 @@
 export type {
   TransferClaim,
   TransferLease,
+  TransferPutOptions,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
 export {
   InvalidIdempotencyKeyError,
+  StaleLeaseError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,

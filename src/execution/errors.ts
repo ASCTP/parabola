@@ -60,6 +60,26 @@ export class TransferLeaseLostError extends Error {
   }
 }
 
+export class StaleLeaseError extends Error {
+  readonly idempotencyKey: string;
+  readonly providedToken: number;
+  readonly currentToken: number;
+
+  constructor(
+    idempotencyKey: string,
+    providedToken: number,
+    currentToken: number,
+  ) {
+    super(
+      `Stale fencing token ${providedToken} for transfer ${idempotencyKey} (current token is ${currentToken})`,
+    );
+    this.name = new.target.name;
+    this.idempotencyKey = idempotencyKey;
+    this.providedToken = providedToken;
+    this.currentToken = currentToken;
+  }
+}
+
 export class TransferPersistenceError extends Error {
   readonly record: TransferRecord;
   readonly result?: TransferResult;

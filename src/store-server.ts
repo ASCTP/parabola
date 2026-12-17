@@ -7,6 +7,7 @@ import {
 import type { TransferRecord, TransferStore } from "./execution/contracts.js";
 import {
   InvalidIdempotencyKeyError,
+  StaleLeaseError,
   TransferConflictError,
   TransferLeaseLostError,
   TransferNotFoundError,
@@ -266,7 +267,39 @@ async function handle(
           "idempotencyKey must match the request path",
         );
       }
-      await options.transferStore.put(record);
+      const rawToken = new URL(
+        request.url ?? "/",
+        "http://localhost",
+      ).searchParams.get("fencingToken");
+      let fencingToken: number | undefined;
+      if (rawToken !== null) {
+        const parsed = Number(rawToken);
+        if (!Number.isInteger(parsed) || parsed < 0) {
+          throw new HttpRequestError(
+            400,
+            "fencingToken must be a non-negative integer",
+          );
+        }
+        fencingToken = parsed;
+      }
+      try {
+        await options.transferStore.put(
+          record,
+          fencingToken !== undefined ? { fencingToken } : undefined,
+        );
+      } catch (err) {
+        if (err instanceof StaleLeaseError) {
+          sendJson(response, 409, {
+            error: err.message,
+            code: "STALE_LEASE",
+            idempotencyKey: err.idempotencyKey,
+            providedToken: err.providedToken,
+            currentToken: err.currentToken,
+          });
+          return;
+        }
+        throw err;
+      }
       sendNoContent(response);
       return;
     }
