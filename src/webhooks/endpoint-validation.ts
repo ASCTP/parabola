@@ -1,6 +1,25 @@
 import type { WebhookEndpoint } from "./contracts.js";
 import { WebhookConfigurationError } from "./errors.js";
 
+const KAFKA_TOPIC_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const MAX_KAFKA_TOPIC_LENGTH = 249;
+
+export function assertKafkaTopicName(topic: string, endpointId?: string): void {
+  if (
+    typeof topic !== "string" ||
+    topic.length === 0 ||
+    topic.length > MAX_KAFKA_TOPIC_LENGTH ||
+    topic === "." ||
+    topic === ".." ||
+    !KAFKA_TOPIC_PATTERN.test(topic)
+  ) {
+    throw new WebhookConfigurationError(
+      `Invalid Kafka topic name: ${JSON.stringify(topic)}`,
+      endpointId,
+    );
+  }
+}
+
 export function assertWebhookEndpoint(endpoint: WebhookEndpoint): void {
   if (endpoint.id.trim() === "") {
     throw new WebhookConfigurationError(
@@ -13,6 +32,9 @@ export function assertWebhookEndpoint(endpoint: WebhookEndpoint): void {
       endpoint.id,
     );
   }
+  if (endpoint.topic !== undefined) {
+    assertKafkaTopicName(endpoint.topic, endpoint.id);
+  }
   let url: URL;
   try {
     url = new URL(endpoint.url);
@@ -22,9 +44,15 @@ export function assertWebhookEndpoint(endpoint: WebhookEndpoint): void {
       endpoint.id,
     );
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
+  const allowedProtocols =
+    endpoint.topic !== undefined
+      ? ["http:", "https:", "kafka:", "kafka+ssl:"]
+      : ["http:", "https:"];
+  if (!allowedProtocols.includes(url.protocol)) {
     throw new WebhookConfigurationError(
-      "Webhook endpoint url must use http or https",
+      endpoint.topic !== undefined
+        ? "Webhook endpoint url must use http, https, kafka, or kafka+ssl"
+        : "Webhook endpoint url must use http or https",
       endpoint.id,
     );
   }
