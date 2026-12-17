@@ -4,6 +4,12 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import {
+  authorizeHttpRequest,
+  requiredScopeForMethod,
+  resolveAuthenticator,
+  type Authenticator,
+} from "./auth.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
@@ -64,6 +70,7 @@ export interface ApiServerOptions {
   host?: string;
   port?: number;
   token?: string;
+  authenticator?: Authenticator;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
   onRequest?: (event: ApiRequestEvent) => void;
@@ -161,6 +168,7 @@ async function handle(
   response: ServerResponse,
   options: ApiServerOptions,
   runtime: ApiRuntime,
+  authenticator: Authenticator | undefined,
 ): Promise<void> {
   const url = new URL(
     request.url ?? "/",
@@ -177,11 +185,13 @@ async function handle(
     return;
   }
 
-  if (
-    options.token !== undefined &&
-    request.headers.authorization !== `Bearer ${options.token}`
-  ) {
-    sendJson(response, 401, { error: "Unauthorized" });
+  const caller = await authorizeHttpRequest(
+    request,
+    response,
+    authenticator,
+    requiredScopeForMethod(request.method),
+  );
+  if (!caller) {
     return;
   }
 
@@ -321,6 +331,24 @@ async function handle(
 }
 
 export {
+  CompositeAuthenticator,
+  JwtAuthenticator,
+  PARABOLA_OPERATE_SCOPE,
+  PARABOLA_READ_SCOPE,
+  SUPPORTED_JWT_ALGORITHMS,
+  StaticTokenAuthenticator,
+  createJwtAuthenticator,
+  type ApiScope,
+  type AuthFailureCode,
+  type AuthResult,
+  type AuthenticatedCaller,
+  type Authenticator,
+  type JsonWebKeySet,
+  type JsonWebKeyWithMeta,
+  type JwtAlgorithm,
+  type JwtAuthenticatorOptions,
+} from "./auth.js";
+export {
   createStoreServer,
   type StoreAddress,
   type StoreRequestEvent,
@@ -330,6 +358,7 @@ export {
 
 export function createApiServer(options: ApiServerOptions): ApiServer {
   const runtime = options.runtime ?? createSettlementRuntime(options.store);
+  const authenticator = resolveAuthenticator(options);
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
 
@@ -358,15 +387,18 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, runtime).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
+    void handle(request, response, options, runtime, authenticator).then(
+      observe,
+      (error) => {
+        if (response.headersSent) {
+          response.destroy();
+          observe();
+          return;
+        }
+        sendJson(response, statusFor(error), { error: messageFor(error) });
         observe();
-        return;
-      }
-      sendJson(response, statusFor(error), { error: messageFor(error) });
-      observe();
-    });
+      },
+    );
   });
 
   return {

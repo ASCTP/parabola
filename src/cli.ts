@@ -1,4 +1,5 @@
 import { createApiServer } from "./api.js";
+import { createJwtAuthenticator, type Authenticator } from "./auth.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
@@ -63,14 +64,20 @@ serve:
   --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8787)
-  --token <value>         Bearer token, or set PARABOLA_API_TOKEN
+  --token <value>         Bearer token, or set PARABOLA_API_TOKEN (carries operate scope)
+  --jwt-issuer <url>      Expected JWT iss claim, or set PARABOLA_JWT_ISSUER
+  --jwt-audience <value>  Expected JWT aud claim, or set PARABOLA_JWT_AUDIENCE
+  --jwks-uri <uri|path>   JWKS URL or file path, or set PARABOLA_JWKS_URI
 
 store:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
   --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8788)
-  --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+  --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN (carries operate scope)
+  --jwt-issuer <url>      Expected JWT iss claim, or set PARABOLA_JWT_ISSUER
+  --jwt-audience <value>  Expected JWT aud claim, or set PARABOLA_JWT_AUDIENCE
+  --jwks-uri <uri|path>   JWKS URL or file path, or set PARABOLA_JWKS_URI
 `;
 
 interface ParsedArgs {
@@ -464,6 +471,32 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return 0;
 }
 
+function jwtAuthenticatorFromArgs(
+  parsed: ParsedArgs,
+): Authenticator | undefined {
+  const issuer = stringFlag(
+    parsed,
+    "jwt-issuer",
+    process.env.PARABOLA_JWT_ISSUER,
+  );
+  const audience = stringFlag(
+    parsed,
+    "jwt-audience",
+    process.env.PARABOLA_JWT_AUDIENCE,
+  );
+  const jwksUri = stringFlag(parsed, "jwks-uri", process.env.PARABOLA_JWKS_URI);
+
+  if (issuer === undefined && audience === undefined && jwksUri === undefined) {
+    return undefined;
+  }
+  if (!issuer || !audience || !jwksUri) {
+    throw new Error(
+      "JWT authentication requires --jwt-issuer, --jwt-audience, and --jwks-uri",
+    );
+  }
+  return createJwtAuthenticator({ issuer, audience, jwksUri });
+}
+
 async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
     "store-dir",
@@ -471,6 +504,9 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     "host",
     "port",
     "token",
+    "jwt-issuer",
+    "jwt-audience",
+    "jwks-uri",
   ]);
 
   const store = new FileTransferStore(
@@ -485,6 +521,7 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
+    authenticator: jwtAuthenticatorFromArgs(parsed),
   });
 
   return await runUntilSignal(api, io);
@@ -497,6 +534,9 @@ async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     "host",
     "port",
     "token",
+    "jwt-issuer",
+    "jwt-audience",
+    "jwks-uri",
   ]);
 
   const server = createStoreServer({
@@ -509,6 +549,7 @@ async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8788) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_STORE_TOKEN),
+    authenticator: jwtAuthenticatorFromArgs(parsed),
   });
   return await runUntilSignal(server, io);
 }
