@@ -395,6 +395,39 @@ export interface SettlementLogger {
   log(record: SettlementLogRecord): void;
 }
 
+export interface SettlementErrorReporter {
+  report(error: unknown, fields?: Record<string, unknown>): void;
+}
+
+export interface ReportedError {
+  error: unknown;
+  timestamp: number;
+  fields?: Record<string, unknown>;
+}
+
+export class MemoryErrorReporter implements SettlementErrorReporter {
+  private readonly reports: ReportedError[] = [];
+
+  report(error: unknown, fields?: Record<string, unknown>): void {
+    this.reports.push({
+      error,
+      timestamp: Date.now(),
+      fields: fields ? { ...fields } : undefined,
+    });
+  }
+
+  snapshot(): ReportedError[] {
+    return this.reports.map((report) => ({
+      ...report,
+      fields: report.fields ? { ...report.fields } : undefined,
+    }));
+  }
+
+  reset(): void {
+    this.reports.length = 0;
+  }
+}
+
 export type LogSink = (line: string) => void;
 
 function jsonReplacer(_key: string, value: unknown): unknown {

@@ -2,6 +2,7 @@ import { rpc } from "@stellar/stellar-sdk";
 import type { Hex } from "viem";
 import { stellarConfig } from "../constants.js";
 import type { TransferStore } from "../execution/contracts.js";
+import type { TransferEventSink } from "../events.js";
 import type { Network } from "../types.js";
 import type { IndexerCursor, IndexerCursorStore } from "./cursor.js";
 import type {
@@ -41,6 +42,7 @@ export interface StellarSyncResult {
 type StellarIndexer = (
   store: TransferStore,
   options: StellarBurnIndexOptions | StellarMintIndexOptions,
+  emit?: TransferEventSink,
 ) => Promise<IndexerSummary>;
 
 function emptySummary(): IndexerSummary {
@@ -92,6 +94,7 @@ async function syncStellarIndexer(
   options: StellarSyncOptions,
   stream: string,
   index: StellarIndexer,
+  emit?: TransferEventSink,
 ): Promise<StellarSyncResult> {
   if (!Number.isInteger(options.startLedger) || options.startLedger < 0) {
     throw new RangeError("startLedger must be a non-negative integer");
@@ -147,13 +150,17 @@ async function syncStellarIndexer(
     fromLedger = cursorSequence + 1;
   }
 
-  const summary = await index(store, {
-    network: options.network,
-    startLedger: fromLedger,
-    endLedger: tip,
-    rpcUrl: options.rpcUrl,
-    reader: options.eventReader,
-  });
+  const summary = await index(
+    store,
+    {
+      network: options.network,
+      startLedger: fromLedger,
+      endLedger: tip,
+      rpcUrl: options.rpcUrl,
+      reader: options.eventReader,
+    },
+    emit,
+  );
 
   const tipLedger = await reader.getLedger(tip);
   if (!tipLedger) {
@@ -181,15 +188,17 @@ async function syncStellarIndexer(
 export async function syncStellarBurns(
   store: TransferStore,
   options: StellarSyncOptions,
+  emit?: TransferEventSink,
 ): Promise<StellarSyncResult> {
   const stream = options.stream ?? `stellar:${options.network}:burns`;
-  return syncStellarIndexer(store, options, stream, indexStellarBurns);
+  return syncStellarIndexer(store, options, stream, indexStellarBurns, emit);
 }
 
 export async function syncStellarMints(
   store: TransferStore,
   options: StellarSyncOptions,
+  emit?: TransferEventSink,
 ): Promise<StellarSyncResult> {
   const stream = options.stream ?? `stellar:${options.network}:mints`;
-  return syncStellarIndexer(store, options, stream, indexStellarMints);
+  return syncStellarIndexer(store, options, stream, indexStellarMints, emit);
 }

@@ -2,6 +2,7 @@ import { BlockNotFoundError, createPublicClient, http, type Hex } from "viem";
 import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { arcConfig } from "../constants.js";
 import type { TransferStore } from "../execution/contracts.js";
+import type { TransferEventSink } from "../events.js";
 import type { Network } from "../types.js";
 import { indexArcBurns } from "./arc-burns.js";
 import { indexArcMints } from "./arc-mints.js";
@@ -40,6 +41,7 @@ export interface ArcSyncResult {
 type ArcIndexer = (
   store: TransferStore,
   options: ArcBurnIndexOptions | ArcMintIndexOptions,
+  emit?: TransferEventSink,
 ) => Promise<IndexerSummary>;
 
 function emptySummary(): IndexerSummary {
@@ -90,6 +92,7 @@ async function syncArcIndexer(
   options: ArcSyncOptions,
   stream: string,
   index: ArcIndexer,
+  emit?: TransferEventSink,
 ): Promise<ArcSyncResult> {
   if (options.startBlock < 0n) {
     throw new RangeError("startBlock must not be negative");
@@ -167,12 +170,16 @@ async function syncArcIndexer(
     };
   }
 
-  const summary = await index(store, {
-    network: options.network,
-    fromBlock,
-    toBlock: tip,
-    rpcUrl: options.rpcUrl,
-  });
+  const summary = await index(
+    store,
+    {
+      network: options.network,
+      fromBlock,
+      toBlock: tip,
+      rpcUrl: options.rpcUrl,
+    },
+    emit,
+  );
 
   const tipBlock = await reader.getBlock(tip);
   if (!tipBlock) {
@@ -201,15 +208,17 @@ async function syncArcIndexer(
 export async function syncArcBurns(
   store: TransferStore,
   options: ArcSyncOptions,
+  emit?: TransferEventSink,
 ): Promise<ArcSyncResult> {
   const stream = options.stream ?? `arc:${options.network}:burns`;
-  return syncArcIndexer(store, options, stream, indexArcBurns);
+  return syncArcIndexer(store, options, stream, indexArcBurns, emit);
 }
 
 export async function syncArcMints(
   store: TransferStore,
   options: ArcSyncOptions,
+  emit?: TransferEventSink,
 ): Promise<ArcSyncResult> {
   const stream = options.stream ?? `arc:${options.network}:mints`;
-  return syncArcIndexer(store, options, stream, indexArcMints);
+  return syncArcIndexer(store, options, stream, indexArcMints, emit);
 }
