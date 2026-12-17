@@ -1,5 +1,6 @@
-import { createPublicClient, http, defineChain, type Hex } from "viem";
+import { createPublicClient, defineChain, type Hex } from "viem";
 import { ARC_TESTNET, ARC_MAINNET, arcConfig } from "../constants.js";
+import { arcTransportFor, type RpcUrlInput } from "../rpc-pool.js";
 import type { ArcSigner, Network } from "../types.js";
 import { SubmissionTimeoutError } from "../errors.js";
 
@@ -98,11 +99,11 @@ const erc20Abi = [
  * viem prefers a supplied transport over the chain's rpcUrls.default, so a caller routing
  * around the public endpoint gets it for the receipt waits too.
  */
-function publicClient(network: Network, rpcUrl?: string) {
+function publicClient(network: Network, rpcUrl?: RpcUrlInput) {
   const chain = chainFor(network);
   return createPublicClient({
     chain,
-    transport: http(rpcUrl ?? arcConfig(network).rpcUrl),
+    transport: arcTransportFor(rpcUrl, arcConfig(network).rpcUrl),
   });
 }
 
@@ -115,7 +116,7 @@ async function writeAndWait(
   signer: ArcSigner,
   request: WriteContractRequest,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ) {
   const account = signer.walletClient.account;
   if (!account) {
@@ -143,7 +144,7 @@ export async function approveUsdcOnArc(
   signer: ArcSigner,
   amountRaw: bigint,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ): Promise<Hex> {
   const arc = arcConfig(network);
   return writeAndWait(
@@ -169,7 +170,7 @@ export async function burnUsdcOnArc(params: {
   signer: ArcSigner;
   network: Network;
   /** Overrides the Arc RPC endpoint. Falls back to the network's public default. */
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }): Promise<Hex> {
   const arc = arcConfig(params.network);
   return writeAndWait(
@@ -208,7 +209,7 @@ export async function burnUsdcOnArcWithStellarForward(params: {
   signer: ArcSigner;
   network: Network;
   /** Overrides the Arc RPC endpoint. Falls back to the network's public default. */
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }): Promise<Hex> {
   const arc = arcConfig(params.network);
   return writeAndWait(
@@ -240,7 +241,7 @@ export async function receiveMessageOnArc(params: {
   signer: ArcSigner;
   network: Network;
   /** Overrides the Arc RPC endpoint. Falls back to the network's public default. */
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }): Promise<Hex> {
   const arc = arcConfig(params.network);
   return writeAndWait(

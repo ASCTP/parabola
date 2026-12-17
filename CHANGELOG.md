@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Health-scored multi-endpoint RPC pool for Arc and Stellar chain readers. Added `createRpcPool()`, `parseRpcUrls()`, `arcTransportFor()`, `stellarReaderFor()`, `RpcPoolExhaustedError`, and `RpcQuorumError` (exported from `@asctp/parabola` and `@asctp/parabola/providers`) with success-rate and EWMA-latency ordering, failure cooldown, optional background probing, `quorum: 2` agreement checks, `parabola_rpc_pool_requests_total` / `parabola_rpc_pool_healthy_endpoints` metrics, multi-URL / comma-separated URL support across all `rpcUrl` options and `parabola sync --arc-rpc-url` / `--stellar-rpc-url`, and documentation in `docs/RPC_POOL.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

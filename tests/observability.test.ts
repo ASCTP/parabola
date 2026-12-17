@@ -258,6 +258,14 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
+    metrics.counter("parabola_rpc_pool_requests_total", 1, {
+      chain: "arc",
+      endpoint: "https://rpc.example.com",
+      outcome: "ok",
+    });
+    metrics.gauge("parabola_rpc_pool_healthy_endpoints", 2, {
+      chain: "arc",
+    });
 
     expect(fake.instruments).toHaveLength(
       Object.keys(PARABOLA_METRIC_DEFINITIONS).length,
@@ -285,7 +293,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(9);
+    expect(fake.counterAdds).toHaveLength(10);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,

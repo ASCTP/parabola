@@ -1,12 +1,13 @@
 import type { rpc } from "@stellar/stellar-sdk";
 import type { ReconcileTransferOutcome } from "../execution/reconciler.js";
+import type { RpcUrlInput } from "../rpc-pool.js";
 import type { Network } from "../types.js";
 
 export interface ArcBurnIndexOptions {
   network: Network;
   fromBlock: bigint;
   toBlock: bigint;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }
 
 export interface StellarEventReader {
@@ -19,7 +20,7 @@ export interface StellarBurnIndexOptions {
   network: Network;
   startLedger: number;
   endLedger: number;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   reader?: StellarEventReader;
 }
 
@@ -27,14 +28,14 @@ export interface ArcMintIndexOptions {
   network: Network;
   fromBlock: bigint;
   toBlock: bigint;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }
 
 export interface StellarMintIndexOptions {
   network: Network;
   startLedger: number;
   endLedger: number;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   reader?: StellarEventReader;
 }
 

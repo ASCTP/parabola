@@ -1,5 +1,6 @@
 import type { WalletClient } from "viem";
 import type { Keypair } from "@stellar/stellar-sdk";
+import type { RpcUrlInput } from "./rpc-pool.js";
 import type { CctpBurnMessage } from "./utils/message.js";
 
 export type { CctpBurnMessage };
@@ -50,12 +51,12 @@ export interface TransferOptionsBase {
    * Overrides the Stellar Soroban RPC URL. The mainnet default endpoint is
    * rate-limited; supply your own provider for real usage. No effect on Arc.
    */
-  stellarRpcUrl?: string;
+  stellarRpcUrl?: RpcUrlInput;
   /**
-   * Overrides the Arc RPC URL. Only used for reading receipts; the signer's own
-   * client broadcasts. No effect on Stellar.
+   * Overrides the Arc RPC URL (or list / comma-separated list of URLs). Only used
+   * for reading receipts; the signer's own client broadcasts. No effect on Stellar.
    */
-  arcRpcUrl?: string;
+  arcRpcUrl?: RpcUrlInput;
 }
 
 /**
@@ -153,9 +154,9 @@ export interface CompleteMintOptions {
    * Overrides the Stellar Soroban RPC URL. The mainnet default endpoint is
    * rate-limited; supply your own provider for real usage. No effect on Arc.
    */
-  stellarRpcUrl?: string;
-  /** Overrides the Arc RPC URL. No effect on Stellar. */
-  arcRpcUrl?: string;
+  stellarRpcUrl?: RpcUrlInput;
+  /** Overrides the Arc RPC URL (or list / comma-separated list of URLs). No effect on Stellar. */
+  arcRpcUrl?: RpcUrlInput;
 }
 
 /**
@@ -180,9 +181,9 @@ interface CompleteMintParamsBase {
   /** Milliseconds before polling gives up. Default 300000. */
   pollTimeout?: number;
   /** Overrides the Stellar Soroban RPC URL. No effect on Arc. */
-  stellarRpcUrl?: string;
-  /** Overrides the Arc RPC URL. No effect on Stellar. */
-  arcRpcUrl?: string;
+  stellarRpcUrl?: RpcUrlInput;
+  /** Overrides the Arc RPC URL (or list / comma-separated list of URLs). No effect on Stellar. */
+  arcRpcUrl?: RpcUrlInput;
 }
 
 export interface CompleteMintResult {

@@ -2,6 +2,7 @@ import type { ArcSyncResult } from "./indexer/arc-sync.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import type { StellarSyncResult } from "./indexer/stellar-sync.js";
 import type { SettlementMetrics } from "./observability.js";
+import type { RpcUrlInput } from "./rpc-pool.js";
 import type { SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
 
@@ -16,7 +17,7 @@ export interface ArcWorkerStreamOptions {
   startBlock: bigint;
   confirmations: number;
   reorgWindow?: bigint;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   burns?: boolean;
   mints?: boolean;
 }
@@ -24,7 +25,7 @@ export interface ArcWorkerStreamOptions {
 export interface StellarWorkerStreamOptions {
   network: Network;
   startLedger: number;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   burns?: boolean;
   mints?: boolean;
 }
