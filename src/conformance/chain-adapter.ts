@@ -43,10 +43,11 @@ export function assertChainAdapterConforms(adapter: ChainAdapter): void {
   if (typeof adapter !== "object" || adapter === null) {
     throw new ConformanceError("chain", "adapter must be an object");
   }
-  if (adapter.chain !== "arc" && adapter.chain !== "stellar") {
+  const chain: string = adapter.chain;
+  if (chain !== "arc" && chain !== "stellar" && chain !== "solana") {
     throw new ConformanceError(
       "chain",
-      `expected "arc" or "stellar", received ${String(adapter.chain)}`,
+      `expected "arc", "stellar", or "solana", received ${String(adapter.chain)}`,
     );
   }
   if (typeof adapter.burn !== "function") {

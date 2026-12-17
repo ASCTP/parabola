@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Solana adapter entry point at `@asctp/parabola/solana` with `SOLANA_DOMAIN`, `SOLANA_MAINNET`, `SOLANA_DEVNET`, `solanaConfig()`, `createSolanaSigner()`, `assertValidSolanaAddress()`, `SolanaNotImplementedError`, and `solanaChainAdapter`, with `@solana/kit` declared as an optional peer dependency.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
