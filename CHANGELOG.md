@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Reference service example in `examples/service`. It composes the settlement runtime, Arc and Stellar indexer worker, JWT-authenticated HTTP API with application transfer and endpoint routes, signed webhook dispatcher and endpoint manager, PostgreSQL transfer and cursor stores, Prometheus text metrics, a simulated network for offline tests, and a compose stack with PostgreSQL, Prometheus, and Grafana.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

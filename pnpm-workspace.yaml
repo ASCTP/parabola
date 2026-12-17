@@ -3,6 +3,7 @@ allowBuilds:
 packages:
   - "."
   - "demos/*"
+  - "examples/service"
   - "website"
   - "docs-site"
 
