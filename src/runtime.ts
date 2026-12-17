@@ -9,6 +9,7 @@ import {
   type ReconcileTransferOptions,
   type ReconcileTransferOutcome,
 } from "./execution/reconciler.js";
+import { recordTransferPhaseAges } from "./execution/slo-metrics.js";
 import { indexArcBurns } from "./indexer/arc-burns.js";
 import { indexArcMints } from "./indexer/arc-mints.js";
 import {
@@ -34,6 +35,7 @@ import {
 } from "./indexer/stellar-sync.js";
 import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
+import type { SettlementMetrics } from "./observability.js";
 import { defaultSettlementDependencies } from "./providers/default.js";
 import type {
   ResolveBurnParams,
@@ -53,6 +55,7 @@ export {
 
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  metrics?: SettlementMetrics;
 }
 
 export interface SettlementRuntime {
@@ -60,6 +63,7 @@ export interface SettlementRuntime {
     params: TransferParams,
     options: ExecuteTransferOptions,
   ): Promise<ExecuteTransferOutcome>;
+  recordPhaseAges(now?: number): Promise<void>;
   reconcile(
     options: ReconcileTransferOptions,
   ): Promise<ReconcileTransferOutcome>;
@@ -83,7 +87,13 @@ export function createSettlementRuntime(
 
   return {
     execute(params, executeOptions) {
-      return executeTransfer(kernel, store, params, executeOptions);
+      return executeTransfer(kernel, store, params, {
+        ...executeOptions,
+        metrics: executeOptions.metrics ?? options.metrics,
+      });
+    },
+    recordPhaseAges(now) {
+      return recordTransferPhaseAges(store, options.metrics, now);
     },
     reconcile(reconcileOptions) {
       return reconcileTransfer(store, reconcileOptions);
