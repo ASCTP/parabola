@@ -6,6 +6,7 @@ import type {
   TransferRunOptions,
 } from "../kernel/contracts.js";
 import { TransferProgressError } from "../kernel/errors.js";
+import type { SettlementMetrics } from "../observability.js";
 import type {
   CompleteMintParams,
   TransferParams,
@@ -19,6 +20,11 @@ import {
   TransferPersistenceError,
 } from "./errors.js";
 import { resultFromRecord } from "./record.js";
+import {
+  recordAttestationWaitMetrics,
+  recordTransferOutcomeMetrics,
+  routeLabelFor,
+} from "./slo-metrics.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
 
@@ -26,6 +32,7 @@ export interface ExecuteTransferOptions {
   idempotencyKey: string;
   owner?: string;
   leaseMs?: number;
+  metrics?: SettlementMetrics;
 }
 
 export interface ExecuteTransferOutcome {
@@ -134,13 +141,43 @@ function progressWriter(
   record: TransferRecord,
   owner: string,
   leaseMs: number,
+  metrics?: SettlementMetrics,
+  speed?: TransferParams["speed"],
 ): NonNullable<TransferRunOptions["onProgress"]> {
+  let attestationStartedAt: number | undefined;
+  let attestationRecorded = false;
+
   return async (progress) => {
     const renewed = await store.renew(record.idempotencyKey, owner, leaseMs);
     if (!renewed) {
       throw new TransferLeaseLostError(record.idempotencyKey);
     }
+    const now = Date.now();
+    if (progress.phase === "attesting" && attestationStartedAt === undefined) {
+      attestationStartedAt = now;
+    } else if (
+      progress.phase === "attested" &&
+      !attestationRecorded &&
+      attestationStartedAt !== undefined &&
+      speed !== undefined
+    ) {
+      attestationRecorded = true;
+      recordAttestationWaitMetrics(metrics, {
+        from: record.from,
+        to: record.to,
+        network: record.network,
+        speed,
+        waitMs: now - attestationStartedAt,
+      });
+    }
     applyProgress(record, progress);
+    if (metrics && record.phase !== "minted" && record.phase !== "failed") {
+      metrics.gauge("parabola_transfer_phase_age_seconds", 0, {
+        phase: record.phase,
+        route: routeLabelFor(record.from, record.to),
+        network: record.network,
+      });
+    }
     try {
       await store.put(record);
     } catch (err) {
@@ -195,6 +232,7 @@ async function resumeTransfer(
   params: TransferParams,
   owner: string,
   leaseMs: number,
+  metrics?: SettlementMetrics,
 ): Promise<ExecuteTransferOutcome> {
   const destinationSigner = params.options?.destinationSigner;
   if (!destinationSigner) {
@@ -213,7 +251,14 @@ async function resumeTransfer(
   let completed: Awaited<ReturnType<typeof kernel.completeMint>>;
   try {
     completed = await kernel.completeMint(resumeParams, {
-      onProgress: progressWriter(store, record, owner, leaseMs),
+      onProgress: progressWriter(
+        store,
+        record,
+        owner,
+        leaseMs,
+        metrics,
+        params.speed,
+      ),
     });
   } catch (err) {
     rethrowProgressError(err, record);
@@ -221,9 +266,18 @@ async function resumeTransfer(
     record.error = err instanceof Error ? err.message : String(err);
     record.updatedAt = Date.now();
     await persistFailure(store, record);
+    recordTransferOutcomeMetrics(metrics, {
+      outcome: "recoverable",
+      from: record.from,
+      to: record.to,
+      network: record.network,
+      speed: params.speed,
+      durationMs: Date.now() - record.createdAt,
+    });
     throw err;
   }
 
+  const durationMs = Date.now() - record.createdAt;
   const result: TransferResult = {
     status: "success",
     transferMode: record.transferMode ?? "standard",
@@ -231,7 +285,7 @@ async function resumeTransfer(
     attestationHash: completed.attestationHash,
     mintTxHash: completed.mintTxHash,
     fee: record.fee ?? "0",
-    durationMs: Date.now() - record.createdAt,
+    durationMs,
   };
   record.phase = "minted";
   record.attestationHash = completed.attestationHash;
@@ -251,6 +305,15 @@ async function resumeTransfer(
     );
   }
 
+  recordTransferOutcomeMetrics(metrics, {
+    outcome: "recovered",
+    from: record.from,
+    to: record.to,
+    network: record.network,
+    speed: params.speed,
+    durationMs,
+  });
+
   return { record, result };
 }
 
@@ -261,6 +324,7 @@ async function resolveClaimedRecord(
   params: TransferParams,
   owner: string,
   leaseMs: number,
+  metrics?: SettlementMetrics,
 ): Promise<ExecuteTransferOutcome> {
   assertSameTransfer(record, params);
   const replayed = resultFromRecord(record);
@@ -268,7 +332,15 @@ async function resolveClaimedRecord(
     return replayTransfer(store, record, replayed);
   }
   if (isResumable(record)) {
-    return resumeTransfer(kernel, store, record, params, owner, leaseMs);
+    return resumeTransfer(
+      kernel,
+      store,
+      record,
+      params,
+      owner,
+      leaseMs,
+      metrics,
+    );
   }
   if (record.phase === "recoverable") {
     throw new TransferConflictError("recoverable", record);
@@ -328,6 +400,7 @@ export async function executeTransfer(
         params,
         owner,
         leaseMs,
+        options.metrics,
       );
     }
 
@@ -359,6 +432,7 @@ export async function executeTransfer(
         params,
         owner,
         leaseMs,
+        options.metrics,
       );
     }
 
@@ -378,7 +452,14 @@ export async function executeTransfer(
     let result: TransferResult;
     try {
       result = await kernel.transfer(params, {
-        onProgress: progressWriter(store, record, owner, leaseMs),
+        onProgress: progressWriter(
+          store,
+          record,
+          owner,
+          leaseMs,
+          options.metrics,
+          params.speed,
+        ),
       });
     } catch (err) {
       rethrowProgressError(err, record);
@@ -395,6 +476,14 @@ export async function executeTransfer(
       }
       record.updatedAt = Date.now();
       await persistFailure(store, record);
+      recordTransferOutcomeMetrics(options.metrics, {
+        outcome: record.phase === "recoverable" ? "recoverable" : "failed",
+        from: record.from,
+        to: record.to,
+        network: record.network,
+        speed: params.speed,
+        durationMs: Date.now() - record.createdAt,
+      });
       throw err;
     }
 
@@ -416,6 +505,21 @@ export async function executeTransfer(
         { cause: err },
       );
     }
+
+    const outcome =
+      params.speed === "fast" && result.transferMode === "standard"
+        ? "fallback_standard"
+        : result.status === "success"
+          ? "success"
+          : "pending";
+    recordTransferOutcomeMetrics(options.metrics, {
+      outcome,
+      from: record.from,
+      to: record.to,
+      network: record.network,
+      speed: params.speed,
+      durationMs: result.durationMs,
+    });
 
     return { record, result };
   } finally {

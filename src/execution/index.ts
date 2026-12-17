@@ -32,3 +32,12 @@ export {
   type TransferEvidence,
 } from "./reconciler.js";
 export { resultFromRecord } from "./record.js";
+export {
+  TRANSFER_SLO_OUTCOMES,
+  recordAttestationWaitMetrics,
+  recordTransferOutcomeMetrics,
+  recordTransferPhaseAges,
+  routeLabelFor,
+  type TransferRouteLabel,
+  type TransferSloOutcome,
+} from "./slo-metrics.js";

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Transfer service-level metrics and Prometheus recording rules across `@asctp/parabola/execution`, `@asctp/parabola/runtime`, and `@asctp/parabola/observability`. Added `parabola_transfers_total`, `parabola_transfer_duration_seconds`, `parabola_transfer_phase_age_seconds`, and `parabola_attestation_wait_seconds` with bounded labels and recommended histogram buckets, wired emission into `executeTransfer()` and `createSettlementRuntime()`, added `recordTransferPhaseAges()`, shipped Prometheus recording rules in `docs/observability/parabola-slo-rules.yml`, and documented SLOs and error budgets in `docs/SLO.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

@@ -135,6 +135,8 @@ export const RECOMMENDED_HISTOGRAM_BOUNDARIES = {
   webhookDeliveryDurationMs: [
     5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000,
   ],
+  transferDurationSeconds: [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1_200],
+  attestationWaitSeconds: [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300],
 } as const;
 
 export const PARABOLA_METRIC_DEFINITIONS: Readonly<
@@ -237,6 +239,38 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     unit: "{replay}",
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
+  },
+  parabola_transfers_total: {
+    name: "parabola_transfers_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description:
+      "Total transfers completed or terminated by outcome, route, network, and speed.",
+    labels: ["outcome", "route", "network", "speed"],
+  },
+  parabola_transfer_duration_seconds: {
+    name: "parabola_transfer_duration_seconds",
+    kind: "histogram",
+    unit: "s",
+    description: "End-to-end duration of transfers in seconds.",
+    labels: ["outcome", "route", "network", "speed"],
+    boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.transferDurationSeconds,
+  },
+  parabola_transfer_phase_age_seconds: {
+    name: "parabola_transfer_phase_age_seconds",
+    kind: "gauge",
+    unit: "s",
+    description:
+      "Maximum age in seconds of non-terminal transfer records per phase, route, and network.",
+    labels: ["phase", "route", "network"],
+  },
+  parabola_attestation_wait_seconds: {
+    name: "parabola_attestation_wait_seconds",
+    kind: "histogram",
+    unit: "s",
+    description: "Time spent waiting for Circle Iris attestation in seconds.",
+    labels: ["route", "network", "speed"],
+    boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.attestationWaitSeconds,
   },
 };
 
