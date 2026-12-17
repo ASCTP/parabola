@@ -10,6 +10,9 @@ export type {
   WebhookFetch,
   WebhookHttpRequest,
   WebhookHttpResponse,
+  WebhookTransport,
+  WebhookTransportMessage,
+  WebhookTransportResult,
 } from "./contracts.js";
 export {
   InvalidWebhookEventError,
@@ -20,9 +23,22 @@ export {
   WebhookEndpointNotFoundError,
 } from "./errors.js";
 export {
+  assertKafkaTopicName,
   assertWebhookEndpoint,
   assertWebhookEndpoints,
 } from "./endpoint-validation.js";
+export {
+  classifyKafkaError,
+  extractKafkaTransferKey,
+  KafkaWebhookTransport,
+} from "./kafka-transport.js";
+export type {
+  KafkaErrorClassification,
+  KafkaProducerLike,
+  KafkaProducerRecord,
+  KafkaRecordMessage,
+  KafkaWebhookTransportOptions,
+} from "./kafka-transport.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
 export { MemoryWebhookEndpointStore } from "./endpoint-memory-store.js";
 export { FileWebhookEndpointStore } from "./endpoint-file-store.js";

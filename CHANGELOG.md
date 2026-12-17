@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Kafka webhook delivery transport (`KafkaWebhookTransport`, `KafkaProducerLike`, `classifyKafkaError()`, `extractKafkaTransferKey()`, `assertKafkaTopicName()`, and `WebhookTransport` contracts) in `@asctp/parabola/webhooks` with zero added dependencies, per-transfer partition keys, signed metadata headers, retryable/terminal broker error classification, and Kafka topic validation on endpoints.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
