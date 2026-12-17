@@ -6,6 +6,21 @@ export { decodeStellarForwardHook } from "./utils/encoding.js";
 export { decimalsForChain } from "./utils/amount.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
+export {
+  RpcPoolExhaustedError,
+  RpcQuorumError,
+  arcTransportFor,
+  createRpcPool,
+  parseRpcUrls,
+  stellarReaderFor,
+  type PooledStellarReader,
+  type RpcEndpointError,
+  type RpcEndpointHealth,
+  type RpcExecuteOptions,
+  type RpcPool,
+  type RpcPoolOptions,
+  type RpcUrlInput,
+} from "./rpc-pool.js";
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
 // structurally similar but distinct Keypair types, which the compiler cannot reconcile and

@@ -13,11 +13,19 @@ import {
   STELLAR_CONFIRMATION_TIMEOUT_MS,
   STELLAR_INCLUSION_FEE,
 } from "../constants.js";
+import {
+  stellarReaderFor,
+  type PooledStellarReader,
+  type RpcUrlInput,
+} from "../rpc-pool.js";
 import type { StellarSigner, Network } from "../types.js";
 import { SubmissionTimeoutError } from "../errors.js";
 
-function getServer(network: Network, rpcUrl?: string): rpc.Server {
-  return new rpc.Server(rpcUrl ?? stellarConfig(network).sorobanRpcUrl);
+function getServer(
+  network: Network,
+  rpcUrl?: RpcUrlInput,
+): rpc.Server | PooledStellarReader {
+  return stellarReaderFor(rpcUrl, stellarConfig(network).sorobanRpcUrl);
 }
 
 async function signTransaction(
@@ -49,7 +57,7 @@ async function invokeContract(
   args: ReturnType<typeof nativeToScVal>[],
   signer: StellarSigner,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ): Promise<string> {
   const server = getServer(network, rpcUrl);
   const account = await server.getAccount(signer.publicKey);
@@ -81,7 +89,7 @@ async function invokeContract(
 }
 
 async function pollTransactionStatus(
-  server: rpc.Server,
+  server: rpc.Server | PooledStellarReader,
   hash: string,
 ): Promise<string> {
   const deadline = Date.now() + STELLAR_CONFIRMATION_TIMEOUT_MS;
@@ -113,7 +121,7 @@ export async function approveUsdcOnStellar(
   amountRaw: bigint,
   signer: StellarSigner,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ): Promise<string> {
   const stellar = stellarConfig(network);
   const server = getServer(network, rpcUrl);
@@ -175,7 +183,7 @@ const MISSING_TRUSTLINE_MESSAGE = "trustline entry is missing for account";
 export async function checkStellarRecipientReady(
   recipient: string,
   network: Network = "mainnet",
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ): Promise<StellarRecipientStatus> {
   const stellar = stellarConfig(network);
   const server = getServer(network, rpcUrl);
@@ -215,7 +223,7 @@ async function getUsdcAllowance(
   owner: string,
   spender: string,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ): Promise<bigint> {
   const stellar = stellarConfig(network);
   const server = getServer(network, rpcUrl);
@@ -251,7 +259,7 @@ async function waitForAllowance(
   spender: string,
   minimum: bigint,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ): Promise<void> {
   const attempts = 6;
   const delayMs = 1500;
@@ -277,7 +285,7 @@ export async function burnUsdcOnStellar(params: {
   minFinalityThreshold: number;
   signer: StellarSigner;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }): Promise<string> {
   const stellar = stellarConfig(params.network);
   const recipientBytes = Buffer.from(
@@ -357,7 +365,7 @@ export async function mintAndForwardOnStellar(params: {
   attestation: `0x${string}`;
   signer: StellarSigner;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }): Promise<string> {
   const stellar = stellarConfig(params.network);
   const args = [

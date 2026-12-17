@@ -238,6 +238,21 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
+  parabola_rpc_pool_requests_total: {
+    name: "parabola_rpc_pool_requests_total",
+    kind: "counter",
+    unit: "{request}",
+    description:
+      "Total RPC pool requests recorded by chain, endpoint, and outcome.",
+    labels: ["chain", "endpoint", "outcome"],
+  },
+  parabola_rpc_pool_healthy_endpoints: {
+    name: "parabola_rpc_pool_healthy_endpoints",
+    kind: "gauge",
+    unit: "{endpoint}",
+    description: "Current number of healthy endpoints in an RPC pool.",
+    labels: ["chain"],
+  },
 };
 
 export interface OpenTelemetryMetricsOptions {

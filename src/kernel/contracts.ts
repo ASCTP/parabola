@@ -1,3 +1,4 @@
+import type { RpcUrlInput } from "../rpc-pool.js";
 import type {
   ChainId,
   CompleteMintParams,
@@ -21,7 +22,7 @@ export interface BurnRequest {
   maxFeeRaw: bigint;
   minFinalityThreshold: number;
   signer: Signer;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }
 
 export interface BurnReceipt {
@@ -35,7 +36,7 @@ export interface MintRequest {
   message: `0x${string}`;
   attestation: `0x${string}`;
   signer: Signer;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }
 
 export interface MintReceipt {
@@ -45,7 +46,7 @@ export interface MintReceipt {
 export interface RecipientCheckRequest {
   recipient: string;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }
 
 export interface ChainAdapter {

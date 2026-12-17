@@ -1,7 +1,8 @@
-import { BlockNotFoundError, createPublicClient, http, type Hex } from "viem";
+import { BlockNotFoundError, createPublicClient, type Hex } from "viem";
 import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { arcConfig } from "../constants.js";
 import type { TransferStore } from "../execution/contracts.js";
+import { arcTransportFor, type RpcUrlInput } from "../rpc-pool.js";
 import type { Network } from "../types.js";
 import { indexArcBurns } from "./arc-burns.js";
 import { indexArcMints } from "./arc-mints.js";
@@ -23,7 +24,7 @@ export interface ArcSyncOptions {
   startBlock: bigint;
   confirmations: number;
   reorgWindow?: bigint;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   cursorStore: IndexerCursorStore;
   stream?: string;
   reader?: ArcBlockReader;
@@ -52,12 +53,15 @@ function emptySummary(): IndexerSummary {
   };
 }
 
-function arcBlockReader(network: Network, rpcUrl?: string): ArcBlockReader {
+function arcBlockReader(
+  network: Network,
+  rpcUrl?: RpcUrlInput,
+): ArcBlockReader {
   const arc = arcConfig(network);
   const chain = network === "mainnet" ? arcMainnetChain : arcTestnetChain;
   const client = createPublicClient({
     chain,
-    transport: http(rpcUrl ?? arc.rpcUrl),
+    transport: arcTransportFor(rpcUrl, arc.rpcUrl),
   });
 
   return {

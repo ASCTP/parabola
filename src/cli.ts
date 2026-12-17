@@ -2,6 +2,7 @@ import { createApiServer } from "./api.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
+import { parseRpcUrls } from "./rpc-pool.js";
 import { createSettlementRuntime } from "./runtime.js";
 import type { ChainId, Network } from "./types.js";
 import {
@@ -51,7 +52,9 @@ sync:
   --arc-start-block <n>
   --arc-confirmations <n> Default: ${DEFAULT_ARC_CONFIRMATIONS}
   --arc-reorg-window <n>
+  --arc-rpc-url <urls>    Arc RPC URL or comma-separated list of URLs
   --stellar-start-ledger <n>
+  --stellar-rpc-url <urls> Stellar RPC URL or comma-separated list of URLs
   --no-arc-burns          Disable Arc burn indexing
   --no-arc-mints          Disable Arc mint indexing
   --no-stellar-burns      Disable Stellar burn indexing
@@ -354,6 +357,21 @@ async function resolveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return 0;
 }
 
+function rpcUrlListFlag(
+  parsed: ParsedArgs,
+  name: string,
+): string | string[] | undefined {
+  const raw = stringFlag(parsed, name);
+  if (raw === undefined) {
+    return undefined;
+  }
+  const urls = parseRpcUrls(raw);
+  if (urls.length === 0) {
+    throw new Error(`--${name} must contain at least one URL`);
+  }
+  return urls.length === 1 ? urls[0] : urls;
+}
+
 function arcOptions(
   parsed: ParsedArgs,
   network: Network,
@@ -371,6 +389,7 @@ function arcOptions(
       DEFAULT_ARC_CONFIRMATIONS,
     ) as number,
     reorgWindow: bigintFlag(parsed, "arc-reorg-window"),
+    rpcUrl: rpcUrlListFlag(parsed, "arc-rpc-url"),
     burns: booleanFlag(parsed, "arc-burns", true),
     mints: booleanFlag(parsed, "arc-mints", true),
   };
@@ -387,6 +406,7 @@ function stellarOptions(
   return {
     network,
     startLedger,
+    rpcUrl: rpcUrlListFlag(parsed, "stellar-rpc-url"),
     burns: booleanFlag(parsed, "stellar-burns", true),
     mints: booleanFlag(parsed, "stellar-mints", true),
   };
@@ -400,9 +420,11 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     "arc-start-block",
     "arc-confirmations",
     "arc-reorg-window",
+    "arc-rpc-url",
     "arc-burns",
     "arc-mints",
     "stellar-start-ledger",
+    "stellar-rpc-url",
     "stellar-burns",
     "stellar-mints",
     "watch",
