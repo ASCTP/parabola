@@ -64,6 +64,15 @@ export function assertChainAdapterConforms(adapter: ChainAdapter): void {
       "assertCanReceive must be a function when present",
     );
   }
+  if (
+    adapter.checkMintStatus !== undefined &&
+    typeof adapter.checkMintStatus !== "function"
+  ) {
+    throw new ConformanceError(
+      "checkMintStatus",
+      "checkMintStatus must be a function when present",
+    );
+  }
 }
 
 export interface ChainAdapterProbeOptions {
@@ -77,12 +86,18 @@ export interface ChainAdapterProbeOptions {
   minFinalityThreshold?: number;
   rpcUrl?: string;
   checkRecipient?: boolean;
+  checkMintStatus?: boolean;
+  mintStatusProbe?: {
+    sourceDomain: number;
+    nonce: `0x${string}`;
+  };
 }
 
 export interface ChainAdapterProbeResult {
   burn: BurnReceipt;
   mint: MintReceipt;
   recipientCheck: "passed" | "skipped";
+  mintStatusCheck?: "passed" | "skipped";
 }
 
 export async function probeChainAdapter(
@@ -102,6 +117,31 @@ export async function probeChainAdapter(
       rpcUrl: options.rpcUrl,
     });
     recipientCheck = "passed";
+  }
+
+  let mintStatusCheck: "passed" | "skipped" = "skipped";
+  if (
+    options.checkMintStatus !== false &&
+    adapter.checkMintStatus &&
+    options.mintStatusProbe
+  ) {
+    const status = await adapter.checkMintStatus({
+      sourceDomain: options.mintStatusProbe.sourceDomain,
+      nonce: options.mintStatusProbe.nonce,
+      network: options.network,
+      rpcUrl: options.rpcUrl,
+    });
+    if (
+      typeof status !== "object" ||
+      status === null ||
+      typeof status.minted !== "boolean"
+    ) {
+      throw new ConformanceError(
+        "checkMintStatus",
+        "checkMintStatus must return an object with a boolean minted field",
+      );
+    }
+    mintStatusCheck = "passed";
   }
 
   const burn = await adapter.burn({
@@ -128,6 +168,9 @@ export async function probeChainAdapter(
   });
   assertReceiptHash("mint", "mint", mint);
 
+  if (options.mintStatusProbe !== undefined) {
+    return { burn, mint, recipientCheck, mintStatusCheck };
+  }
   return { burn, mint, recipientCheck };
 }
 

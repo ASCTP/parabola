@@ -5,6 +5,7 @@ import {
   FINALITY_THRESHOLD_STANDARD,
 } from "../constants.js";
 import {
+  AlreadyMintedError,
   AttestationNotReadyError,
   SubmissionTimeoutError,
   TransferError,
@@ -27,6 +28,8 @@ import {
 import { parseUsdcAmount } from "../utils/encoding.js";
 import { decodeCctpMessage } from "../utils/message.js";
 import type {
+  ChainAdapter,
+  MintStatus,
   SettlementDependencies,
   SettlementKernel,
   TransferProgress,
@@ -36,6 +39,29 @@ import type {
 import { transition, type TransferPhase } from "./state.js";
 
 const FAST_ESTIMATED_DURATION_SECONDS = 15;
+
+async function checkAlreadyMinted(
+  adapter: ChainAdapter | undefined,
+  message: string,
+  network: "mainnet" | "testnet",
+  rpcUrl?: string,
+): Promise<MintStatus | undefined> {
+  if (!adapter?.checkMintStatus) {
+    return undefined;
+  }
+  let decoded: { sourceDomain: number; nonce: `0x${string}` };
+  try {
+    decoded = decodeCctpMessage(message);
+  } catch {
+    return undefined;
+  }
+  return adapter.checkMintStatus({
+    sourceDomain: decoded.sourceDomain,
+    nonce: decoded.nonce,
+    network,
+    rpcUrl,
+  });
+}
 
 function progressReporter(handler?: TransferProgressHandler) {
   return async (progress: TransferProgress): Promise<void> => {
@@ -179,6 +205,21 @@ export function createSettlementKernel(
           attestation.message &&
           attestation.attestation
         ) {
+          const mintStatus = await checkAlreadyMinted(
+            destinationAdapter,
+            attestation.message,
+            network,
+            params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+          );
+          if (mintStatus?.minted) {
+            throw new AlreadyMintedError(
+              `Burn ${burnTxHash} has already been minted on ${params.to}`,
+              burnTxHash,
+              mintStatus.mintTxHash,
+              attestationHash,
+            );
+          }
+
           phase = transition(phase, { type: "MINT_STARTED" });
           await report({
             phase,
@@ -218,7 +259,10 @@ export function createSettlementKernel(
           });
         }
       } catch (err) {
-        if (err instanceof TransferProgressError) {
+        if (
+          err instanceof TransferProgressError ||
+          err instanceof AlreadyMintedError
+        ) {
           throw err;
         }
         const message = err instanceof Error ? err.message : String(err);
@@ -281,6 +325,36 @@ export function createSettlementKernel(
           attestationHash: attestation.attestation,
         });
 
+        const mintStatus = await checkAlreadyMinted(
+          deps.chains[params.to],
+          attestation.message,
+          network,
+          params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+        );
+        if (mintStatus?.minted) {
+          if (options.treatAlreadyMintedAsSuccess) {
+            phase = transition(phase, { type: "MINT_STARTED" });
+            phase = transition(phase, { type: "MINT_CONFIRMED" });
+            await report({
+              phase,
+              burnTxHash: params.burnTxHash,
+              attestationHash: attestation.attestation,
+              mintTxHash: mintStatus.mintTxHash,
+            });
+            return {
+              mintTxHash: mintStatus.mintTxHash ?? "",
+              attestationHash: attestation.attestation,
+              alreadyMinted: true,
+            };
+          }
+          throw new AlreadyMintedError(
+            `Burn ${params.burnTxHash} has already been minted on ${params.to}`,
+            params.burnTxHash,
+            mintStatus.mintTxHash,
+            attestation.attestation,
+          );
+        }
+
         if (params.to === "stellar") {
           const { forwardRecipient } = decodeCctpMessage(attestation.message);
           if (!forwardRecipient) {
@@ -323,7 +397,10 @@ export function createSettlementKernel(
           attestationHash: attestation.attestation,
         };
       } catch (err) {
-        if (err instanceof TransferProgressError) {
+        if (
+          err instanceof TransferProgressError ||
+          err instanceof AlreadyMintedError
+        ) {
           throw err;
         }
         transition(phase, { type: "RECOVERY_REQUIRED" });

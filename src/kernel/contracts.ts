@@ -48,11 +48,24 @@ export interface RecipientCheckRequest {
   rpcUrl?: string;
 }
 
+export interface MintStatusRequest {
+  sourceDomain: number;
+  nonce: `0x${string}`;
+  network: Network;
+  rpcUrl?: string;
+}
+
+export interface MintStatus {
+  minted: boolean;
+  mintTxHash?: string;
+}
+
 export interface ChainAdapter {
   readonly chain: ChainId;
   burn(request: BurnRequest): Promise<BurnReceipt>;
   mint(request: MintRequest): Promise<MintReceipt>;
   assertCanReceive?(request: RecipientCheckRequest): Promise<void>;
+  checkMintStatus?(request: MintStatusRequest): Promise<MintStatus>;
 }
 
 export interface AttestationRecord {

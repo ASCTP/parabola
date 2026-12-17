@@ -84,3 +84,31 @@ export class SubmissionTimeoutError extends Error {
     this.hash = hash;
   }
 }
+
+/**
+ * Thrown when a preflight check detects that a CCTP burn message's nonce has already
+ * been consumed on the destination chain. Avoids submitting a duplicate receiveMessage
+ * or mint_and_forward transaction that CCTP would reject on-chain at the caller's gas
+ * expense.
+ *
+ * Carries `burnTxHash`, and when it can be located through destination-chain logs or
+ * events, `mintTxHash` and `attestationHash`.
+ */
+export class AlreadyMintedError extends Error {
+  readonly burnTxHash: string;
+  readonly mintTxHash?: string;
+  readonly attestationHash?: string;
+
+  constructor(
+    message: string,
+    burnTxHash: string,
+    mintTxHash?: string,
+    attestationHash?: string,
+  ) {
+    super(message);
+    this.name = "AlreadyMintedError";
+    this.burnTxHash = burnTxHash;
+    this.mintTxHash = mintTxHash;
+    this.attestationHash = attestationHash;
+  }
+}
