@@ -75,7 +75,7 @@ export function runTransferStoreSuite(
 
     it("lists records in creation order", async () => {
       const store = await factory();
-      const later = record({ idempotencyKey: "order-2", createdAt: 2 });
+      const later = record({ idempotencyKey: "order-0", createdAt: 2 });
       await store.create(later);
       await store.create(record());
       expect(await store.list()).toEqual([record(), later]);
