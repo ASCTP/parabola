@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Per-caller token-bucket rate limiting for the HTTP operations API and remote store server. Added `RateLimiter`, `createRateLimiter()`, and `rateLimit` option on `createApiServer()` and `createStoreServer()` with separate `read` and `operate` quotas, burst capacity, LRU-bounded identity table, `RateLimit-Limit` / `RateLimit-Remaining` / `RateLimit-Reset` / `Retry-After` headers, `parabola_rate_limit_rejected_total` metric labeled by `route_group`, CLI flags on `serve` and `store`, and documentation in `docs/RATE_LIMITING.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

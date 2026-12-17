@@ -238,6 +238,13 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
+  parabola_rate_limit_rejected_total: {
+    name: "parabola_rate_limit_rejected_total",
+    kind: "counter",
+    unit: "{request}",
+    description: "Total HTTP requests rejected by rate limiting.",
+    labels: ["route_group"],
+  },
 };
 
 export interface OpenTelemetryMetricsOptions {

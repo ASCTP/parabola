@@ -31,6 +31,7 @@ import {
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
 import type { SettlementMetrics } from "./observability.js";
+import { RateLimiter, type RateLimitOptions } from "./rate-limit.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
 
@@ -65,6 +66,7 @@ export interface ApiServerOptions {
   port?: number;
   token?: string;
   maxBodyBytes?: number;
+  rateLimit?: RateLimitOptions;
   metrics?: SettlementMetrics;
   onRequest?: (event: ApiRequestEvent) => void;
 }
@@ -161,6 +163,7 @@ async function handle(
   response: ServerResponse,
   options: ApiServerOptions,
   runtime: ApiRuntime,
+  rateLimiter: RateLimiter | undefined,
 ): Promise<void> {
   const url = new URL(
     request.url ?? "/",
@@ -182,6 +185,13 @@ async function handle(
     request.headers.authorization !== `Bearer ${options.token}`
   ) {
     sendJson(response, 401, { error: "Unauthorized" });
+    return;
+  }
+
+  if (
+    rateLimiter &&
+    !rateLimiter.checkRequest(request, response, options.metrics)
+  ) {
     return;
   }
 
@@ -321,6 +331,16 @@ async function handle(
 }
 
 export {
+  RateLimiter,
+  createRateLimiter,
+  defaultRateLimitIdentity,
+  routeGroupForMethod,
+  type RateLimitDecision,
+  type RateLimitOptions,
+  type RateLimitRouteGroup,
+  type RateLimitRule,
+} from "./rate-limit.js";
+export {
   createStoreServer,
   type StoreAddress,
   type StoreRequestEvent,
@@ -330,6 +350,9 @@ export {
 
 export function createApiServer(options: ApiServerOptions): ApiServer {
   const runtime = options.runtime ?? createSettlementRuntime(options.store);
+  const rateLimiter = options.rateLimit
+    ? new RateLimiter(options.rateLimit)
+    : undefined;
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
 
@@ -358,15 +381,18 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, runtime).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
+    void handle(request, response, options, runtime, rateLimiter).then(
+      observe,
+      (error) => {
+        if (response.headersSent) {
+          response.destroy();
+          observe();
+          return;
+        }
+        sendJson(response, statusFor(error), { error: messageFor(error) });
         observe();
-        return;
-      }
-      sendJson(response, statusFor(error), { error: messageFor(error) });
-      observe();
-    });
+      },
+    );
   });
 
   return {
