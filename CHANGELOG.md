@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Remote store client resilience in `@asctp/parabola/execution` and `@asctp/parabola/indexer`. `RemoteStoreClient` now supports per-request timeouts, jittered exponential retries for transient failures and idempotent reads, `x-request-id` (`STORE_REQUEST_ID_HEADER`) deduplication for mutating calls backed by a bounded TTL cache in `createStoreServer()`, a `closed`/`open`/`half_open` circuit breaker throwing `StoreUnavailableError` when open, connection keep-alive, `maxInFlight` concurrency limiting, and circuit breaker / retry metrics (`parabola_store_client_circuit_breaker_state`, `parabola_store_client_circuit_breaker_transitions_total`, `parabola_store_client_retries_total`).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
