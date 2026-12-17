@@ -1,3 +1,4 @@
+import { createTransferEventBus, type TransferEventEmitter } from "./events.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   executeTransfer,
@@ -34,6 +35,10 @@ import {
 } from "./indexer/stellar-sync.js";
 import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
+import type {
+  SettlementErrorReporter,
+  SettlementLogger,
+} from "./observability.js";
 import { defaultSettlementDependencies } from "./providers/default.js";
 import type {
   ResolveBurnParams,
@@ -51,11 +56,25 @@ export {
   type WorkerTaskResult,
 } from "./worker.js";
 
+export type {
+  TransferEventEmitter,
+  TransferEventHandler,
+  TransferEventMap,
+  TransferEventName,
+} from "./events.js";
+
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  logger?: SettlementLogger;
+  errorReporter?: SettlementErrorReporter;
+  handlerTimeoutMs?: number;
 }
 
 export interface SettlementRuntime {
+  readonly events: TransferEventEmitter;
+  on: TransferEventEmitter["on"];
+  once: TransferEventEmitter["once"];
+  off: TransferEventEmitter["off"];
   execute(
     params: TransferParams,
     options: ExecuteTransferOptions,
@@ -80,40 +99,49 @@ export function createSettlementRuntime(
 ): SettlementRuntime {
   const kernel =
     options.kernel ?? createSettlementKernel(defaultSettlementDependencies);
+  const bus = createTransferEventBus({
+    logger: options.logger,
+    errorReporter: options.errorReporter,
+    handlerTimeoutMs: options.handlerTimeoutMs,
+  });
 
   return {
+    events: bus.emitter,
+    on: bus.emitter.on,
+    once: bus.emitter.once,
+    off: bus.emitter.off,
     execute(params, executeOptions) {
-      return executeTransfer(kernel, store, params, executeOptions);
+      return executeTransfer(kernel, store, params, executeOptions, bus.emit);
     },
     reconcile(reconcileOptions) {
-      return reconcileTransfer(store, reconcileOptions);
+      return reconcileTransfer(store, reconcileOptions, bus.emit);
     },
     resolveBurn(params) {
       return kernel.resolveBurn(params);
     },
     indexArcBurns(indexOptions) {
-      return indexArcBurns(store, indexOptions);
+      return indexArcBurns(store, indexOptions, bus.emit);
     },
     indexArcMints(indexOptions) {
-      return indexArcMints(store, indexOptions);
+      return indexArcMints(store, indexOptions, bus.emit);
     },
     indexStellarBurns(indexOptions) {
-      return indexStellarBurns(store, indexOptions);
+      return indexStellarBurns(store, indexOptions, bus.emit);
     },
     indexStellarMints(indexOptions) {
-      return indexStellarMints(store, indexOptions);
+      return indexStellarMints(store, indexOptions, bus.emit);
     },
     syncArcBurns(syncOptions) {
-      return syncArcBurns(store, syncOptions);
+      return syncArcBurns(store, syncOptions, bus.emit);
     },
     syncArcMints(syncOptions) {
-      return syncArcMints(store, syncOptions);
+      return syncArcMints(store, syncOptions, bus.emit);
     },
     syncStellarBurns(syncOptions) {
-      return syncStellarBurns(store, syncOptions);
+      return syncStellarBurns(store, syncOptions, bus.emit);
     },
     syncStellarMints(syncOptions) {
-      return syncStellarMints(store, syncOptions);
+      return syncStellarMints(store, syncOptions, bus.emit);
     },
   };
 }

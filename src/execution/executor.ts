@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { TransferError } from "../errors.js";
+import type { TransferEventSink } from "../events.js";
 import type {
   SettlementKernel,
   TransferProgress,
@@ -134,12 +135,14 @@ function progressWriter(
   record: TransferRecord,
   owner: string,
   leaseMs: number,
+  emit?: TransferEventSink,
 ): NonNullable<TransferRunOptions["onProgress"]> {
   return async (progress) => {
     const renewed = await store.renew(record.idempotencyKey, owner, leaseMs);
     if (!renewed) {
       throw new TransferLeaseLostError(record.idempotencyKey);
     }
+    const previousPhase = record.phase;
     applyProgress(record, progress);
     try {
       await store.put(record);
@@ -150,6 +153,9 @@ function progressWriter(
         undefined,
         { cause: err },
       );
+    }
+    if (record.phase !== previousPhase) {
+      await emit?.(record);
     }
   };
 }
@@ -195,6 +201,7 @@ async function resumeTransfer(
   params: TransferParams,
   owner: string,
   leaseMs: number,
+  emit?: TransferEventSink,
 ): Promise<ExecuteTransferOutcome> {
   const destinationSigner = params.options?.destinationSigner;
   if (!destinationSigner) {
@@ -213,14 +220,18 @@ async function resumeTransfer(
   let completed: Awaited<ReturnType<typeof kernel.completeMint>>;
   try {
     completed = await kernel.completeMint(resumeParams, {
-      onProgress: progressWriter(store, record, owner, leaseMs),
+      onProgress: progressWriter(store, record, owner, leaseMs, emit),
     });
   } catch (err) {
     rethrowProgressError(err, record);
+    const previousPhase = record.phase;
     record.phase = "recoverable";
     record.error = err instanceof Error ? err.message : String(err);
     record.updatedAt = Date.now();
     await persistFailure(store, record);
+    if (record.phase !== previousPhase) {
+      await emit?.(record);
+    }
     throw err;
   }
 
@@ -233,6 +244,7 @@ async function resumeTransfer(
     fee: record.fee ?? "0",
     durationMs: Date.now() - record.createdAt,
   };
+  const previousPhase = record.phase;
   record.phase = "minted";
   record.attestationHash = completed.attestationHash;
   record.mintTxHash = completed.mintTxHash;
@@ -250,6 +262,9 @@ async function resumeTransfer(
       { cause: err },
     );
   }
+  if (record.phase !== previousPhase) {
+    await emit?.(record);
+  }
 
   return { record, result };
 }
@@ -261,6 +276,7 @@ async function resolveClaimedRecord(
   params: TransferParams,
   owner: string,
   leaseMs: number,
+  emit?: TransferEventSink,
 ): Promise<ExecuteTransferOutcome> {
   assertSameTransfer(record, params);
   const replayed = resultFromRecord(record);
@@ -268,7 +284,7 @@ async function resolveClaimedRecord(
     return replayTransfer(store, record, replayed);
   }
   if (isResumable(record)) {
-    return resumeTransfer(kernel, store, record, params, owner, leaseMs);
+    return resumeTransfer(kernel, store, record, params, owner, leaseMs, emit);
   }
   if (record.phase === "recoverable") {
     throw new TransferConflictError("recoverable", record);
@@ -284,6 +300,7 @@ export async function executeTransfer(
   store: TransferStore,
   params: TransferParams,
   options: ExecuteTransferOptions,
+  emit?: TransferEventSink,
 ): Promise<ExecuteTransferOutcome> {
   const idempotencyKey = options.idempotencyKey.trim();
   if (!idempotencyKey) {
@@ -328,6 +345,7 @@ export async function executeTransfer(
         params,
         owner,
         leaseMs,
+        emit,
       );
     }
 
@@ -359,6 +377,7 @@ export async function executeTransfer(
         params,
         owner,
         leaseMs,
+        emit,
       );
     }
 
@@ -374,14 +393,16 @@ export async function executeTransfer(
         { cause: err },
       );
     }
+    await emit?.(record);
 
     let result: TransferResult;
     try {
       result = await kernel.transfer(params, {
-        onProgress: progressWriter(store, record, owner, leaseMs),
+        onProgress: progressWriter(store, record, owner, leaseMs, emit),
       });
     } catch (err) {
       rethrowProgressError(err, record);
+      const previousPhase: string = record.phase;
       if (err instanceof TransferError) {
         record.phase = "recoverable";
         record.burnTxHash = err.burnTxHash;
@@ -395,9 +416,13 @@ export async function executeTransfer(
       }
       record.updatedAt = Date.now();
       await persistFailure(store, record);
+      if (record.phase !== previousPhase) {
+        await emit?.(record);
+      }
       throw err;
     }
 
+    const previousPhase: string = record.phase;
     record.phase = result.status === "success" ? "minted" : "pending";
     record.result = result;
     record.burnTxHash = result.burnTxHash;
@@ -415,6 +440,9 @@ export async function executeTransfer(
         result,
         { cause: err },
       );
+    }
+    if (record.phase !== previousPhase) {
+      await emit?.(record);
     }
 
     return { record, result };

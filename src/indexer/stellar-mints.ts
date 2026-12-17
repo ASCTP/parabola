@@ -2,6 +2,7 @@ import { scValToNative, type rpc } from "@stellar/stellar-sdk";
 import { stellarConfig } from "../constants.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
 import { TransferConflictError } from "../execution/errors.js";
+import type { TransferEventSink } from "../events.js";
 import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
@@ -90,6 +91,7 @@ function isStellarMintCandidate(
 export async function indexStellarMints(
   store: TransferStore,
   options: StellarMintIndexOptions,
+  emit?: TransferEventSink,
 ): Promise<IndexerSummary> {
   if (options.startLedger > options.endLedger) {
     throw new InvalidLedgerRangeError(options.startLedger, options.endLedger);
@@ -129,10 +131,14 @@ export async function indexStellarMints(
     }
 
     try {
-      const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
-        idempotencyKey: record.idempotencyKey,
-        evidence: { mintTxHash: match.transactionHash },
-      });
+      const outcome: ReconcileTransferOutcome = await reconcileTransfer(
+        store,
+        {
+          idempotencyKey: record.idempotencyKey,
+          evidence: { mintTxHash: match.transactionHash },
+        },
+        emit,
+      );
       summary.reconciled.push(outcome);
     } catch (err) {
       if (

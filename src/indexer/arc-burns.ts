@@ -3,6 +3,7 @@ import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { STELLAR_DOMAIN, arcConfig, stellarConfig } from "../constants.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
 import { TransferConflictError } from "../execution/errors.js";
+import type { TransferEventSink } from "../events.js";
 import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
@@ -137,6 +138,7 @@ async function readArcBurns(
 export async function indexArcBurns(
   store: TransferStore,
   options: ArcBurnIndexOptions,
+  emit?: TransferEventSink,
 ): Promise<IndexerSummary> {
   if (options.fromBlock > options.toBlock) {
     throw new InvalidIndexerRangeError(options.fromBlock, options.toBlock);
@@ -184,10 +186,14 @@ export async function indexArcBurns(
     }
 
     try {
-      const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
-        idempotencyKey: record.idempotencyKey,
-        evidence: { burnTxHash: match.transactionHash },
-      });
+      const outcome: ReconcileTransferOutcome = await reconcileTransfer(
+        store,
+        {
+          idempotencyKey: record.idempotencyKey,
+          evidence: { burnTxHash: match.transactionHash },
+        },
+        emit,
+      );
       summary.reconciled.push(outcome);
     } catch (err) {
       if (

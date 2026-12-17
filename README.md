@@ -307,6 +307,20 @@ await runtime.syncArcBurns({
 
 `execute()` claims a lease, persists each kernel progress boundary, and replays a completed record for a repeated key. `reconcile()` applies externally observed burn, attestation, or mint evidence without chain I/O. `syncArcBurns()`, `syncArcMints()`, `syncStellarBurns()`, and `syncStellarMints()` advance durable cursors, verify canonical hashes, and scan only the uncovered range.
 
+The runtime also emits typed in-process events for each persisted phase change, completion, and failure, with the same `TransferWebhookEvent` payloads as webhooks:
+
+```typescript
+runtime.on("transfer.updated", async (event) => {
+  await savePhase(event.data);
+});
+runtime.once("transfer.minted", async (event) => {
+  await markOrderPaid(event.data.idempotencyKey);
+});
+runtime.off("transfer.minted", handler);
+```
+
+`on()`, `once()`, and `off()` accept only known event names. Events are delivered in order per transfer: each handler is awaited sequentially for one transfer, while different transfers run handlers in parallel. Handler exceptions and timeouts are isolated and reported through `logger` and `errorReporter` (`SettlementLogger` and `SettlementErrorReporter`) instead of failing the transfer; pass `handlerTimeoutMs` to `createSettlementRuntime` to override the 5000 ms default. The executor, reconciler, and indexers all emit these events, so a subscription sees changes whichever runtime call made them.
+
 The file stores coordinate workers on one host. To coordinate several hosts, run one store authority with `createStoreServer()` and point workers at it with the remote stores:
 
 ```typescript

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Typed in-process transfer events on `@asctp/parabola/runtime`. `createSettlementRuntime()` exposes `on()`, `once()`, and `off()` (also available through `runtime.events`) for `transfer.updated`, `transfer.minted`, `transfer.pending`, `transfer.recoverable`, and `transfer.failed`, with `TransferWebhookEvent` payloads. Events are emitted by the executor, reconciler, and indexers after persisted changes, delivered in order per transfer with sequential handler awaits per transfer and parallel delivery across transfers, and isolated from handler exceptions and timeouts through `SettlementLogger` and `SettlementErrorReporter`. `MemoryErrorReporter` and the `SettlementErrorReporter` contract are added to `@asctp/parabola/observability`. No new runtime dependency.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

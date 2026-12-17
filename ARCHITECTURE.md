@@ -22,7 +22,8 @@ Parabola is a settlement kernel for moving native USDC across CCTP domains. The 
 - `src/store-server.ts` exposes the store and cursor contracts over HTTP for remote clients.
 - `src/store-http.ts` and `src/http-json.ts` provide the remote store client and shared JSON request handling.
 - `src/cli.ts` and `src/cli-entry.ts` provide the `parabola` operator CLI.
-- `src/observability.ts` defines the metrics and structured logging contracts and reference implementations.
+- `src/observability.ts` defines the metrics, structured logging, and error reporting contracts and reference implementations.
+- `src/events.ts` defines the typed transfer event map, event emitter, and per-transfer dispatch queue used by the runtime.
 - `src/webhooks/` contains signed outbound delivery, retry policy, endpoint management, dead-letter replay, replay protection, and memory and file endpoint and delivery stores. It depends on execution record types and observability contracts, not on the kernel or providers.
 - `src/index.ts` is the root package export surface. `src/execution/index.ts`, `src/indexer/index.ts`, `src/runtime.ts`, `src/api.ts`, `src/observability.ts`, `src/conformance/index.ts`, `src/providers/index.ts`, and `src/webhooks/index.ts` are separate package subpaths.
 
@@ -102,7 +103,7 @@ Both sync wrappers advance the cursor even when no candidates exist, so a transf
 
 ## Operation surface
 
-`createSettlementRuntime(store, options?)` binds the default kernel, the executor, the reconciler, and the indexers to one `TransferStore`. It exposes `execute`, `reconcile`, `resolveBurn`, the four range indexers, and the four cursor sync wrappers. A caller can inject a different kernel for testing or a custom deployment.
+`createSettlementRuntime(store, options?)` binds the default kernel, the executor, the reconciler, and the indexers to one `TransferStore`. It exposes `execute`, `reconcile`, `resolveBurn`, the four range indexers, and the four cursor sync wrappers, plus a typed in-process event emitter (`events`, `on`, `once`, `off`) with `transfer.updated`, `transfer.minted`, `transfer.pending`, `transfer.recoverable`, and `transfer.failed` events. Payloads are `TransferWebhookEvent` values produced with `transferWebhookEvent()`. The executor, reconciler, and indexers emit after persisting a change; per-transfer queues keep handlers ordered and sequential for one transfer while different transfers run in parallel. Handler failures and timeouts are isolated and reported through the optional `SettlementLogger` and `SettlementErrorReporter` instead of failing the transfer. A caller can inject a different kernel for testing or a custom deployment.
 
 The runtime is exported from `@asctp/parabola/runtime`. The execution and indexer contracts are exported from `@asctp/parabola/execution` and `@asctp/parabola/indexer` so a service can construct its own composition without importing the root SDK.
 
