@@ -6,6 +6,11 @@ import {
 } from "node:http";
 import type { TransferStore } from "./execution/contracts.js";
 import {
+  findStuckTransfers,
+  unquarantineTransfer,
+  type StuckThresholds,
+} from "./execution/stuck.js";
+import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   optionalBigInt,
@@ -33,6 +38,7 @@ import {
 import type { SettlementMetrics } from "./observability.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
+import type { TransferWebhookEvent } from "./webhooks/contracts.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -66,6 +72,8 @@ export interface ApiServerOptions {
   token?: string;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  stuckThresholds?: StuckThresholds;
+  onEvent?: (event: TransferWebhookEvent) => void | Promise<void>;
   onRequest?: (event: ApiRequestEvent) => void;
 }
 
@@ -127,7 +135,11 @@ function methodNotAllowed(response: ServerResponse): void {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (
+    path === "/health" ||
+    path === "/transfers" ||
+    path === "/transfers/stuck"
+  ) {
     return path;
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
@@ -135,6 +147,9 @@ function routeFor(path: string): string {
   }
   if (/^\/transfers\/[^/]+\/reconcile$/.test(path)) {
     return "/transfers/:idempotencyKey/reconcile";
+  }
+  if (/^\/transfers\/[^/]+\/unquarantine$/.test(path)) {
+    return "/transfers/:idempotencyKey/unquarantine";
   }
   if (/^\/index\/(arc|stellar)\/(burns|mints)$/.test(path)) {
     return "/index/:chain/:kind";
@@ -191,6 +206,32 @@ async function handle(
       return;
     }
     sendJson(response, 200, { transfers: await options.store.list() });
+    return;
+  }
+
+  if (path === "/transfers/stuck") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const stuck = await findStuckTransfers(options.store, Date.now(), {
+      thresholds: options.stuckThresholds,
+      metrics: options.metrics,
+      onEvent: options.onEvent,
+    });
+    sendJson(response, 200, { stuck });
+    return;
+  }
+
+  const unquarantineMatch = /^\/transfers\/([^/]+)\/unquarantine$/.exec(path);
+  if (unquarantineMatch) {
+    if (request.method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    const idempotencyKey = decodeURIComponent(unquarantineMatch[1] as string);
+    const outcome = await unquarantineTransfer(options.store, idempotencyKey);
+    sendJson(response, 200, outcome);
     return;
   }
 

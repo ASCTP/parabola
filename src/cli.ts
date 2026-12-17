@@ -1,6 +1,7 @@
 import { createApiServer } from "./api.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import { findStuckTransfers, unquarantineTransfer } from "./execution/stuck.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
 import type { ChainId, Network } from "./types.js";
@@ -24,17 +25,22 @@ const DEFAULT_INTERVAL_MS = 15_000;
 const USAGE = `Usage: parabola <command> [options]
 
 Commands:
-  list       List stored transfer records
-  reconcile  Apply burn, attestation, or mint evidence to a record
-  resolve    Read what a burn has already committed to
-  sync       Advance indexer cursors once or continuously
-  serve      Start the HTTP operations API
-  store      Start the HTTP store and lease server
+  list          List stored transfer records
+  stuck         List stuck or quarantined transfer records
+  unquarantine  Clear quarantine on a transfer record
+  reconcile     Apply burn, attestation, or mint evidence to a record
+  resolve       Read what a burn has already committed to
+  sync          Advance indexer cursors once or continuously
+  serve         Start the HTTP operations API
+  store         Start the HTTP store and lease server
 
 Common options:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
   --network <name>        mainnet or testnet (default: mainnet)
   --json                  Print machine-readable JSON
+
+unquarantine:
+  --key <idempotencyKey>  Required
 
 reconcile:
   --key <idempotencyKey>  Required
@@ -275,6 +281,60 @@ async function listCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       ].join("\t"),
     );
   }
+  return 0;
+}
+
+async function stuckCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertKnownFlags(parsed, ["store-dir", "json"]);
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const stuck = await findStuckTransfers(store);
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(stuck));
+    return 0;
+  }
+  if (stuck.length === 0) {
+    write(io, "No stuck transfers.");
+    return 0;
+  }
+  write(io, "KEY\tPHASE\tAGE_MS\tTHRESHOLD_MS\tATTEMPTS\tREASON");
+  for (const entry of stuck) {
+    write(
+      io,
+      [
+        entry.record.idempotencyKey,
+        entry.record.phase,
+        String(entry.ageMs),
+        String(entry.thresholdMs),
+        String(entry.attempts),
+        entry.reason,
+      ].join("\t"),
+    );
+  }
+  return 0;
+}
+
+async function unquarantineCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<number> {
+  assertKnownFlags(parsed, ["store-dir", "key", "json"]);
+  const idempotencyKey = requiredStringFlag(parsed, "key");
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const outcome = await unquarantineTransfer(store, idempotencyKey);
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(outcome));
+    return 0;
+  }
+  write(
+    io,
+    `${outcome.record.idempotencyKey}: ${outcome.cleared ? "unquarantined" : "not quarantined"} (${outcome.record.phase})`,
+  );
   return 0;
 }
 
@@ -555,6 +615,10 @@ export async function main(
     switch (command) {
       case "list":
         return await listCommand(parsed, io);
+      case "stuck":
+        return await stuckCommand(parsed, io);
+      case "unquarantine":
+        return await unquarantineCommand(parsed, io);
       case "reconcile":
         return await reconcileCommand(parsed, io);
       case "resolve":

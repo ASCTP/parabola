@@ -22,6 +22,12 @@ export interface TransferRecord {
   attestationHash?: string;
   mintTxHash?: string;
   error?: string;
+  phaseAttempts?: Partial<Record<TransferPhase, number>>;
+  phaseLastErrors?: Partial<Record<TransferPhase, string>>;
+  quarantined?: boolean;
+  quarantinedAt?: number;
+  quarantineReason?: string;
+  stuckNotifiedAt?: number;
   result?: TransferResult;
   createdAt: number;
   updatedAt: number;

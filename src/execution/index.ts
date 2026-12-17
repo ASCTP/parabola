@@ -32,3 +32,21 @@ export {
   type TransferEvidence,
 } from "./reconciler.js";
 export { resultFromRecord } from "./record.js";
+export {
+  DEFAULT_MAX_PHASE_ATTEMPTS,
+  DEFAULT_STUCK_THRESHOLDS,
+  applyPhaseFailure,
+  findStuckTransfers,
+  recordPhaseFailure,
+  resolveStuckThresholds,
+  unquarantineTransfer,
+  type FindStuckTransfersOptions,
+  type RecordPhaseFailureOptions,
+  type RecordPhaseFailureOutcome,
+  type StuckPhase,
+  type StuckReason,
+  type StuckThresholds,
+  type StuckTransfer,
+  type UnquarantineTransferOptions,
+  type UnquarantineTransferOutcome,
+} from "./stuck.js";
