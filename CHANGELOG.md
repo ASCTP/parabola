@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Retention, archival, and pruning for terminal transfer records (`src/execution/prune.ts`, exported from `@asctp/parabola/execution`). Added `pruneTransfers()`, `createDirectoryArchiveSink()`, `createFunctionArchiveSink()`, and `importArchivedTransfers()`, `parabola_transfers_archived_total` / `parabola_transfers_pruned_total` metrics, `parabola store prune` (dry-run by default; `--yes` to execute) and `parabola store import` CLI commands, and documentation in `docs/RETENTION.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

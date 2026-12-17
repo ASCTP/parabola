@@ -1,6 +1,11 @@
 import { createApiServer } from "./api.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import {
+  createDirectoryArchiveSink,
+  importArchivedTransfers,
+  pruneTransfers,
+} from "./execution/prune.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
 import type { ChainId, Network } from "./types.js";
@@ -71,6 +76,14 @@ store:
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8788)
   --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+
+store prune:
+  --older-than <days>     Required; prune terminal records older than N days
+  --archive-dir <path>    Directory for daily NDJSON archive files
+  --yes                   Execute archival and deletion (default: dry-run)
+
+store import:
+  --from <path>           Required; NDJSON archive file or directory to re-import
 `;
 
 interface ParsedArgs {
@@ -490,7 +503,80 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return await runUntilSignal(api, io);
 }
 
+async function storePruneCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<number> {
+  assertKnownFlags(parsed, [
+    "store-dir",
+    "older-than",
+    "archive-dir",
+    "yes",
+    "json",
+  ]);
+  const olderThanDays = integerFlag(parsed, "older-than");
+  if (olderThanDays === undefined) {
+    throw new Error("Missing required option --older-than");
+  }
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const archiveDir = stringFlag(parsed, "archive-dir");
+  const dryRun = !booleanFlag(parsed, "yes");
+
+  const summary = await pruneTransfers(store, {
+    olderThanDays,
+    archive: archiveDir ? createDirectoryArchiveSink(archiveDir) : undefined,
+    dryRun,
+  });
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(summary));
+    return 0;
+  }
+  write(
+    io,
+    `${summary.dryRun ? "[dry-run] " : ""}scanned: ${summary.scanned}, eligible: ${summary.eligible}, archived: ${summary.archived}, deleted: ${summary.deleted}, skipped (non-terminal: ${summary.skippedNonTerminal}, too-new: ${summary.skippedTooNew}, leased: ${summary.skippedLeased})`,
+  );
+  return 0;
+}
+
+async function storeImportCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<number> {
+  assertKnownFlags(parsed, ["store-dir", "from", "json"]);
+  const from = requiredStringFlag(parsed, "from");
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const summary = await importArchivedTransfers(store, from);
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(summary));
+    return 0;
+  }
+  write(io, `imported: ${summary.imported}, skipped: ${summary.skipped}`);
+  return 0;
+}
+
 async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  const subcommand = parsed.positionals[0];
+  if (subcommand === "prune") {
+    if (parsed.positionals.length > 1) {
+      throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+    }
+    return await storePruneCommand(parsed, io);
+  }
+  if (subcommand === "import") {
+    if (parsed.positionals.length > 1) {
+      throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+    }
+    return await storeImportCommand(parsed, io);
+  }
+  if (parsed.positionals.length > 0) {
+    throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
+  }
+
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
@@ -548,7 +634,7 @@ export async function main(
       write(io, USAGE.trimEnd());
       return 0;
     }
-    if (parsed.positionals.length > 0) {
+    if (command !== "store" && parsed.positionals.length > 0) {
       throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
     }
 
