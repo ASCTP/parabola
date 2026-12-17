@@ -52,6 +52,18 @@ export class AttestationNotReadyError extends Error {
 }
 
 /**
+ * Thrown when bytes from outside the library cannot be read as a CCTP V2 burn message or burn
+ * body: not hex, or shorter than the V2 minimum. A decoder never throws anything else for
+ * malformed input, so a worker can catch this and skip the message.
+ */
+export class CctpMessageDecodeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CctpMessageDecodeError";
+  }
+}
+
+/**
  * Thrown when Circle's Iris service returned a response that polling cannot recover from,
  * such as a 5xx. Without this, a persistent Iris outage is indistinguishable from Circle
  * being slow, and the caller only learns something is wrong when the poll window expires.
