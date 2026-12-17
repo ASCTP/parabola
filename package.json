@@ -65,6 +65,11 @@
       "types": "./dist/webhooks/index.d.ts",
       "import": "./dist/webhooks/index.js",
       "require": "./dist/webhooks/index.cjs"
+    },
+    "./solana": {
+      "types": "./dist/solana/index.d.ts",
+      "import": "./dist/solana/index.js",
+      "require": "./dist/solana/index.cjs"
     }
   },
   "files": [
@@ -110,6 +115,14 @@
   "dependencies": {
     "@stellar/stellar-sdk": "^17.4.0",
     "viem": "^2.21.0"
+  },
+  "peerDependencies": {
+    "@solana/kit": "^2.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@solana/kit": {
+      "optional": true
+    }
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
