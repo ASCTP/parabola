@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Webhook SSRF destination protection in `@asctp/parabola/webhooks` (`assertSafeWebhookDestination()`, `isBlockedIpAddress()`, `WebhookSsrfError`, and `WebhookSsrfPolicy` with `allowPrivateDestinations` and `allowedHosts` overrides).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
