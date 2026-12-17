@@ -1,5 +1,5 @@
 import type { ChainAdapter } from "../../src/kernel/contracts.js";
-import type { ArcSigner, StellarSigner } from "../../src/types.js";
+import type { ArcSigner, ChainId, StellarSigner } from "../../src/types.js";
 
 export const ARC_SIGNER: ArcSigner = {
   walletClient: {} as ArcSigner["walletClient"],
@@ -10,7 +10,7 @@ export const STELLAR_SIGNER: StellarSigner = {
   signTransaction: async () => "",
 };
 
-export function fakeChainAdapter(chain: "arc" | "stellar"): ChainAdapter {
+export function fakeChainAdapter(chain: ChainId): ChainAdapter {
   return {
     chain,
     async burn(request) {

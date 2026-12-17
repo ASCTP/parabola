@@ -88,7 +88,7 @@ export interface FeeAdapter {
 }
 
 export interface SettlementDependencies {
-  chains: Record<ChainId, ChainAdapter>;
+  chains: Partial<Record<ChainId, ChainAdapter>>;
   attestations: AttestationAdapter;
   fees: FeeAdapter;
 }

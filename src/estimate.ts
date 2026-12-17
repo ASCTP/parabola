@@ -1,10 +1,16 @@
 import type { EstimateFeeParams, FeeEstimate, ChainId } from "./types.js";
-import { ARC_DOMAIN, STELLAR_DOMAIN } from "./constants.js";
+import { ARC_DOMAIN, SOLANA_DOMAIN, STELLAR_DOMAIN } from "./constants.js";
 import { fetchFastTransferFeeBps } from "./iris/poll.js";
 import { toRawAmount, fromRawAmount } from "./utils/amount.js";
 
+const DOMAIN_BY_CHAIN: Record<ChainId, number> = {
+  arc: ARC_DOMAIN,
+  stellar: STELLAR_DOMAIN,
+  solana: SOLANA_DOMAIN,
+};
+
 function domainFor(chain: ChainId): number {
-  return chain === "arc" ? ARC_DOMAIN : STELLAR_DOMAIN;
+  return DOMAIN_BY_CHAIN[chain];
 }
 
 // Arc's chain finality is sub-second, but Stellar's ~5s ledger close time and

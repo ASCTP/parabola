@@ -162,9 +162,11 @@ describe("parabola CLI", () => {
     const output = capture();
 
     await expect(
-      main(["resolve", "--from", "solana", "--burn-tx", "burn-1"], output.io),
+      main(["resolve", "--from", "ethereum", "--burn-tx", "burn-1"], output.io),
     ).resolves.toBe(1);
-    expect(output.stderr.join("")).toContain("--from must be arc or stellar");
+    expect(output.stderr.join("")).toContain(
+      "--from must be one of arc, stellar, solana",
+    );
   });
 
   it("requires an indexer start position for sync", async () => {

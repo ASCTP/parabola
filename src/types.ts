@@ -4,7 +4,6 @@ import type { CctpBurnMessage } from "./utils/message.js";
 
 export type { CctpBurnMessage };
 
-export type ChainId = "arc" | "stellar";
 /** Which deployment to transact against. Defaults to "mainnet" wherever it is accepted. */
 export type Network = "mainnet" | "testnet";
 export type TransferSpeed = "standard" | "fast";
@@ -35,7 +34,20 @@ export type StellarSigner = { publicKey: string } & (
   | { keypair?: undefined; signTransaction: StellarSignFunction }
 );
 
-export type Signer = ArcSigner | StellarSigner;
+/** Signs a serialized Solana transaction and returns the signed transaction bytes. */
+export type SolanaSignFunction = (
+  transaction: Uint8Array,
+) => Promise<Uint8Array>;
+
+/**
+ * Signs Solana transactions. `publicKey` is the base58-encoded public key of the signer,
+ * and `signTransaction` signs a serialized transaction, mirroring StellarSigner's external
+ * signing route.
+ */
+export interface SolanaSigner {
+  publicKey: string;
+  signTransaction: SolanaSignFunction;
+}
 
 export interface TransferOptionsBase {
   /** Max USDC fee tolerated for a fast transfer. Falls back to standard if the quoted fee exceeds this. */
@@ -83,7 +95,49 @@ export interface StellarDestinationOptions extends TransferOptionsBase {
   destinationSigner?: StellarSigner;
 }
 
-export type TransferOptions = ArcDestinationOptions | StellarDestinationOptions;
+/**
+ * Options for a transfer whose destination is Solana. `destinationSigner`, when present, is
+ * the Solana signer that submits receiveMessage.
+ */
+export interface SolanaDestinationOptions extends TransferOptionsBase {
+  /** Signer for the destination-chain completion call on Solana. */
+  destinationSigner?: SolanaSigner;
+}
+
+/**
+ * Single chain table mapping each supported chain to its native signer and destination
+ * options. Adding a new chain here widens ChainId, Signer, TransferOptions, TransferParams,
+ * and CompleteMintParams together.
+ */
+export interface ChainTypeMap {
+  arc: {
+    signer: ArcSigner;
+    destinationOptions: ArcDestinationOptions;
+  };
+  stellar: {
+    signer: StellarSigner;
+    destinationOptions: StellarDestinationOptions;
+  };
+  solana: {
+    signer: SolanaSigner;
+    destinationOptions: SolanaDestinationOptions;
+  };
+}
+
+export type ChainId = keyof ChainTypeMap;
+export type Signer = ChainTypeMap[ChainId]["signer"];
+export type TransferOptions = ChainTypeMap[ChainId]["destinationOptions"];
+
+type TransferDirection<From extends ChainId = ChainId> = From extends ChainId
+  ? {
+      [To in Exclude<ChainId, From>]: {
+        from: From;
+        to: To;
+        signer: ChainTypeMap[From]["signer"];
+        options?: ChainTypeMap[To]["destinationOptions"];
+      };
+    }[Exclude<ChainId, From>]
+  : never;
 
 /**
  * Parameters for transfer(). The direction decides which signers are required: a transfer
@@ -91,21 +145,7 @@ export type TransferOptions = ArcDestinationOptions | StellarDestinationOptions;
  * destination chain, so `options.destinationSigner` must be native to `to`. Naming a signer
  * for the wrong chain is a compile error rather than a failure after the burn.
  */
-export type TransferParams = TransferParamsBase &
-  (
-    | {
-        from: "arc";
-        to: "stellar";
-        signer: ArcSigner;
-        options?: StellarDestinationOptions;
-      }
-    | {
-        from: "stellar";
-        to: "arc";
-        signer: StellarSigner;
-        options?: ArcDestinationOptions;
-      }
-  );
+export type TransferParams = TransferParamsBase & TransferDirection;
 
 interface TransferParamsBase {
   amount: string;
@@ -158,15 +198,22 @@ export interface CompleteMintOptions {
   arcRpcUrl?: string;
 }
 
+type CompleteMintDirection<From extends ChainId = ChainId> =
+  From extends ChainId
+    ? {
+        [To in Exclude<ChainId, From>]: {
+          from: From;
+          to: To;
+          signer: ChainTypeMap[To]["signer"];
+        };
+      }[Exclude<ChainId, From>]
+    : never;
+
 /**
  * Parameters for completeMint(). The mint runs on `to`, so `signer` must be native to
  * `to`, which is what the direction pair pins down at compile time.
  */
-export type CompleteMintParams = CompleteMintParamsBase &
-  (
-    | { from: "arc"; to: "stellar"; signer: StellarSigner }
-    | { from: "stellar"; to: "arc"; signer: ArcSigner }
-  );
+export type CompleteMintParams = CompleteMintParamsBase & CompleteMintDirection;
 
 interface CompleteMintParamsBase {
   /** The burnTxHash returned by the earlier pending transfer() call. */
