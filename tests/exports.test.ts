@@ -22,6 +22,10 @@ describe("package subpath exports", () => {
     expect(indexer.indexStellarMints).toBeTypeOf("function");
     expect(indexer.syncArcBurns).toBeTypeOf("function");
     expect(indexer.syncStellarBurns).toBeTypeOf("function");
+    expect(indexer.indexSolanaBurns).toBeTypeOf("function");
+    expect(indexer.indexSolanaMints).toBeTypeOf("function");
+    expect(indexer.syncSolanaBurns).toBeTypeOf("function");
+    expect(indexer.syncSolanaMints).toBeTypeOf("function");
     expect(indexer.MemoryIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.FileIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteIndexerCursorStore).toBeTypeOf("function");
