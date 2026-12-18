@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Predictable CLI contract for scripts and orchestration: every `parabola` command now supports `--output table|json|ndjson` (with `--json` kept as an alias for `--output json`), writes results to `stdout` and diagnostics/errors to `stderr` (keeping `stdout` free of diagnostics in `json` and `ndjson` modes), formats errors with error codes from the shared taxonomy plus `message` and `context`, and applies a documented exit code contract (`0` success, `1` runtime/batch failure, `2` usage error, `3` not found, `4` conflict, `5` upstream failure, `6` partial batch success).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
