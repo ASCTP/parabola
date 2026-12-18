@@ -1,4 +1,5 @@
 import type { TransferRecord } from "../execution/contracts.js";
+import type { SerializedInboxEvent } from "../indexer/inbox.js";
 
 export type WebhookDeliveryStatus =
   | "pending"
@@ -83,4 +84,10 @@ export type TransferWebhookEventType =
 
 export interface TransferWebhookEvent extends WebhookEvent<TransferRecord> {
   type: TransferWebhookEventType;
+}
+
+export type InboxWebhookEventType = "inbox.event.recorded";
+
+export interface InboxWebhookEvent extends WebhookEvent<SerializedInboxEvent> {
+  type: InboxWebhookEventType;
 }

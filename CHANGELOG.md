@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Unmatched event inbox with operator review and guarded attach (`EventInboxStore`, `MemoryEventInboxStore`, `FileEventInboxStore`, `RemoteEventInboxStore`, `attachInboxEvent`, `verifyInboxEventForRecord`, `inboxWebhookEvent`). Indexers persist unmatched and ambiguous Arc and Stellar events deduplicated by chain and transaction hash, emit `inbox.event.recorded` webhooks on new entries, and remove entries automatically when matched on a later cycle. Exposed via `parabola inbox list|show|attach`, HTTP API routes (`GET /inbox`, `GET /inbox/:eventId`, bearer-token-guarded `POST /inbox/:eventId/attach`), and remote store server `/inbox` endpoints.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

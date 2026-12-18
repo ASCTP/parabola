@@ -26,13 +26,22 @@ import {
 } from "./execution/errors.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
+  InboxEventMismatchError,
+  InboxEventNotFoundError,
   IndexerCursorError,
+  InvalidInboxEventError,
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
+import {
+  attachInboxEvent,
+  serializeInboxEvent,
+  type EventInboxStore,
+} from "./indexer/inbox.js";
 import type { SettlementMetrics } from "./observability.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
+import type { InboxWebhookEvent } from "./webhooks/contracts.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -60,6 +69,8 @@ export interface ApiRequestEvent {
 export interface ApiServerOptions {
   store: TransferStore;
   cursorStore: IndexerCursorStore;
+  inboxStore?: EventInboxStore;
+  onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
   runtime?: ApiRuntime;
   host?: string;
   port?: number;
@@ -85,7 +96,10 @@ function statusFor(error: unknown): number {
   if (error instanceof HttpRequestError) {
     return error.status;
   }
-  if (error instanceof TransferNotFoundError) {
+  if (
+    error instanceof TransferNotFoundError ||
+    error instanceof InboxEventNotFoundError
+  ) {
     return 404;
   }
   if (
@@ -100,6 +114,8 @@ function statusFor(error: unknown): number {
     error instanceof InvalidIdempotencyKeyError ||
     error instanceof InvalidIndexerRangeError ||
     error instanceof InvalidLedgerRangeError ||
+    error instanceof InvalidInboxEventError ||
+    error instanceof InboxEventMismatchError ||
     error instanceof RangeError
   ) {
     return 400;
@@ -127,7 +143,7 @@ function methodNotAllowed(response: ServerResponse): void {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (path === "/health" || path === "/transfers" || path === "/inbox") {
     return path;
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
@@ -135,6 +151,12 @@ function routeFor(path: string): string {
   }
   if (/^\/transfers\/[^/]+\/reconcile$/.test(path)) {
     return "/transfers/:idempotencyKey/reconcile";
+  }
+  if (/^\/inbox\/[^/]+$/.test(path)) {
+    return "/inbox/:eventId";
+  }
+  if (/^\/inbox\/[^/]+\/attach$/.test(path)) {
+    return "/inbox/:eventId/attach";
   }
   if (/^\/index\/(arc|stellar)\/(burns|mints)$/.test(path)) {
     return "/index/:chain/:kind";
@@ -249,6 +271,8 @@ async function handle(
         fromBlock: requiredBigInt(body, "fromBlock"),
         toBlock: requiredBigInt(body, "toBlock"),
         rpcUrl: optionalString(body, "rpcUrl"),
+        inboxStore: options.inboxStore,
+        onInboxEvent: options.onInboxEvent,
       };
       const summary =
         kind === "burns"
@@ -263,6 +287,8 @@ async function handle(
       startLedger: requiredNumber(body, "startLedger"),
       endLedger: requiredNumber(body, "endLedger"),
       rpcUrl: optionalString(body, "rpcUrl"),
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
     };
     const summary =
       kind === "burns"
@@ -293,6 +319,8 @@ async function handle(
         rpcUrl: optionalString(body, "rpcUrl"),
         stream: optionalString(body, "stream"),
         cursorStore: options.cursorStore,
+        inboxStore: options.inboxStore,
+        onInboxEvent: options.onInboxEvent,
       };
       const result =
         kind === "burns"
@@ -308,12 +336,83 @@ async function handle(
       rpcUrl: optionalString(body, "rpcUrl"),
       stream: optionalString(body, "stream"),
       cursorStore: options.cursorStore,
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
     };
     const result =
       kind === "burns"
         ? await runtime.syncStellarBurns(syncOptions)
         : await runtime.syncStellarMints(syncOptions);
     sendJson(response, 200, { result });
+    return;
+  }
+
+  if (path === "/inbox") {
+    if (!options.inboxStore) {
+      sendJson(response, 501, { error: "Event inbox store is not configured" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const events = await options.inboxStore.list();
+    sendJson(response, 200, {
+      events: events.map((entry) => serializeInboxEvent(entry)),
+    });
+    return;
+  }
+
+  const inboxAttachMatch = /^\/inbox\/([^/]+)\/attach$/.exec(path);
+  if (inboxAttachMatch) {
+    if (!options.inboxStore) {
+      sendJson(response, 501, { error: "Event inbox store is not configured" });
+      return;
+    }
+    if (request.method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    if (options.token === undefined) {
+      sendJson(response, 403, {
+        error: "Inbox attach requires bearer token authentication",
+      });
+      return;
+    }
+    const eventId = decodeURIComponent(inboxAttachMatch[1] as string);
+    const body = requireObject(
+      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
+    );
+    const idempotencyKey = requiredString(body, "idempotencyKey");
+    const attached = await attachInboxEvent({
+      store: options.store,
+      inboxStore: options.inboxStore,
+      eventId,
+      idempotencyKey,
+    });
+    sendJson(response, 200, {
+      event: serializeInboxEvent(attached.event),
+      outcome: attached.outcome,
+    });
+    return;
+  }
+
+  const inboxMatch = /^\/inbox\/([^/]+)$/.exec(path);
+  if (inboxMatch) {
+    if (!options.inboxStore) {
+      sendJson(response, 501, { error: "Event inbox store is not configured" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const eventId = decodeURIComponent(inboxMatch[1] as string);
+    const entry = await options.inboxStore.get(eventId);
+    if (!entry) {
+      throw new InboxEventNotFoundError(eventId);
+    }
+    sendJson(response, 200, { event: serializeInboxEvent(entry) });
     return;
   }
 
@@ -364,7 +463,11 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
         observe();
         return;
       }
-      sendJson(response, statusFor(error), { error: messageFor(error) });
+      const body =
+        error instanceof InboxEventMismatchError
+          ? { error: messageFor(error), differences: error.differences }
+          : { error: messageFor(error) };
+      sendJson(response, statusFor(error), body);
       observe();
     });
   });

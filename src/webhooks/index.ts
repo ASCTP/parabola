@@ -1,4 +1,6 @@
 export type {
+  InboxWebhookEvent,
+  InboxWebhookEventType,
   TransferWebhookEvent,
   TransferWebhookEventType,
   WebhookDelivery,
@@ -39,6 +41,8 @@ export type {
 } from "./signature.js";
 export { transferWebhookEvent } from "./transfer-event.js";
 export type { TransferWebhookEventOptions } from "./transfer-event.js";
+export { inboxWebhookEvent } from "./inbox-event.js";
+export type { InboxWebhookEventOptions } from "./inbox-event.js";
 export {
   WebhookDispatcher,
   webhookDeliveryId,
