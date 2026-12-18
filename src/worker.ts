@@ -1,4 +1,10 @@
+import { arcConfig } from "./constants.js";
 import type { ArcSyncResult } from "./indexer/arc-sync.js";
+import type {
+  ArcLogSubscriptionTransport,
+  ArcLogWatcher,
+  ArcWatchOptions,
+} from "./indexer/arc-watch.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import type { StellarSyncResult } from "./indexer/stellar-sync.js";
 import type { SettlementMetrics } from "./observability.js";
@@ -11,14 +17,21 @@ export type IndexerTaskName =
   | "stellar-burns"
   | "stellar-mints";
 
+export type ArcWorkerStreamMode = "poll" | "stream";
+
 export interface ArcWorkerStreamOptions {
   network: Network;
   startBlock: bigint;
   confirmations: number;
   reorgWindow?: bigint;
   rpcUrl?: string;
-  burns?: boolean;
-  mints?: boolean;
+  wsUrl?: string;
+  mode?: ArcWorkerStreamMode;
+  burns?: boolean | ArcWorkerStreamMode;
+  mints?: boolean | ArcWorkerStreamMode;
+  transport?: ArcLogSubscriptionTransport;
+  reconnectBaseDelayMs?: number;
+  reconnectMaxDelayMs?: number;
 }
 
 export interface StellarWorkerStreamOptions {
@@ -33,7 +46,8 @@ export interface IndexerWorkerOptions {
   runtime: Pick<
     SettlementRuntime,
     "syncArcBurns" | "syncArcMints" | "syncStellarBurns" | "syncStellarMints"
-  >;
+  > &
+    Partial<Pick<SettlementRuntime, "watchArcBurns" | "watchArcMints">>;
   cursorStore: IndexerCursorStore;
   arc?: ArcWorkerStreamOptions;
   stellar?: StellarWorkerStreamOptions;
@@ -70,13 +84,75 @@ interface Task {
   run: () => Promise<ArcSyncResult | StellarSyncResult>;
 }
 
-function configuredTasks(options: IndexerWorkerOptions): Task[] {
-  const tasks: Task[] = [];
+interface StreamTask {
+  name: "arc-burns" | "arc-mints";
+  start: (signal: AbortSignal, intervalMs: number) => ArcLogWatcher;
+}
+
+interface ConfiguredStreams {
+  allTasks: Task[];
+  pollTasks: Task[];
+  streamTasks: StreamTask[];
+}
+
+function resolveArcStreamMode(
+  setting: boolean | ArcWorkerStreamMode | undefined,
+  defaultMode: ArcWorkerStreamMode,
+): ArcWorkerStreamMode | undefined {
+  if (setting === false) {
+    return undefined;
+  }
+  if (setting === "poll" || setting === "stream") {
+    return setting;
+  }
+  return defaultMode;
+}
+
+function canStreamArc(stream: ArcWorkerStreamOptions): boolean {
+  if (stream.transport !== undefined) {
+    return true;
+  }
+  return (stream.wsUrl ?? arcConfig(stream.network).wsUrl).trim() !== "";
+}
+
+function buildWatchOptions(
+  stream: ArcWorkerStreamOptions,
+  options: IndexerWorkerOptions,
+  taskName: "arc-burns" | "arc-mints",
+  signal: AbortSignal,
+  intervalMs: number,
+): ArcWatchOptions {
+  return {
+    network: stream.network,
+    startBlock: stream.startBlock,
+    confirmations: stream.confirmations,
+    reorgWindow: stream.reorgWindow,
+    rpcUrl: stream.rpcUrl,
+    wsUrl: stream.wsUrl,
+    cursorStore: options.cursorStore,
+    signal,
+    metrics: options.metrics,
+    transport: stream.transport,
+    reconnectBaseDelayMs: stream.reconnectBaseDelayMs,
+    reconnectMaxDelayMs: stream.reconnectMaxDelayMs,
+    pollIntervalMs: intervalMs,
+    onError: (error) => options.onError?.(error, taskName),
+  };
+}
+
+function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
+  const allTasks: Task[] = [];
+  const pollTasks: Task[] = [];
+  const streamTasks: StreamTask[] = [];
 
   if (options.arc) {
-    if (options.arc.burns !== false) {
-      const stream = options.arc;
-      tasks.push({
+    const stream = options.arc;
+    const defaultMode = stream.mode ?? "poll";
+    const streamCapable = canStreamArc(stream);
+
+    const burnsMode = resolveArcStreamMode(stream.burns, defaultMode);
+    if (burnsMode !== undefined) {
+      const task: Task = {
         name: "arc-burns",
         run: () =>
           options.runtime.syncArcBurns({
@@ -87,11 +163,36 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
           }),
-      });
+      };
+      allTasks.push(task);
+      if (burnsMode === "stream" && streamCapable) {
+        const watchArcBurns = options.runtime.watchArcBurns;
+        if (!watchArcBurns) {
+          throw new Error(
+            "Runtime does not support watchArcBurns for streaming mode",
+          );
+        }
+        streamTasks.push({
+          name: "arc-burns",
+          start: (signal, intervalMs) =>
+            watchArcBurns(
+              buildWatchOptions(
+                stream,
+                options,
+                "arc-burns",
+                signal,
+                intervalMs,
+              ),
+            ),
+        });
+      } else {
+        pollTasks.push(task);
+      }
     }
-    if (options.arc.mints !== false) {
-      const stream = options.arc;
-      tasks.push({
+
+    const mintsMode = resolveArcStreamMode(stream.mints, defaultMode);
+    if (mintsMode !== undefined) {
+      const task: Task = {
         name: "arc-mints",
         run: () =>
           options.runtime.syncArcMints({
@@ -102,14 +203,38 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
           }),
-      });
+      };
+      allTasks.push(task);
+      if (mintsMode === "stream" && streamCapable) {
+        const watchArcMints = options.runtime.watchArcMints;
+        if (!watchArcMints) {
+          throw new Error(
+            "Runtime does not support watchArcMints for streaming mode",
+          );
+        }
+        streamTasks.push({
+          name: "arc-mints",
+          start: (signal, intervalMs) =>
+            watchArcMints(
+              buildWatchOptions(
+                stream,
+                options,
+                "arc-mints",
+                signal,
+                intervalMs,
+              ),
+            ),
+        });
+      } else {
+        pollTasks.push(task);
+      }
     }
   }
 
   if (options.stellar) {
     if (options.stellar.burns !== false) {
       const stream = options.stellar;
-      tasks.push({
+      const task: Task = {
         name: "stellar-burns",
         run: () =>
           options.runtime.syncStellarBurns({
@@ -118,11 +243,13 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
           }),
-      });
+      };
+      allTasks.push(task);
+      pollTasks.push(task);
     }
     if (options.stellar.mints !== false) {
       const stream = options.stellar;
-      tasks.push({
+      const task: Task = {
         name: "stellar-mints",
         run: () =>
           options.runtime.syncStellarMints({
@@ -131,11 +258,13 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
           }),
-      });
+      };
+      allTasks.push(task);
+      pollTasks.push(task);
     }
   }
 
-  return tasks;
+  return { allTasks, pollTasks, streamTasks };
 }
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
@@ -163,8 +292,8 @@ function isAbort(error: unknown, signal: AbortSignal): boolean {
 export function createIndexerWorker(
   options: IndexerWorkerOptions,
 ): IndexerWorker {
-  const tasks = configuredTasks(options);
-  if (tasks.length === 0) {
+  const { allTasks, pollTasks, streamTasks } = configuredStreams(options);
+  if (allTasks.length === 0) {
     throw new Error("At least one indexer stream must be configured");
   }
 
@@ -192,10 +321,10 @@ export function createIndexerWorker(
     }
   }
 
-  async function runOnce(): Promise<WorkerCycleResult> {
+  async function runTasks(tasksToRun: Task[]): Promise<WorkerCycleResult> {
     const startedAt = Date.now();
     const settled = await Promise.allSettled(
-      tasks.map(async (task) => {
+      tasksToRun.map(async (task) => {
         const taskStartedAt = Date.now();
         try {
           const result = await task.run();
@@ -225,7 +354,7 @@ export function createIndexerWorker(
     );
 
     const results: WorkerTaskResult[] = settled.map((outcome, index) => {
-      const task = tasks[index] as Task;
+      const task = tasksToRun[index] as Task;
       if (outcome.status === "fulfilled") {
         return { task: task.name, ok: true, result: outcome.value };
       }
@@ -252,6 +381,27 @@ export function createIndexerWorker(
     return cycle;
   }
 
+  function runOnce(): Promise<WorkerCycleResult> {
+    return runTasks(allTasks);
+  }
+
+  async function runPollLoop(): Promise<void> {
+    while (!stopped) {
+      await runTasks(pollTasks);
+      if (stopped) {
+        break;
+      }
+      try {
+        await sleep(intervalMs, controller.signal);
+      } catch (err) {
+        if (isAbort(err, controller.signal)) {
+          break;
+        }
+        throw err;
+      }
+    }
+  }
+
   async function start(): Promise<void> {
     if (running) {
       throw new Error("Indexer worker is already running");
@@ -261,22 +411,19 @@ export function createIndexerWorker(
     }
     running = true;
 
+    const watchers: ArcLogWatcher[] = [];
     try {
-      while (!stopped) {
-        await runOnce();
-        if (stopped) {
-          break;
-        }
-        try {
-          await sleep(intervalMs, controller.signal);
-        } catch (err) {
-          if (isAbort(err, controller.signal)) {
-            break;
-          }
-          throw err;
-        }
+      for (const streamTask of streamTasks) {
+        watchers.push(streamTask.start(controller.signal, intervalMs));
       }
+
+      const work: Promise<void>[] = watchers.map((watcher) => watcher.closed);
+      if (pollTasks.length > 0) {
+        work.push(runPollLoop());
+      }
+      await Promise.all(work);
     } finally {
+      await Promise.all(watchers.map((watcher) => watcher.stop()));
       running = false;
     }
   }

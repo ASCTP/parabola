@@ -51,6 +51,8 @@ sync:
   --arc-start-block <n>
   --arc-confirmations <n> Default: ${DEFAULT_ARC_CONFIRMATIONS}
   --arc-reorg-window <n>
+  --arc-mode <poll|stream> Arc sync mode (default: poll)
+  --arc-ws-url <url>      WebSocket endpoint override for Arc streaming
   --stellar-start-ledger <n>
   --no-arc-burns          Disable Arc burn indexing
   --no-arc-mints          Disable Arc mint indexing
@@ -354,6 +356,17 @@ async function resolveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return 0;
 }
 
+function arcModeFlag(parsed: ParsedArgs): "poll" | "stream" | undefined {
+  const value = stringFlag(parsed, "arc-mode");
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value !== "poll" && value !== "stream") {
+    throw new Error("--arc-mode must be poll or stream");
+  }
+  return value;
+}
+
 function arcOptions(
   parsed: ParsedArgs,
   network: Network,
@@ -371,6 +384,8 @@ function arcOptions(
       DEFAULT_ARC_CONFIRMATIONS,
     ) as number,
     reorgWindow: bigintFlag(parsed, "arc-reorg-window"),
+    mode: arcModeFlag(parsed),
+    wsUrl: stringFlag(parsed, "arc-ws-url"),
     burns: booleanFlag(parsed, "arc-burns", true),
     mints: booleanFlag(parsed, "arc-mints", true),
   };
@@ -400,6 +415,8 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     "arc-start-block",
     "arc-confirmations",
     "arc-reorg-window",
+    "arc-mode",
+    "arc-ws-url",
     "arc-burns",
     "arc-mints",
     "stellar-start-ledger",

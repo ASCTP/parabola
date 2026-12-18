@@ -305,7 +305,7 @@ await runtime.syncArcBurns({
 });
 ```
 
-`execute()` claims a lease, persists each kernel progress boundary, and replays a completed record for a repeated key. `reconcile()` applies externally observed burn, attestation, or mint evidence without chain I/O. `syncArcBurns()`, `syncArcMints()`, `syncStellarBurns()`, and `syncStellarMints()` advance durable cursors, verify canonical hashes, and scan only the uncovered range.
+`execute()` claims a lease, persists each kernel progress boundary, and replays a completed record for a repeated key. `reconcile()` applies externally observed burn, attestation, or mint evidence without chain I/O. `syncArcBurns()`, `syncArcMints()`, `syncStellarBurns()`, and `syncStellarMints()` advance durable cursors, verify canonical hashes, and scan only the uncovered range. `watchArcBurns()` and `watchArcMints()` subscribe to Arc `DepositForBurn` and `MessageReceived` logs over WebSocket, backfill missed ranges on reconnect with exponential backoff, suppress duplicates, and fall back to range polling on mainnet when no `wsUrl` is supplied. `createIndexerWorker()` also accepts per-stream `"poll" | "stream"` modes (`arc.mode`, `arc.burns`, `arc.mints`, `arc.wsUrl`).
 
 The file stores coordinate workers on one host. To coordinate several hosts, run one store authority with `createStoreServer()` and point workers at it with the remote stores:
 
@@ -430,6 +430,9 @@ Each instrument is created once per metric name with its unit, description, and 
 | `parabola_indexer_task_duration_ms` | histogram | `ms` | `task` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000` |
 | `parabola_indexer_cycle_total` | counter | `{cycle}` | `status` | none |
 | `parabola_indexer_cycle_duration_ms` | histogram | `ms` | none | `10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000, 60000` |
+| `parabola_indexer_stream_state` | gauge | `1` | `stream`, `state` | none |
+| `parabola_indexer_stream_events_total` | counter | `{event}` | `stream`, `outcome` | none |
+| `parabola_indexer_stream_reconnects_total` | counter | `{reconnect}` | `stream` | none |
 | `parabola_webhook_enqueued_total` | counter | `{delivery}` | `event_type`, `endpoint_id` | none |
 | `parabola_webhook_delivery_attempt_total` | counter | `{attempt}` | `outcome` | none |
 | `parabola_webhook_delivery_total` | counter | `{delivery}` | `outcome` | none |

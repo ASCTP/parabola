@@ -8,6 +8,7 @@ import { indexArcMints } from "./arc-mints.js";
 import type { IndexerCursor, IndexerCursorStore } from "./cursor.js";
 import type {
   ArcBurnIndexOptions,
+  ArcLogReader,
   ArcMintIndexOptions,
   IndexerSummary,
 } from "./contracts.js";
@@ -27,6 +28,7 @@ export interface ArcSyncOptions {
   cursorStore: IndexerCursorStore;
   stream?: string;
   reader?: ArcBlockReader;
+  logReader?: ArcLogReader;
 }
 
 export interface ArcSyncResult {
@@ -52,7 +54,10 @@ function emptySummary(): IndexerSummary {
   };
 }
 
-function arcBlockReader(network: Network, rpcUrl?: string): ArcBlockReader {
+export function arcBlockReader(
+  network: Network,
+  rpcUrl?: string,
+): ArcBlockReader {
   const arc = arcConfig(network);
   const chain = network === "mainnet" ? arcMainnetChain : arcTestnetChain;
   const client = createPublicClient({
@@ -172,6 +177,7 @@ async function syncArcIndexer(
     fromBlock,
     toBlock: tip,
     rpcUrl: options.rpcUrl,
+    logReader: options.logReader,
   });
 
   const tipBlock = await reader.getBlock(tip);

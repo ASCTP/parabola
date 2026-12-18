@@ -242,6 +242,17 @@ describe("OpenTelemetry metrics adapter", () => {
     });
     metrics.counter("parabola_indexer_cycle_total", 1, { status: "ok" });
     metrics.histogram("parabola_indexer_cycle_duration_ms", 310);
+    metrics.gauge("parabola_indexer_stream_state", 1, {
+      stream: "arc:testnet:burns",
+      state: "connected",
+    });
+    metrics.counter("parabola_indexer_stream_events_total", 1, {
+      stream: "arc:testnet:burns",
+      outcome: "reconciled",
+    });
+    metrics.counter("parabola_indexer_stream_reconnects_total", 1, {
+      stream: "arc:testnet:burns",
+    });
     metrics.counter("parabola_webhook_enqueued_total", 1, {
       event_type: "transfer.minted",
       endpoint_id: "orders",
@@ -285,7 +296,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(9);
+    expect(fake.counterAdds).toHaveLength(11);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
