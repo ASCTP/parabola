@@ -7,6 +7,8 @@ const indexStellarBurns = vi.fn();
 const indexStellarMints = vi.fn();
 const syncArcBurns = vi.fn();
 const syncArcMints = vi.fn();
+const watchArcBurns = vi.fn();
+const watchArcMints = vi.fn();
 const syncStellarBurns = vi.fn();
 const syncStellarMints = vi.fn();
 const reconcileTransfer = vi.fn();
@@ -17,6 +19,10 @@ vi.mock("../src/indexer/arc-mints.js", () => ({ indexArcMints }));
 vi.mock("../src/indexer/stellar-burns.js", () => ({ indexStellarBurns }));
 vi.mock("../src/indexer/stellar-mints.js", () => ({ indexStellarMints }));
 vi.mock("../src/indexer/arc-sync.js", () => ({ syncArcBurns, syncArcMints }));
+vi.mock("../src/indexer/arc-watch.js", () => ({
+  watchArcBurns,
+  watchArcMints,
+}));
 vi.mock("../src/indexer/stellar-sync.js", () => ({
   syncStellarBurns,
   syncStellarMints,
@@ -97,6 +103,24 @@ describe("settlement runtime delegation", () => {
     expect(syncArcMints).toHaveBeenCalledWith(store, arc);
     expect(syncStellarBurns).toHaveBeenCalledWith(store, stellar);
     expect(syncStellarMints).toHaveBeenCalledWith(store, stellar);
+  });
+
+  it("passes each watch call to its watcher with the store", () => {
+    const runtime = createSettlementRuntime(store, { kernel });
+    const cursorStore = {} as never;
+    const watchOptions = {
+      network: "testnet" as const,
+      cursorStore,
+    };
+    const burnWatcher = { stream: "arc:testnet:burns" } as never;
+    const mintWatcher = { stream: "arc:testnet:mints" } as never;
+    watchArcBurns.mockReturnValue(burnWatcher);
+    watchArcMints.mockReturnValue(mintWatcher);
+
+    expect(runtime.watchArcBurns(watchOptions)).toBe(burnWatcher);
+    expect(runtime.watchArcMints(watchOptions)).toBe(mintWatcher);
+    expect(watchArcBurns).toHaveBeenCalledWith(store, watchOptions);
+    expect(watchArcMints).toHaveBeenCalledWith(store, watchOptions);
   });
 
   it("delegates execute, reconcile, and resolveBurn", async () => {

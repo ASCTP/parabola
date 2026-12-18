@@ -1,4 +1,10 @@
-import { createPublicClient, http, type Hex } from "viem";
+import {
+  createPublicClient,
+  decodeEventLog,
+  encodeEventTopics,
+  http,
+  type Hex,
+} from "viem";
 import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { STELLAR_DOMAIN, arcConfig, stellarConfig } from "../constants.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
@@ -7,15 +13,20 @@ import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
 } from "../execution/reconciler.js";
+import type { Network } from "../types.js";
 import { toRawAmount } from "../utils/amount.js";
 import {
   encodeStellarForwardHook,
   stellarAddressToBytes32,
 } from "../utils/encoding.js";
-import type { ArcBurnIndexOptions, IndexerSummary } from "./contracts.js";
+import type {
+  ArcBurnIndexOptions,
+  ArcRawLog,
+  IndexerSummary,
+} from "./contracts.js";
 import { InvalidIndexerRangeError } from "./errors.js";
 
-const depositForBurnEvent = {
+export const depositForBurnEvent = {
   type: "event",
   name: "DepositForBurn",
   inputs: [
@@ -32,7 +43,7 @@ const depositForBurnEvent = {
   ],
 } as const;
 
-interface DepositForBurnArgs {
+export interface DepositForBurnArgs {
   burnToken: Hex;
   amount: bigint;
   depositor: Hex;
@@ -45,9 +56,44 @@ interface DepositForBurnArgs {
   hookData: Hex;
 }
 
-interface ArcBurnLog {
+export interface ArcBurnLog {
   transactionHash: Hex;
+  blockNumber: bigint;
+  blockHash?: Hex;
+  logIndex?: number;
   args: DepositForBurnArgs;
+}
+
+export function decodeArcBurnLog(raw: ArcRawLog): ArcBurnLog | undefined {
+  if (
+    raw.removed ||
+    !raw.transactionHash ||
+    raw.blockNumber == null ||
+    raw.topics.length === 0
+  ) {
+    return undefined;
+  }
+
+  try {
+    const decoded = decodeEventLog({
+      abi: [depositForBurnEvent],
+      data: raw.data,
+      topics: raw.topics as [Hex, ...Hex[]],
+      strict: true,
+    });
+    if (decoded.eventName !== "DepositForBurn") {
+      return undefined;
+    }
+    return {
+      transactionHash: raw.transactionHash,
+      blockNumber: raw.blockNumber,
+      blockHash: raw.blockHash ?? undefined,
+      logIndex: raw.logIndex ?? undefined,
+      args: decoded.args as DepositForBurnArgs,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 interface ExpectedBurn {
@@ -103,6 +149,23 @@ async function readArcBurns(
   options: ArcBurnIndexOptions,
 ): Promise<ArcBurnLog[]> {
   const arc = arcConfig(options.network);
+  if (options.logReader) {
+    const topics = encodeEventTopics({
+      abi: [depositForBurnEvent],
+      eventName: "DepositForBurn",
+    });
+    const rawLogs = await options.logReader.getLogs({
+      address: arc.tokenMessengerV2 as Hex,
+      topics,
+      fromBlock: options.fromBlock,
+      toBlock: options.toBlock,
+    });
+    return rawLogs.flatMap((raw) => {
+      const decoded = decodeArcBurnLog(raw);
+      return decoded ? [decoded] : [];
+    });
+  }
+
   const chain =
     options.network === "mainnet" ? arcMainnetChain : arcTestnetChain;
   const client = createPublicClient({
@@ -118,6 +181,8 @@ async function readArcBurns(
   })) as Array<{
     transactionHash?: Hex | null;
     blockNumber?: bigint | null;
+    blockHash?: Hex | null;
+    logIndex?: number | null;
     args?: DepositForBurnArgs;
   }>;
 
@@ -128,10 +193,73 @@ async function readArcBurns(
     return [
       {
         transactionHash: log.transactionHash,
+        blockNumber: log.blockNumber,
+        blockHash: log.blockHash ?? undefined,
+        logIndex: log.logIndex ?? undefined,
         args: log.args,
       },
     ];
   });
+}
+
+export async function reconcileArcBurnLog(
+  store: TransferStore,
+  network: Network,
+  log: ArcBurnLog,
+): Promise<IndexerSummary> {
+  const summary: IndexerSummary = {
+    reconciled: [],
+    unmatched: [],
+    ambiguous: [],
+    skipped: [],
+    busy: [],
+  };
+
+  const candidates = (await store.list()).filter((record) =>
+    isArcBurnCandidate(record, network),
+  );
+  if (candidates.length === 0) {
+    return summary;
+  }
+
+  const matches: TransferRecord[] = [];
+  for (const record of candidates) {
+    if (!record.sourceAddress) {
+      summary.skipped.push(record.idempotencyKey);
+      continue;
+    }
+    const expected = expectedBurn(record);
+    if (matchesBurn(record, expected, log.args)) {
+      matches.push(record);
+    }
+  }
+
+  if (matches.length === 0) {
+    return summary;
+  }
+  if (matches.length > 1) {
+    for (const record of matches) {
+      summary.ambiguous.push(record.idempotencyKey);
+    }
+    return summary;
+  }
+
+  const record = matches[0] as TransferRecord;
+  try {
+    const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
+      idempotencyKey: record.idempotencyKey,
+      evidence: { burnTxHash: log.transactionHash },
+    });
+    summary.reconciled.push(outcome);
+  } catch (err) {
+    if (err instanceof TransferConflictError && err.reason === "in_progress") {
+      summary.busy.push(record.idempotencyKey);
+      return summary;
+    }
+    throw err;
+  }
+
+  return summary;
 }
 
 export async function indexArcBurns(

@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Arc log subscription streaming with automatic range-polling fallback. `watchArcBurns()` and `watchArcMints()` in `@asctp/parabola/indexer` (and on `SettlementRuntime` in `@asctp/parabola/runtime`) subscribe to Arc `DepositForBurn` and `MessageReceived` logs over WebSocket, decode them with the existing decoders, reconcile matches against the store, suppress duplicate deliveries, and advance the cursor only after events are reconciled. On disconnect, the watcher reconnects with exponential backoff and backfills missed blocks using the existing range indexer before resuming live delivery. Testnet defaults to `ARC_TESTNET.wsUrl` with an optional `wsUrl` override; mainnet has no primary public WebSocket endpoint and falls back to range polling unless a `wsUrl` (or custom `transport`) is supplied.
+- Stream observability metrics in `@asctp/parabola/observability`: `parabola_indexer_stream_state` (gauge for `connected`, `reconnecting`, `backfilling`, and `polling`), `parabola_indexer_stream_events_total`, and `parabola_indexer_stream_reconnects_total`.
+- Optional per-stream mode (`"poll" | "stream"`) on `createIndexerWorker()` (`arc.mode`, `arc.burns`, `arc.mints`, `arc.wsUrl`) and `--arc-mode` / `--arc-ws-url` flags on `parabola sync`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

@@ -8,7 +8,10 @@ export const arcTestnetChain = defineChain({
   name: "Arc Testnet",
   nativeCurrency: { name: "USDC", symbol: "USDC", decimals: 18 },
   rpcUrls: {
-    default: { http: [ARC_TESTNET.rpcUrl] },
+    default: {
+      http: [ARC_TESTNET.rpcUrl],
+      webSocket: [ARC_TESTNET.wsUrl],
+    },
   },
   blockExplorers: {
     default: { name: "Arc Explorer", url: ARC_TESTNET.explorerUrl },

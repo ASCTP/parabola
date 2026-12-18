@@ -205,6 +205,30 @@ describe("parabola CLI", () => {
     );
   });
 
+  it("rejects an invalid --arc-mode value", async () => {
+    const output = capture();
+
+    await expect(
+      main(
+        [
+          "sync",
+          "--store-dir",
+          directory,
+          "--cursor-dir",
+          cursorDirectory,
+          "--arc-start-block",
+          "1",
+          "--arc-mode",
+          "websocket",
+        ],
+        output.io,
+      ),
+    ).resolves.toBe(1);
+    expect(output.stderr.join("")).toContain(
+      "--arc-mode must be poll or stream",
+    );
+  });
+
   it("rejects disabling every configured stream", async () => {
     const output = capture();
 
