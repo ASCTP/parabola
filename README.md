@@ -385,7 +385,21 @@ parabola serve --token "$PARABOLA_API_TOKEN" --port 8787
 parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
 ```
 
-`--json` prints machine-readable output. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`.
+Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`.
+
+Errors are printed to standard error in the chosen format: `error [<CODE>]: <message>` in `table` mode, and `{"error":{"code":"...","message":"...","context":{...}}}` in `json` (pretty-printed) and `ndjson` (single-line) modes.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | General runtime failure, or all tasks failed in a batch |
+| `2` | Invalid usage, unknown command/option, or invalid arguments |
+| `3` | Requested resource not found |
+| `4` | State, lease, cursor, or evidence conflict |
+| `5` | Upstream, network, or retryable service failure |
+| `6` | Partial success (some tasks in a batch succeeded, others failed) |
+
+The CLI output formats, error shape, stream separation, and exit codes are public behavior covered by [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Observability
 
