@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Liveness and readiness probes (#123): both `createApiServer` and `createStoreServer` now expose unauthenticated `GET /livez` and `GET /readyz` alongside backward-compatible `GET /health`, backed by cached, per-check-timeout dependency probes (`createStoreReadinessCheck`, `createRpcReadinessCheck`, `createIrisReadinessCheck`, `createIndexerFreshnessCheck`, and custom `readinessChecks`), per-check metric gauges (`parabola_probe_check_ok`, `parabola_probe_check_duration_ms`), and OpenAPI documentation in `docs/openapi.json`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

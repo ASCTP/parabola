@@ -28,6 +28,13 @@ import {
   InvalidIndexerCursorError,
 } from "./indexer/errors.js";
 import type { SettlementMetrics } from "./observability.js";
+import {
+  checkEventLoopLiveness,
+  createReadinessProbeRunner,
+  createStoreReadinessCheck,
+  type ReadinessCheck,
+  type ReadinessProbeRunner,
+} from "./probes.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
@@ -41,6 +48,12 @@ export interface StoreServerOptions {
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
   onRequest?: (event: StoreRequestEvent) => void;
+  /** Additional readiness checks run by `GET /readyz` alongside the default store check. */
+  readinessChecks?: readonly ReadinessCheck[];
+  /** Cache TTL in milliseconds for `GET /readyz` results. Default 2000. */
+  readinessCacheTtlMs?: number;
+  /** Default per-check timeout in milliseconds for `GET /readyz`. Default 2000. */
+  readinessTimeoutMs?: number;
 }
 
 export interface StoreRequestEvent {
@@ -94,7 +107,12 @@ function messageFor(error: unknown): string {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (
+    path === "/health" ||
+    path === "/livez" ||
+    path === "/readyz" ||
+    path === "/transfers"
+  ) {
     return path;
   }
   const actionMatch = /^\/transfers\/[^/]+\/(claim|renew|release)$/.exec(path);
@@ -163,6 +181,7 @@ async function handle(
   request: IncomingMessage,
   response: ServerResponse,
   options: StoreServerOptions,
+  readiness: ReadinessProbeRunner,
 ): Promise<void> {
   const path = requestPath(request);
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
@@ -173,6 +192,26 @@ async function handle(
       return;
     }
     sendJson(response, 200, { status: "ok" });
+    return;
+  }
+
+  if (path === "/livez") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    await checkEventLoopLiveness();
+    sendJson(response, 200, { status: "ok" });
+    return;
+  }
+
+  if (path === "/readyz") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const report = await readiness.run();
+    sendJson(response, report.status === "ok" ? 200 : 503, report);
     return;
   }
 
@@ -331,6 +370,15 @@ async function handle(
 export function createStoreServer(options: StoreServerOptions): StoreServer {
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const readiness = createReadinessProbeRunner({
+    checks: [
+      createStoreReadinessCheck(options.transferStore),
+      ...(options.readinessChecks ?? []),
+    ],
+    cacheTtlMs: options.readinessCacheTtlMs,
+    defaultTimeoutMs: options.readinessTimeoutMs,
+    metrics: options.metrics,
+  });
 
   const server = createServer((request, response) => {
     const startedAt = Date.now();
@@ -357,17 +405,20 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
+    void handle(request, response, options, readiness).then(
+      observe,
+      (error) => {
+        if (response.headersSent) {
+          response.destroy();
+          observe();
+          return;
+        }
+        sendJson(response, statusFor(error), {
+          error: messageFor(error),
+        });
         observe();
-        return;
-      }
-      sendJson(response, statusFor(error), {
-        error: messageFor(error),
-      });
-      observe();
-    });
+      },
+    );
   });
 
   return {
