@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CliIo } from "../src/cli.js";
-import { main } from "../src/cli.js";
+import { main, watchWorkerUntilSignal } from "../src/cli.js";
 import type { TransferRecord } from "../src/execution/contracts.js";
 import { FileTransferStore } from "../src/execution/file-store.js";
 
@@ -317,5 +317,38 @@ describe("parabola CLI", () => {
     const { io, stderr } = capture();
     await expect(main(["store", "--bogus", "1"], io)).resolves.toBe(1);
     expect(stderr.join("")).toContain("Unknown option: --bogus");
+  });
+
+  it("exits non-zero and reports abandoned streams when shutdown drain exceeds deadline", async () => {
+    const { io, stderr } = capture();
+    const listeners = new Map<string, () => void>();
+    const signalTarget = {
+      once(event: "SIGINT" | "SIGTERM", listener: () => void) {
+        listeners.set(event, listener);
+      },
+      off(event: "SIGINT" | "SIGTERM") {
+        listeners.delete(event);
+      },
+    };
+
+    const fakeWorker = {
+      start: () => new Promise<void>(() => {}),
+      drain: async () => ({
+        drained: false,
+        completedInFlight: ["arc-mints" as const],
+        abandoned: ["arc-burns" as const],
+        elapsedMs: 100,
+      }),
+    };
+
+    const exitPromise = watchWorkerUntilSignal(
+      fakeWorker,
+      100,
+      io,
+      signalTarget,
+    );
+    listeners.get("SIGTERM")?.();
+    await expect(exitPromise).resolves.toBe(1);
+    expect(stderr.join("")).toContain("abandoned streams: arc-burns");
   });
 });

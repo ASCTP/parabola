@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Supervised indexer worker (`src/worker.ts`): per-stream exponential backoff with jitter, circuit breakers (`closed` / `open` / `half_open` periodic probes), interval jitter, `getStatus()`, supervisor metrics (`parabola_indexer_stream_*`), graceful `drain(deadlineMs)` reporting abandoned work, and CLI `SIGINT`/`SIGTERM` drain handling (`--drain-timeout`) returning non-zero when work is abandoned.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
