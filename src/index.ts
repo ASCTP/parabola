@@ -1,5 +1,11 @@
 export { transfer, completeMint, resolveBurn } from "./transfer.js";
-export { estimateFee } from "./estimate.js";
+export {
+  ROUTE_CAPABILITIES,
+  estimateFee,
+  type ExtendedEstimateFeeParams,
+  type ExtendedFeeEstimate,
+  type SupportedEstimateChain,
+} from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
 export { decodeCctpMessage } from "./utils/message.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
