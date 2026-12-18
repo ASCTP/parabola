@@ -25,6 +25,12 @@ describe("package subpath exports", () => {
     expect(indexer.MemoryIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.FileIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteIndexerCursorStore).toBeTypeOf("function");
+    expect(indexer.MemoryEventInboxStore).toBeTypeOf("function");
+    expect(indexer.FileEventInboxStore).toBeTypeOf("function");
+    expect(indexer.RemoteEventInboxStore).toBeTypeOf("function");
+    expect(indexer.attachInboxEvent).toBeTypeOf("function");
+    expect(indexer.verifyInboxEventForRecord).toBeTypeOf("function");
+    expect(indexer.inboxEventId).toBeTypeOf("function");
     expect(indexer.RemoteStoreError).toBeTypeOf("function");
   });
 
@@ -70,5 +76,6 @@ describe("package subpath exports", () => {
     expect(webhooks.signWebhookPayload).toBeTypeOf("function");
     expect(webhooks.verifyWebhookSignature).toBeTypeOf("function");
     expect(webhooks.transferWebhookEvent).toBeTypeOf("function");
+    expect(webhooks.inboxWebhookEvent).toBeTypeOf("function");
   });
 });

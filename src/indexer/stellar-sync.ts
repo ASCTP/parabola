@@ -5,6 +5,7 @@ import type { TransferStore } from "../execution/contracts.js";
 import type { Network } from "../types.js";
 import type { IndexerCursor, IndexerCursorStore } from "./cursor.js";
 import type {
+  InboxHookOptions,
   IndexerSummary,
   StellarBurnIndexOptions,
   StellarEventReader,
@@ -21,7 +22,7 @@ export interface StellarLedgerReader {
   ): Promise<{ sequence: number; hash: string } | undefined>;
 }
 
-export interface StellarSyncOptions {
+export interface StellarSyncOptions extends InboxHookOptions {
   network: Network;
   startLedger: number;
   rpcUrl?: string;
@@ -153,6 +154,8 @@ async function syncStellarIndexer(
     endLedger: tip,
     rpcUrl: options.rpcUrl,
     reader: options.eventReader,
+    inboxStore: options.inboxStore,
+    onInboxEvent: options.onInboxEvent,
   });
 
   const tipLedger = await reader.getLedger(tip);
