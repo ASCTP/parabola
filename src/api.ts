@@ -4,6 +4,7 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { CONSOLE_CSP_HEADER, renderOperatorConsoleHtml } from "./console.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
@@ -64,6 +65,8 @@ export interface ApiServerOptions {
   host?: string;
   port?: number;
   token?: string;
+  /** Enable the read-only operator console at `/console`. Default: false. */
+  console?: boolean;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
   onRequest?: (event: ApiRequestEvent) => void;
@@ -174,6 +177,26 @@ async function handle(
       return;
     }
     sendJson(response, 200, { status: "ok" });
+    return;
+  }
+
+  if (path === "/console" || path === "/console/") {
+    if (!options.console) {
+      sendJson(response, 404, { error: "Not found" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const html = renderOperatorConsoleHtml();
+    response.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "content-length": Buffer.byteLength(html),
+      "content-security-policy": CONSOLE_CSP_HEADER,
+      "x-content-type-options": "nosniff",
+    });
+    response.end(html);
     return;
   }
 
