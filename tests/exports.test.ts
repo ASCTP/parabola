@@ -26,11 +26,15 @@ describe("package subpath exports", () => {
     expect(indexer.FileIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteStoreError).toBeTypeOf("function");
+    expect(indexer.getIndexerStatus).toBeTypeOf("function");
+    expect(indexer.recordIndexerSyncMetrics).toBeTypeOf("function");
+    expect(indexer.DEFAULT_INDEXER_THRESHOLDS).toBeDefined();
   });
 
   it("exposes the API and store server surface", () => {
     expect(api.createApiServer).toBeTypeOf("function");
     expect(api.createStoreServer).toBeTypeOf("function");
+    expect(api.getIndexerStatus).toBeTypeOf("function");
   });
 
   it("exposes the observability surface", () => {

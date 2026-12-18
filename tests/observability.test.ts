@@ -242,6 +242,43 @@ describe("OpenTelemetry metrics adapter", () => {
     });
     metrics.counter("parabola_indexer_cycle_total", 1, { status: "ok" });
     metrics.histogram("parabola_indexer_cycle_duration_ms", 310);
+    metrics.gauge("parabola_indexer_head_position", 105, {
+      chain: "arc",
+      kind: "burns",
+      network: "mainnet",
+    });
+    metrics.gauge("parabola_indexer_cursor_position", 100, {
+      chain: "arc",
+      kind: "burns",
+      network: "mainnet",
+    });
+    metrics.gauge("parabola_indexer_lag", 5, {
+      chain: "arc",
+      kind: "burns",
+      network: "mainnet",
+    });
+    metrics.gauge("parabola_indexer_cursor_age_seconds", 2, {
+      chain: "arc",
+      kind: "burns",
+      network: "mainnet",
+    });
+    metrics.counter("parabola_indexer_sync_cycles_total", 1, {
+      chain: "arc",
+      kind: "burns",
+      network: "mainnet",
+      status: "ok",
+    });
+    metrics.counter("parabola_indexer_sync_failures_total", 1, {
+      chain: "arc",
+      kind: "burns",
+      network: "mainnet",
+    });
+    metrics.counter("parabola_indexer_events_total", 2, {
+      chain: "arc",
+      kind: "burns",
+      network: "mainnet",
+      outcome: "matched",
+    });
     metrics.counter("parabola_webhook_enqueued_total", 1, {
       event_type: "transfer.minted",
       endpoint_id: "orders",
@@ -285,7 +322,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(9);
+    expect(fake.counterAdds).toHaveLength(12);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,

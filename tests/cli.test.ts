@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CliIo } from "../src/cli.js";
-import { main } from "../src/cli.js";
+import { main, parseHealthStreamsFlag } from "../src/cli.js";
 import type { TransferRecord } from "../src/execution/contracts.js";
 import { FileTransferStore } from "../src/execution/file-store.js";
 
@@ -317,5 +317,19 @@ describe("parabola CLI", () => {
     const { io, stderr } = capture();
     await expect(main(["store", "--bogus", "1"], io)).resolves.toBe(1);
     expect(stderr.join("")).toContain("Unknown option: --bogus");
+  });
+
+  it("parses and validates --health-streams for serve", async () => {
+    expect(
+      parseHealthStreamsFlag("arc:burns,stellar:mints", "testnet"),
+    ).toEqual([
+      { chain: "arc", kind: "burns", network: "testnet" },
+      { chain: "stellar", kind: "mints", network: "testnet" },
+    ]);
+    const { io, stderr } = capture();
+    await expect(
+      main(["serve", "--health-streams", "bad:stream"], io),
+    ).resolves.toBe(1);
+    expect(stderr.join("")).toContain("Invalid --health-streams entry");
   });
 });
