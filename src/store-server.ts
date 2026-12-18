@@ -27,7 +27,11 @@ import {
   IndexerCursorError,
   InvalidIndexerCursorError,
 } from "./indexer/errors.js";
-import type { SettlementMetrics } from "./observability.js";
+import {
+  PROMETHEUS_CONTENT_TYPE,
+  renderMetricsForScrape,
+  type SettlementMetrics,
+} from "./observability.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
@@ -40,6 +44,8 @@ export interface StoreServerOptions {
   token?: string;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  /** When true, `GET /metrics` bypasses bearer token authentication for scrapers. Defaults to false. */
+  metricsPublic?: boolean;
   onRequest?: (event: StoreRequestEvent) => void;
 }
 
@@ -94,7 +100,7 @@ function messageFor(error: unknown): string {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (path === "/health" || path === "/metrics" || path === "/transfers") {
     return path;
   }
   const actionMatch = /^\/transfers\/[^/]+\/(claim|renew|release)$/.exec(path);
@@ -176,12 +182,38 @@ async function handle(
     return;
   }
 
+  if (path === "/metrics" && options.metricsPublic === true) {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
+  }
+
   if (
     options.token !== undefined &&
     request.headers.authorization !== `Bearer ${options.token}`
   ) {
     sendJson(response, 401, { error: "Unauthorized" });
     return;
+  }
+
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
   }
 
   if (path === "/transfers") {
