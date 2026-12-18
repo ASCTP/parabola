@@ -51,3 +51,16 @@ export {
   type StellarSyncOptions,
   type StellarSyncResult,
 } from "./stellar-sync.js";
+export {
+  DEFAULT_INDEXER_THRESHOLDS,
+  defaultIndexerStreamName,
+  getIndexerStatus,
+  recordIndexerSyncMetrics,
+  type GetIndexerStatusOptions,
+  type IndexerHealthStatus,
+  type IndexerKind,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+  type IndexerStreamStatus,
+  type RecordIndexerSyncMetricsParams,
+} from "./status.js";

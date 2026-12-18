@@ -72,6 +72,8 @@ interface Task {
 
 function configuredTasks(options: IndexerWorkerOptions): Task[] {
   const tasks: Task[] = [];
+  const metricsOpt =
+    options.metrics !== undefined ? { metrics: options.metrics } : {};
 
   if (options.arc) {
     if (options.arc.burns !== false) {
@@ -86,6 +88,7 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             reorgWindow: stream.reorgWindow,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            ...metricsOpt,
           }),
       });
     }
@@ -101,6 +104,7 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             reorgWindow: stream.reorgWindow,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            ...metricsOpt,
           }),
       });
     }
@@ -117,6 +121,7 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             startLedger: stream.startLedger,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            ...metricsOpt,
           }),
       });
     }
@@ -130,6 +135,7 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             startLedger: stream.startLedger,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            ...metricsOpt,
           }),
       });
     }

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Indexer lag and freshness observability (`getIndexerStatus`, `recordIndexerSyncMetrics`, `DEFAULT_INDEXER_THRESHOLDS`): sync cycles record head, cursor, lag, and cursor-age gauges plus cycle/failure/event-outcome counters, `GET /health` reports degraded status and reasons when configured streams exceed lag/freshness thresholds, and `parabola serve` accepts `--health-streams`, `--arc-max-lag`, `--stellar-max-lag`, and `--indexer-max-staleness`. Documented in `docs/indexer-observability.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

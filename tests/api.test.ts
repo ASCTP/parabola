@@ -455,4 +455,46 @@ describe("HTTP operations API", () => {
     expect(response.status).toBe(405);
     expect(response.body).toEqual({ error: "Method not allowed" });
   });
+
+  it("reports indexer lag and degraded status on GET /health when streams are configured", async () => {
+    const cursorStore = new MemoryIndexerCursorStore();
+    await cursorStore.put({
+      stream: "arc:mainnet:burns",
+      blockNumber: 100n,
+      blockHash: `0x${"a".repeat(64)}`,
+      updatedAt: Date.now(),
+    });
+
+    const { address } = await start({
+      cursorStore,
+      indexerThresholds: { maxArcBlockLag: 10n },
+      indexerStreams: [
+        {
+          chain: "arc",
+          kind: "burns",
+          network: "mainnet",
+          getHead: async () => 150n,
+        },
+      ],
+    });
+
+    const response = await getJson(`${address.url}/health`);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      status: "degraded",
+      reasons: ["arc:mainnet:burns lag 50 exceeds threshold 10"],
+      indexer: {
+        status: "degraded",
+        streams: [
+          {
+            stream: "arc:mainnet:burns",
+            head: "150",
+            cursor: "100",
+            lag: "50",
+            status: "degraded",
+          },
+        ],
+      },
+    });
+  });
 });
