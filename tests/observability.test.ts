@@ -223,6 +223,13 @@ describe("OpenTelemetry metrics adapter", () => {
       route: "/sync/:chain/:kind",
       status: "200",
     });
+    metrics.gauge("parabola_api_sse_connections_active", 2);
+    metrics.counter("parabola_api_sse_connections_total", 1, {
+      outcome: "opened",
+    });
+    metrics.counter("parabola_api_sse_events_sent_total", 1, {
+      event_type: "transfer.minted",
+    });
     metrics.counter("parabola_store_requests_total", undefined, {
       method: "GET",
       route: "/transfers",
@@ -285,18 +292,26 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(9);
+    expect(fake.counterAdds).toHaveLength(11);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
       attributes: { method: "GET", route: "/health", status: "200" },
     });
-    expect(fake.counterAdds[2]).toEqual({
+    expect(fake.counterAdds[4]).toEqual({
       name: "parabola_store_requests_total",
       value: 1,
       attributes: { method: "GET", route: "/transfers", status: "200" },
     });
     expect(fake.histogramRecords).toHaveLength(6);
+    expect(fake.collectGauges()).toEqual([
+      {
+        name: "parabola_api_sse_connections_active",
+        value: 2,
+        attributes: undefined,
+      },
+    ]);
+    metrics.dispose();
   });
 
   it("bridges gauge calls through observable gauges reporting latest values", () => {

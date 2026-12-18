@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { TransferRecord } from "../../src/execution/contracts.js";
+import type {
+  TransferRecord,
+  TransferRecordChange,
+} from "../../src/execution/contracts.js";
 import { MemoryTransferStore } from "../../src/execution/memory-store.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
@@ -95,6 +98,40 @@ describe("memory transfer store leases", () => {
 
     await expect(store.claim("order-1", "owner-b", 60_000)).resolves.toEqual({
       status: "claimed",
+    });
+  });
+
+  it("notifies subscribers on create and put with previous phase", async () => {
+    const store = new MemoryTransferStore();
+    const changes: TransferRecordChange[] = [];
+    const unsubscribe = store.subscribe((change) => {
+      changes.push(change);
+      change.record.amount = "999";
+    });
+    const throwingUnsub = store.subscribe(() => {
+      throw new Error("subscriber failed");
+    });
+
+    await store.create(record({ phase: "planned" }));
+    await store.create(record({ phase: "burning" }));
+    await store.put(record({ phase: "burning" }));
+    unsubscribe();
+    unsubscribe();
+    throwingUnsub();
+    await store.put(record({ phase: "minted" }));
+
+    expect(changes).toHaveLength(2);
+    expect(changes[0]).toMatchObject({
+      previousPhase: undefined,
+      record: { idempotencyKey: "order-1", phase: "planned" },
+    });
+    expect(changes[1]).toMatchObject({
+      previousPhase: "planned",
+      record: { idempotencyKey: "order-1", phase: "burning" },
+    });
+    await expect(store.get("order-1")).resolves.toMatchObject({
+      amount: "10",
+      phase: "minted",
     });
   });
 });

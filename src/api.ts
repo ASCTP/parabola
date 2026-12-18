@@ -1,3 +1,4 @@
+import { timingSafeEqual } from "node:crypto";
 import {
   createServer,
   type IncomingMessage,
@@ -31,7 +32,17 @@ import {
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
 import type { SettlementMetrics } from "./observability.js";
+import {
+  createApiOpenApiDocument,
+  type ApiOpenApiDocument,
+  type OpenApiDocumentOptions,
+} from "./openapi.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
+import {
+  TransferEventHub,
+  type ApiEventsOptions,
+  type TransferEventRoute,
+} from "./sse.js";
 import type { Network } from "./types.js";
 
 const DEFAULT_HOST = "127.0.0.1";
@@ -64,7 +75,9 @@ export interface ApiServerOptions {
   host?: string;
   port?: number;
   token?: string;
+  tokens?: readonly string[];
   maxBodyBytes?: number;
+  events?: ApiEventsOptions;
   metrics?: SettlementMetrics;
   onRequest?: (event: ApiRequestEvent) => void;
 }
@@ -127,7 +140,12 @@ function methodNotAllowed(response: ServerResponse): void {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (
+    path === "/health" ||
+    path === "/openapi.json" ||
+    path === "/events" ||
+    path === "/transfers"
+  ) {
     return path;
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
@@ -143,6 +161,43 @@ function routeFor(path: string): string {
     return "/sync/:chain/:kind";
   }
   return "unknown";
+}
+
+function resolveAllowedTokens(options: ApiServerOptions): Buffer[] {
+  const unique = new Set<string>();
+  if (options.token !== undefined) {
+    unique.add(options.token);
+  }
+  if (options.tokens !== undefined) {
+    for (const entry of options.tokens) {
+      unique.add(entry);
+    }
+  }
+  return [...unique].map((entry) => Buffer.from(entry, "utf8"));
+}
+
+function authenticate(
+  request: IncomingMessage,
+  allowedTokens: readonly Buffer[],
+): string | undefined {
+  if (allowedTokens.length === 0) {
+    return "anonymous";
+  }
+  const header = request.headers.authorization;
+  if (typeof header !== "string" || !header.startsWith("Bearer ")) {
+    return undefined;
+  }
+  const provided = Buffer.from(header.slice(7), "utf8");
+  for (let index = 0; index < allowedTokens.length; index += 1) {
+    const candidate = allowedTokens[index] as Buffer;
+    if (
+      candidate.length === provided.length &&
+      timingSafeEqual(candidate, provided)
+    ) {
+      return `token:${index}`;
+    }
+  }
+  return undefined;
 }
 
 function requestPath(request: IncomingMessage): string {
@@ -161,6 +216,9 @@ async function handle(
   response: ServerResponse,
   options: ApiServerOptions,
   runtime: ApiRuntime,
+  allowedTokens: readonly Buffer[],
+  eventHub: TransferEventHub,
+  openApiDocument: ApiOpenApiDocument,
 ): Promise<void> {
   const url = new URL(
     request.url ?? "/",
@@ -177,11 +235,27 @@ async function handle(
     return;
   }
 
-  if (
-    options.token !== undefined &&
-    request.headers.authorization !== `Bearer ${options.token}`
-  ) {
+  const tokenBucket = authenticate(request, allowedTokens);
+  if (tokenBucket === undefined) {
     sendJson(response, 401, { error: "Unauthorized" });
+    return;
+  }
+
+  if (path === "/openapi.json") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    sendJson(response, 200, openApiDocument);
+    return;
+  }
+
+  if (path === "/events") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    eventHub.connect(request, response, url, tokenBucket);
     return;
   }
 
@@ -321,6 +395,12 @@ async function handle(
 }
 
 export {
+  createApiOpenApiDocument,
+  type ApiOpenApiDocument,
+  type OpenApiDocumentOptions,
+};
+export type { ApiEventsOptions, TransferEventRoute };
+export {
   createStoreServer,
   type StoreAddress,
   type StoreRequestEvent,
@@ -332,6 +412,13 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
   const runtime = options.runtime ?? createSettlementRuntime(options.store);
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const allowedTokens = resolveAllowedTokens(options);
+  const eventHub = new TransferEventHub(
+    options.store,
+    options.events,
+    options.metrics,
+  );
+  const openApiDocument = createApiOpenApiDocument();
 
   const server = createServer((request, response) => {
     const startedAt = Date.now();
@@ -358,7 +445,15 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, runtime).then(observe, (error) => {
+    void handle(
+      request,
+      response,
+      options,
+      runtime,
+      allowedTokens,
+      eventHub,
+      openApiDocument,
+    ).then(observe, (error) => {
       if (response.headersSent) {
         response.destroy();
         observe();
@@ -379,6 +474,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
         };
         const onListening = () => {
           server.off("error", onError);
+          eventHub.start();
           const address = server.address();
           if (typeof address !== "object" || address === null) {
             reject(new Error("API server did not expose a TCP address"));
@@ -396,6 +492,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       });
     },
     close() {
+      eventHub.close();
       return new Promise((resolve, reject) => {
         if (!server.listening) {
           resolve();

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import {
   mkdir,
   open,
@@ -12,7 +13,10 @@ import {
 } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import type { TransferPhase } from "../kernel/state.js";
 import type {
+  TransferChangeListener,
+  TransferChangeUnsubscribe,
   TransferClaim,
   TransferLease,
   TransferRecord,
@@ -22,6 +26,20 @@ import type {
 const LEASE_LOCK_STALE_MS = 5_000;
 const LEASE_LOCK_RETRY_MS = 10;
 const LEASE_LOCK_ATTEMPTS = 200;
+const DEFAULT_POLL_INTERVAL_MS = 500;
+
+export interface FileTransferStoreOptions {
+  /** Interval in milliseconds between modification-time polls while subscribers are attached. Default: 500. */
+  pollIntervalMs?: number;
+}
+
+interface ObservedFile {
+  mtimeMs: number;
+  ctimeMs: number;
+  size: number;
+  ino: number;
+  phase: TransferPhase;
+}
 
 function isNodeError(err: unknown): err is NodeJS.ErrnoException {
   return err instanceof Error && "code" in err;
@@ -37,13 +55,227 @@ function isAlreadyPresent(err: unknown): boolean {
 
 export class FileTransferStore implements TransferStore {
   private readonly directory: string;
+  private readonly pollIntervalMs: number;
+  private readonly listeners = new Set<TransferChangeListener>();
+  private readonly observed = new Map<string, ObservedFile>();
+  private pollTimer: ReturnType<typeof setTimeout> | undefined;
+  private watchActive = false;
+  private polling = false;
 
-  constructor(directory: string) {
+  constructor(directory: string, options: FileTransferStoreOptions = {}) {
     this.directory = directory;
+    const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
+    if (!Number.isInteger(pollIntervalMs) || pollIntervalMs <= 0) {
+      throw new RangeError("pollIntervalMs must be a positive integer");
+    }
+    this.pollIntervalMs = pollIntervalMs;
+  }
+
+  subscribe(listener: TransferChangeListener): TransferChangeUnsubscribe {
+    if (!this.watchActive) {
+      this.seedObserved();
+      this.watchActive = true;
+      this.schedulePoll();
+    }
+    this.listeners.add(listener);
+    let active = true;
+    return () => {
+      if (!active) {
+        return;
+      }
+      active = false;
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0) {
+        this.stopWatching();
+      }
+    };
+  }
+
+  private fileNameFor(idempotencyKey: string): string {
+    return `${encodeURIComponent(idempotencyKey)}.json`;
   }
 
   private pathFor(idempotencyKey: string): string {
-    return join(this.directory, `${encodeURIComponent(idempotencyKey)}.json`);
+    return join(this.directory, this.fileNameFor(idempotencyKey));
+  }
+
+  private seedObserved(): void {
+    this.observed.clear();
+    let names: string[];
+    try {
+      names = readdirSync(this.directory);
+    } catch (err) {
+      if (isNotFound(err)) {
+        return;
+      }
+      return;
+    }
+
+    for (const name of names) {
+      if (!name.endsWith(".json")) {
+        continue;
+      }
+      const filePath = join(this.directory, name);
+      try {
+        const info = statSync(filePath);
+        const record = JSON.parse(
+          readFileSync(filePath, "utf8"),
+        ) as TransferRecord;
+        this.observed.set(name, {
+          mtimeMs: info.mtimeMs,
+          ctimeMs: info.ctimeMs,
+          size: info.size,
+          ino: info.ino,
+          phase: record.phase,
+        });
+      } catch {
+        // Ignore files that disappear or are malformed during initial scan.
+      }
+    }
+  }
+
+  private schedulePoll(): void {
+    if (!this.watchActive || this.pollTimer !== undefined) {
+      return;
+    }
+    this.pollTimer = setTimeout(() => {
+      this.pollTimer = undefined;
+      void this.pollOnce();
+    }, this.pollIntervalMs);
+    this.pollTimer.unref?.();
+  }
+
+  private stopWatching(): void {
+    this.watchActive = false;
+    if (this.pollTimer !== undefined) {
+      clearTimeout(this.pollTimer);
+      this.pollTimer = undefined;
+    }
+    this.observed.clear();
+  }
+
+  private emit(
+    record: TransferRecord,
+    previousPhase: TransferPhase | undefined,
+  ): void {
+    if (this.listeners.size === 0) {
+      return;
+    }
+    for (const listener of [...this.listeners]) {
+      try {
+        listener({ record: structuredClone(record), previousPhase });
+      } catch {
+        // Isolate subscriber failures from store writers and pollers.
+      }
+    }
+  }
+
+  private recordObservation(
+    fileName: string,
+    info: { mtimeMs: number; ctimeMs: number; size: number; ino: number },
+    record: TransferRecord,
+  ): void {
+    const prev = this.observed.get(fileName);
+    if (
+      prev !== undefined &&
+      prev.mtimeMs === info.mtimeMs &&
+      prev.ctimeMs === info.ctimeMs &&
+      prev.size === info.size &&
+      prev.ino === info.ino &&
+      prev.phase === record.phase
+    ) {
+      return;
+    }
+    this.observed.set(fileName, {
+      mtimeMs: info.mtimeMs,
+      ctimeMs: info.ctimeMs,
+      size: info.size,
+      ino: info.ino,
+      phase: record.phase,
+    });
+    this.emit(record, prev?.phase);
+  }
+
+  private async notifyLocalWrite(record: TransferRecord): Promise<void> {
+    if (!this.watchActive) {
+      return;
+    }
+    const fileName = this.fileNameFor(record.idempotencyKey);
+    try {
+      const info = await stat(this.pathFor(record.idempotencyKey));
+      if (!this.watchActive) {
+        return;
+      }
+      this.recordObservation(fileName, info, record);
+    } catch {
+      // File may have been deleted concurrently.
+    }
+  }
+
+  private async pollOnce(): Promise<void> {
+    if (!this.watchActive || this.polling) {
+      return;
+    }
+    this.polling = true;
+    try {
+      let names: string[];
+      try {
+        names = await readdir(this.directory);
+      } catch (err) {
+        if (isNotFound(err)) {
+          this.observed.clear();
+        }
+        return;
+      }
+
+      const jsonNames = names.filter((name) => name.endsWith(".json"));
+      const present = new Set(jsonNames);
+      for (const existing of this.observed.keys()) {
+        if (!present.has(existing)) {
+          this.observed.delete(existing);
+        }
+      }
+
+      for (const name of jsonNames) {
+        if (!this.watchActive) {
+          break;
+        }
+        const filePath = join(this.directory, name);
+        let info: Awaited<ReturnType<typeof stat>>;
+        try {
+          info = await stat(filePath);
+        } catch {
+          continue;
+        }
+        const prev = this.observed.get(name);
+        if (
+          prev !== undefined &&
+          prev.mtimeMs === info.mtimeMs &&
+          prev.ctimeMs === info.ctimeMs &&
+          prev.size === info.size &&
+          prev.ino === info.ino
+        ) {
+          continue;
+        }
+        let record: TransferRecord;
+        try {
+          record = JSON.parse(
+            await readFile(filePath, "utf8"),
+          ) as TransferRecord;
+        } catch {
+          continue;
+        }
+        if (!this.watchActive) {
+          break;
+        }
+        this.recordObservation(name, info, record);
+      }
+    } finally {
+      this.polling = false;
+      if (this.watchActive) {
+        this.schedulePoll();
+      }
+    }
   }
 
   private leasePathFor(idempotencyKey: string): string {
@@ -196,12 +428,14 @@ export class FileTransferStore implements TransferStore {
       throw err;
     }
     await handle.close();
+    await this.notifyLocalWrite(record);
     return true;
   }
 
   async put(record: TransferRecord): Promise<void> {
     await mkdir(this.directory, { recursive: true });
     await this.writeJson(this.pathFor(record.idempotencyKey), record);
+    await this.notifyLocalWrite(record);
   }
 
   async delete(idempotencyKey: string): Promise<void> {
@@ -209,6 +443,9 @@ export class FileTransferStore implements TransferStore {
       await this.unlinkIfPresent(this.pathFor(idempotencyKey));
       await this.unlinkIfPresent(this.leasePathFor(idempotencyKey));
     });
+    if (this.watchActive) {
+      this.observed.delete(this.fileNameFor(idempotencyKey));
+    }
   }
 
   async claim(

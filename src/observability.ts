@@ -156,6 +156,29 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     labels: ["method", "route", "status"],
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.apiRequestDurationMs,
   },
+  parabola_api_sse_connections_active: {
+    name: "parabola_api_sse_connections_active",
+    kind: "gauge",
+    unit: "{connection}",
+    description:
+      "Current number of open Server-Sent Events connections on the operations API.",
+  },
+  parabola_api_sse_connections_total: {
+    name: "parabola_api_sse_connections_total",
+    kind: "counter",
+    unit: "{connection}",
+    description:
+      "Total Server-Sent Events connection lifecycle transitions by outcome.",
+    labels: ["outcome"],
+  },
+  parabola_api_sse_events_sent_total: {
+    name: "parabola_api_sse_events_sent_total",
+    kind: "counter",
+    unit: "{event}",
+    description:
+      "Total Server-Sent Events delivered to connected clients by event type.",
+    labels: ["event_type"],
+  },
   parabola_store_requests_total: {
     name: "parabola_store_requests_total",
     kind: "counter",

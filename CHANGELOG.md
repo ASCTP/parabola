@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Live transfer event streaming (`GET /events`) and OpenAPI 3.1 specification (`GET /openapi.json`, `createApiOpenApiDocument()`) in `@asctp/parabola/api`. `GET /events` streams `text/event-stream` updates carrying `TransferWebhookEvent` payloads on transfer phase changes, supports `idempotencyKey`, `phase`, and `route` query filters, `Last-Event-ID` resumption from a bounded in-memory replay buffer, periodic keepalives, idle connection timeouts, multi-token (`tokens`) per-token connection limits, and SSE connection/event metrics (`parabola_api_sse_connections_active`, `parabola_api_sse_connections_total`, `parabola_api_sse_events_sent_total`).
+- Store-level transfer change notifications via optional `TransferStore.subscribe()`, implemented directly on `MemoryTransferStore`, via modification-time polling on `FileTransferStore` (`FileTransferStoreOptions.pollIntervalMs`), and via the `GET /events` change stream on `createStoreServer()` and `RemoteTransferStore` (`RemoteTransferStoreOptions.reconnectDelayMs`).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

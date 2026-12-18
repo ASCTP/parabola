@@ -365,6 +365,8 @@ await api.listen();
 
 | Route | Method | Purpose |
 | --- | --- | --- |
+| `/events` | `GET` | Stream live `TransferWebhookEvent` phase updates via Server-Sent Events (`idempotencyKey`, `phase`, `route` filters and `Last-Event-ID` resumption) |
+| `/openapi.json` | `GET` | Read the OpenAPI 3.1 specification for the operations API |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
 | `/transfers/:idempotencyKey/reconcile` | `POST` | Apply `burnTxHash`, `attestationHash`, or `mintTxHash` evidence |
@@ -424,6 +426,9 @@ Each instrument is created once per metric name with its unit, description, and 
 | --- | --- | --- | --- | --- |
 | `parabola_api_requests_total` | counter | `{request}` | `method`, `route`, `status` | none |
 | `parabola_api_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000` |
+| `parabola_api_sse_connections_active` | gauge | `{connection}` | none | none |
+| `parabola_api_sse_connections_total` | counter | `{connection}` | `outcome` | none |
+| `parabola_api_sse_events_sent_total` | counter | `{event}` | `event_type` | none |
 | `parabola_store_requests_total` | counter | `{request}` | `method`, `route`, `status` | none |
 | `parabola_store_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000` |
 | `parabola_indexer_task_total` | counter | `{task}` | `task`, `status` | none |
