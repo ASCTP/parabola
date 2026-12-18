@@ -318,4 +318,76 @@ describe("parabola CLI", () => {
     await expect(main(["store", "--bogus", "1"], io)).resolves.toBe(1);
     expect(stderr.join("")).toContain("Unknown option: --bogus");
   });
+
+  it("filters and paginates parabola list and rejects invalid filter combinations", async () => {
+    const store = new FileTransferStore(directory);
+    await store.put(
+      record({
+        idempotencyKey: "a1",
+        phase: "planned",
+        network: "testnet",
+        createdAt: 1_000,
+      }),
+    );
+    await store.put(
+      record({
+        idempotencyKey: "a2",
+        phase: "minted",
+        network: "mainnet",
+        createdAt: 2_000,
+      }),
+    );
+    await store.put(
+      record({
+        idempotencyKey: "a3",
+        phase: "minted",
+        network: "mainnet",
+        createdAt: 3_000,
+      }),
+    );
+
+    const { io, stdout } = capture();
+    await expect(
+      main(
+        [
+          "list",
+          "--store-dir",
+          directory,
+          "--phase",
+          "minted",
+          "--order",
+          "desc",
+          "--limit",
+          "1",
+          "--json",
+        ],
+        io,
+      ),
+    ).resolves.toBe(0);
+    const parsed = JSON.parse(stdout.join("")) as {
+      transfers: Array<{ idempotencyKey: string }>;
+      nextCursor?: string;
+    };
+    expect(parsed.transfers.map((t) => t.idempotencyKey)).toEqual(["a3"]);
+    expect(parsed.nextCursor).toBeTypeOf("string");
+
+    const invalid = capture();
+    await expect(
+      main(
+        [
+          "list",
+          "--store-dir",
+          directory,
+          "--created-after",
+          "5000",
+          "--created-before",
+          "1000",
+        ],
+        invalid.io,
+      ),
+    ).resolves.toBe(1);
+    expect(invalid.stderr.join("")).toContain(
+      "createdAfter must not be greater than createdBefore",
+    );
+  });
 });

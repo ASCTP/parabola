@@ -4,6 +4,12 @@ import type {
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import {
+  queryTransferRecords,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+} from "./query.js";
 
 function clone(record: TransferRecord): TransferRecord {
   return structuredClone(record);
@@ -26,6 +32,13 @@ export class MemoryTransferStore implements TransferStore {
           a.createdAt - b.createdAt ||
           a.idempotencyKey.localeCompare(b.idempotencyKey),
       );
+  }
+
+  async query(
+    filter: TransferQuery = {},
+    page: TransferPageOptions = {},
+  ): Promise<TransferPage> {
+    return queryTransferRecords([...this.records.values()], filter, page);
   }
 
   async create(record: TransferRecord): Promise<boolean> {

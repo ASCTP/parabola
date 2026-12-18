@@ -5,6 +5,11 @@ import type {
   TransferMode,
   TransferResult,
 } from "../types.js";
+import type {
+  TransferPage,
+  TransferPageOptions,
+  TransferQuery,
+} from "./query.js";
 
 export interface TransferRecord {
   idempotencyKey: string;
@@ -39,6 +44,10 @@ export type TransferClaim =
 export interface TransferStore {
   get(idempotencyKey: string): Promise<TransferRecord | undefined>;
   list(): Promise<TransferRecord[]>;
+  query?(
+    filter?: TransferQuery,
+    page?: TransferPageOptions,
+  ): Promise<TransferPage>;
   create(record: TransferRecord): Promise<boolean>;
   put(record: TransferRecord): Promise<void>;
   delete(idempotencyKey: string): Promise<void>;

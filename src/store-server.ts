@@ -6,6 +6,10 @@ import {
 } from "node:http";
 import type { TransferRecord, TransferStore } from "./execution/contracts.js";
 import {
+  parseTransferQueryParams,
+  queryTransferStore,
+} from "./execution/query.js";
+import {
   InvalidIdempotencyKeyError,
   TransferConflictError,
   TransferLeaseLostError,
@@ -164,7 +168,11 @@ async function handle(
   response: ServerResponse,
   options: StoreServerOptions,
 ): Promise<void> {
-  const path = requestPath(request);
+  const url = new URL(
+    request.url ?? "/",
+    `http://${request.headers.host ?? "localhost"}`,
+  );
+  const path = url.pathname;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
 
   if (path === "/health") {
@@ -186,6 +194,16 @@ async function handle(
 
   if (path === "/transfers") {
     if (request.method === "GET") {
+      const parsed = parseTransferQueryParams(url.searchParams);
+      if (parsed.hasQuery) {
+        const page = await queryTransferStore(
+          options.transferStore,
+          parsed.filter,
+          parsed.page,
+        );
+        sendJson(response, 200, page);
+        return;
+      }
       sendJson(response, 200, {
         transfers: await options.transferStore.list(),
       });

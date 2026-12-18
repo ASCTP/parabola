@@ -18,6 +18,12 @@ import type {
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import {
+  queryTransferRecords,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+} from "./query.js";
 
 const LEASE_LOCK_STALE_MS = 5_000;
 const LEASE_LOCK_RETRY_MS = 10;
@@ -173,6 +179,14 @@ export class FileTransferStore implements TransferStore {
           a.createdAt - b.createdAt ||
           a.idempotencyKey.localeCompare(b.idempotencyKey),
       );
+  }
+
+  async query(
+    filter: TransferQuery = {},
+    page: TransferPageOptions = {},
+  ): Promise<TransferPage> {
+    const records = await this.list();
+    return queryTransferRecords(records, filter, page);
   }
 
   async create(record: TransferRecord): Promise<boolean> {

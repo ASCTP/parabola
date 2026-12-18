@@ -1,6 +1,11 @@
 import { createApiServer } from "./api.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import {
+  MAX_TRANSFER_PAGE_LIMIT,
+  parseTransferQueryParams,
+  queryTransferStore,
+} from "./execution/query.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
 import type { ChainId, Network } from "./types.js";
@@ -35,6 +40,22 @@ Common options:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
   --network <name>        mainnet or testnet (default: mainnet)
   --json                  Print machine-readable JSON
+
+list:
+  --phase <list>          Comma-separated transfer phases
+  --from <arc|stellar>    Filter by source chain
+  --to <arc|stellar>      Filter by destination chain
+  --network <name>        Filter by network (mainnet or testnet)
+  --recipient <addr>      Filter by recipient address
+  --source-address <addr> Filter by source burn address
+  --burn-tx <hash>        Filter by burn transaction hash
+  --attestation <hash>    Filter by attestation hash
+  --mint-tx <hash>        Filter by mint transaction hash
+  --created-after <time>  Filter by createdAt >= epoch ms or ISO timestamp
+  --created-before <time> Filter by createdAt <= epoch ms or ISO timestamp
+  --limit <n>             Page size (1..${MAX_TRANSFER_PAGE_LIMIT})
+  --order <asc|desc>      Sort order by creation time (default: asc)
+  --cursor <token>        Opaque pagination cursor from a previous page
 
 reconcile:
   --key <idempotencyKey>  Required
@@ -247,14 +268,75 @@ function summarizeCycle(cycle: WorkerCycleResult): string {
 }
 
 async function listCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertKnownFlags(parsed, ["store-dir", "json"]);
+  assertKnownFlags(parsed, [
+    "store-dir",
+    "json",
+    "phase",
+    "from",
+    "to",
+    "network",
+    "recipient",
+    "source-address",
+    "burn-tx",
+    "attestation",
+    "mint-tx",
+    "created-after",
+    "created-before",
+    "limit",
+    "order",
+    "cursor",
+  ]);
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
   );
-  const records = await store.list();
+
+  const flagToParam: ReadonlyArray<readonly [string, string]> = [
+    ["phase", "phase"],
+    ["from", "from"],
+    ["to", "to"],
+    ["network", "network"],
+    ["recipient", "recipient"],
+    ["source-address", "sourceAddress"],
+    ["burn-tx", "burnTxHash"],
+    ["attestation", "attestationHash"],
+    ["mint-tx", "mintTxHash"],
+    ["created-after", "createdAfter"],
+    ["created-before", "createdBefore"],
+    ["limit", "limit"],
+    ["order", "order"],
+    ["cursor", "cursor"],
+  ];
+
+  const params = new URLSearchParams();
+  for (const [flag, param] of flagToParam) {
+    const val = stringFlag(parsed, flag);
+    if (val !== undefined) {
+      params.set(param, val);
+    }
+  }
+
+  const query = parseTransferQueryParams(params);
+  let records: Awaited<ReturnType<typeof store.list>>;
+  let nextCursor: string | undefined;
+
+  if (query.hasQuery) {
+    const page = await queryTransferStore(store, query.filter, query.page);
+    records = page.transfers;
+    nextCursor = page.nextCursor;
+  } else {
+    records = await store.list();
+  }
 
   if (booleanFlag(parsed, "json")) {
-    write(io, json(records));
+    write(
+      io,
+      query.hasQuery
+        ? json({
+            transfers: records,
+            ...(nextCursor !== undefined ? { nextCursor } : {}),
+          })
+        : json(records),
+    );
     return 0;
   }
   if (records.length === 0) {
@@ -274,6 +356,9 @@ async function listCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
         new Date(record.updatedAt).toISOString(),
       ].join("\t"),
     );
+  }
+  if (nextCursor !== undefined) {
+    write(io, `nextCursor: ${nextCursor}`);
   }
   return 0;
 }
