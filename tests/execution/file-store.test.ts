@@ -1,8 +1,12 @@
 import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import type { TransferRecord } from "../../src/execution/contracts.js";
+import type {
+  TransferRecord,
+  TransferRecordChange,
+} from "../../src/execution/contracts.js";
 import { FileTransferStore } from "../../src/execution/file-store.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
@@ -208,5 +212,121 @@ describe("file transfer store", () => {
     await expect(store.claim("order-1", "owner-b", 60_000)).resolves.toEqual({
       status: "claimed",
     });
+  });
+
+  it("rejects an invalid pollIntervalMs option", () => {
+    expect(
+      () => new FileTransferStore(directory, { pollIntervalMs: 0 }),
+    ).toThrow(RangeError);
+    expect(
+      () => new FileTransferStore(directory, { pollIntervalMs: 1.5 }),
+    ).toThrow(RangeError);
+  });
+
+  it("notifies subscribers of local writes and external file modifications", async () => {
+    const watcher = new FileTransferStore(directory, { pollIntervalMs: 20 });
+    const writer = new FileTransferStore(directory);
+    await writer.create(
+      record({ idempotencyKey: "preexisting", phase: "planned" }),
+    );
+
+    const changes: TransferRecordChange[] = [];
+    const unsubscribe = watcher.subscribe((change) => {
+      changes.push(change);
+    });
+    const throwingUnsub = watcher.subscribe(() => {
+      throw new Error("boom");
+    });
+
+    try {
+      await watcher.create(
+        record({ idempotencyKey: "local-1", phase: "planned" }),
+      );
+      await watcher.put(
+        record({ idempotencyKey: "local-1", phase: "burning" }),
+      );
+      await writer.create(
+        record({ idempotencyKey: "ext-1", phase: "planned" }),
+      );
+      await writer.put(
+        record({
+          idempotencyKey: "preexisting",
+          phase: "minted",
+          updatedAt: 2,
+          mintTxHash: "0xmint",
+        }),
+      );
+
+      const deadline = Date.now() + 2_000;
+      while (changes.length < 4 && Date.now() < deadline) {
+        await delay(20);
+      }
+
+      expect(changes).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({
+            previousPhase: undefined,
+            record: expect.objectContaining({
+              idempotencyKey: "local-1",
+              phase: "planned",
+            }),
+          }),
+          expect.objectContaining({
+            previousPhase: "planned",
+            record: expect.objectContaining({
+              idempotencyKey: "local-1",
+              phase: "burning",
+            }),
+          }),
+          expect.objectContaining({
+            previousPhase: undefined,
+            record: expect.objectContaining({
+              idempotencyKey: "ext-1",
+              phase: "planned",
+            }),
+          }),
+          expect.objectContaining({
+            previousPhase: "planned",
+            record: expect.objectContaining({
+              idempotencyKey: "preexisting",
+              phase: "minted",
+            }),
+          }),
+        ]),
+      );
+      expect(
+        changes.some(
+          (entry) =>
+            entry.record.idempotencyKey === "preexisting" &&
+            entry.record.phase === "planned",
+        ),
+      ).toBe(false);
+    } finally {
+      throwingUnsub();
+      unsubscribe();
+      unsubscribe();
+    }
+  });
+
+  it("handles subscribing before the directory exists and stops after unsubscribe", async () => {
+    const nested = join(directory, "not-yet-created");
+    const watcher = new FileTransferStore(nested, { pollIntervalMs: 20 });
+    const writer = new FileTransferStore(nested);
+    const changes: TransferRecordChange[] = [];
+    const unsubscribe = watcher.subscribe((change) => {
+      changes.push(change);
+    });
+
+    await writer.create(record({ idempotencyKey: "late-1", phase: "planned" }));
+    const deadline = Date.now() + 2_000;
+    while (changes.length < 1 && Date.now() < deadline) {
+      await delay(20);
+    }
+    expect(changes).toHaveLength(1);
+
+    unsubscribe();
+    await writer.put(record({ idempotencyKey: "late-1", phase: "burning" }));
+    await delay(60);
+    expect(changes).toHaveLength(1);
   });
 });

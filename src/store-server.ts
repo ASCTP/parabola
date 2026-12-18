@@ -4,7 +4,12 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import type { TransferRecord, TransferStore } from "./execution/contracts.js";
+import type {
+  TransferChangeUnsubscribe,
+  TransferRecord,
+  TransferRecordChange,
+  TransferStore,
+} from "./execution/contracts.js";
 import {
   InvalidIdempotencyKeyError,
   TransferConflictError,
@@ -31,6 +36,7 @@ import type { SettlementMetrics } from "./observability.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
+const DEFAULT_EVENT_KEEPALIVE_MS = 15_000;
 
 export interface StoreServerOptions {
   transferStore: TransferStore;
@@ -39,6 +45,7 @@ export interface StoreServerOptions {
   port?: number;
   token?: string;
   maxBodyBytes?: number;
+  eventKeepaliveMs?: number;
   metrics?: SettlementMetrics;
   onRequest?: (event: StoreRequestEvent) => void;
 }
@@ -94,7 +101,7 @@ function messageFor(error: unknown): string {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (path === "/health" || path === "/transfers" || path === "/events") {
     return path;
   }
   const actionMatch = /^\/transfers\/[^/]+\/(claim|renew|release)$/.exec(path);
@@ -159,10 +166,141 @@ function requireCursor(body: Record<string, unknown>): IndexerCursor {
   };
 }
 
+interface StoreEventBroadcaster {
+  readonly hasNativeSubscribe: boolean;
+  activeCount(): number;
+  attach(response: ServerResponse): void;
+  notifyFallback(change: TransferRecordChange): void;
+  closeAll(): void;
+}
+
+function createStoreEventBroadcaster(
+  transferStore: TransferStore,
+  keepaliveMs: number,
+): StoreEventBroadcaster {
+  const streams = new Set<ServerResponse>();
+  const hasNativeSubscribe = typeof transferStore.subscribe === "function";
+  let sequence = 0;
+  let unsubscribe: TransferChangeUnsubscribe | undefined;
+  let keepaliveTimer: ReturnType<typeof setInterval> | undefined;
+
+  const stopIdleResources = () => {
+    if (streams.size > 0) {
+      return;
+    }
+    if (keepaliveTimer !== undefined) {
+      clearInterval(keepaliveTimer);
+      keepaliveTimer = undefined;
+    }
+    if (unsubscribe !== undefined) {
+      unsubscribe();
+      unsubscribe = undefined;
+    }
+  };
+
+  const broadcast = (change: TransferRecordChange) => {
+    if (streams.size === 0) {
+      return;
+    }
+    sequence += 1;
+    const frame = `id: ${sequence}\nevent: transfer.change\ndata: ${JSON.stringify(change)}\n\n`;
+    for (const stream of [...streams]) {
+      if (stream.writableEnded || stream.destroyed) {
+        streams.delete(stream);
+        continue;
+      }
+      try {
+        stream.write(frame);
+      } catch {
+        streams.delete(stream);
+        stream.destroy();
+      }
+    }
+    stopIdleResources();
+  };
+
+  return {
+    hasNativeSubscribe,
+    activeCount() {
+      return streams.size;
+    },
+    attach(response) {
+      response.writeHead(200, {
+        "content-type": "text/event-stream; charset=utf-8",
+        "cache-control": "no-cache, no-transform",
+        connection: "keep-alive",
+        "x-accel-buffering": "no",
+      });
+      response.flushHeaders();
+      response.write(": connected\n\n");
+
+      streams.add(response);
+      if (streams.size === 1) {
+        if (transferStore.subscribe) {
+          unsubscribe = transferStore.subscribe(broadcast);
+        }
+        keepaliveTimer = setInterval(() => {
+          for (const stream of [...streams]) {
+            if (stream.writableEnded || stream.destroyed) {
+              streams.delete(stream);
+              continue;
+            }
+            try {
+              stream.write(": keepalive\n\n");
+            } catch {
+              streams.delete(stream);
+              stream.destroy();
+            }
+          }
+          stopIdleResources();
+        }, keepaliveMs);
+        keepaliveTimer.unref?.();
+      }
+
+      let closed = false;
+      const cleanup = () => {
+        if (closed) {
+          return;
+        }
+        closed = true;
+        response.off("close", cleanup);
+        response.off("error", cleanup);
+        streams.delete(response);
+        stopIdleResources();
+      };
+
+      response.on("close", cleanup);
+      response.on("error", cleanup);
+    },
+    notifyFallback(change) {
+      if (!hasNativeSubscribe && streams.size > 0) {
+        broadcast(change);
+      }
+    },
+    closeAll() {
+      if (keepaliveTimer !== undefined) {
+        clearInterval(keepaliveTimer);
+        keepaliveTimer = undefined;
+      }
+      if (unsubscribe !== undefined) {
+        unsubscribe();
+        unsubscribe = undefined;
+      }
+      for (const stream of [...streams]) {
+        streams.delete(stream);
+        if (!stream.writableEnded && !stream.destroyed) {
+          stream.end();
+        }
+      }
+    },
+  };
+}
+
 async function handle(
   request: IncomingMessage,
   response: ServerResponse,
   options: StoreServerOptions,
+  broadcaster: StoreEventBroadcaster,
 ): Promise<void> {
   const path = requestPath(request);
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
@@ -184,6 +322,15 @@ async function handle(
     return;
   }
 
+  if (path === "/events") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    broadcaster.attach(response);
+    return;
+  }
+
   if (path === "/transfers") {
     if (request.method === "GET") {
       sendJson(response, 200, {
@@ -196,6 +343,9 @@ async function handle(
         requireObject(await readJson(request, maxBodyBytes)),
       );
       const created = await options.transferStore.create(record);
+      if (created) {
+        broadcaster.notifyFallback({ record, previousPhase: undefined });
+      }
       sendJson(response, 200, { created });
       return;
     }
@@ -266,7 +416,15 @@ async function handle(
           "idempotencyKey must match the request path",
         );
       }
+      const previous =
+        !broadcaster.hasNativeSubscribe && broadcaster.activeCount() > 0
+          ? await options.transferStore.get(idempotencyKey)
+          : undefined;
       await options.transferStore.put(record);
+      broadcaster.notifyFallback({
+        record,
+        previousPhase: previous?.phase,
+      });
       sendNoContent(response);
       return;
     }
@@ -331,6 +489,15 @@ async function handle(
 export function createStoreServer(options: StoreServerOptions): StoreServer {
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const eventKeepaliveMs =
+    options.eventKeepaliveMs ?? DEFAULT_EVENT_KEEPALIVE_MS;
+  if (!Number.isInteger(eventKeepaliveMs) || eventKeepaliveMs <= 0) {
+    throw new RangeError("eventKeepaliveMs must be a positive integer");
+  }
+  const broadcaster = createStoreEventBroadcaster(
+    options.transferStore,
+    eventKeepaliveMs,
+  );
 
   const server = createServer((request, response) => {
     const startedAt = Date.now();
@@ -357,17 +524,20 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
+    void handle(request, response, options, broadcaster).then(
+      observe,
+      (error) => {
+        if (response.headersSent) {
+          response.destroy();
+          observe();
+          return;
+        }
+        sendJson(response, statusFor(error), {
+          error: messageFor(error),
+        });
         observe();
-        return;
-      }
-      sendJson(response, statusFor(error), {
-        error: messageFor(error),
-      });
-      observe();
-    });
+      },
+    );
   });
 
   return {
@@ -397,6 +567,7 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       });
     },
     close() {
+      broadcaster.closeAll();
       return new Promise((resolve, reject) => {
         if (!server.listening) {
           resolve();
