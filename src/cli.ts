@@ -1,9 +1,15 @@
 import { createApiServer } from "./api.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import { MemoryTransferStore } from "./execution/memory-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
-import type { ChainId, Network } from "./types.js";
+import type {
+  ChainId,
+  Network,
+  SimulateTransferReport,
+  TransferSpeed,
+} from "./types.js";
 import {
   createIndexerWorker,
   type ArcWorkerStreamOptions,
@@ -27,6 +33,7 @@ Commands:
   list       List stored transfer records
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
+  simulate   Run pre-flight checks for a transfer without signing
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
@@ -45,6 +52,18 @@ reconcile:
 resolve:
   --from <arc|stellar>    Required
   --burn-tx <hash>        Required
+
+simulate:
+  --from <arc|stellar>    Required
+  --to <arc|stellar>      Required
+  --amount <usdc>         Required
+  --recipient <address>   Required
+  --speed <standard|fast> Default: standard
+  --source-address <addr> Source address for balance and allowance checks
+  --max-fee <usdc>        Max fast fee tolerated before falling back to standard
+  --max-wait <seconds>    Max fast wait seconds before falling back to standard
+  --arc-rpc-url <url>     Override Arc RPC URL
+  --stellar-rpc-url <url> Override Stellar Soroban RPC URL
 
 sync:
   --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
@@ -354,6 +373,111 @@ async function resolveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return 0;
 }
 
+function speedFlag(parsed: ParsedArgs): TransferSpeed {
+  const value = stringFlag(parsed, "speed", "standard");
+  if (value !== "standard" && value !== "fast") {
+    throw new Error("--speed must be standard or fast");
+  }
+  return value;
+}
+
+function formatSimulationTable(report: SimulateTransferReport): string {
+  const lines: string[] = [];
+  const verdict = report.ok ? "OK" : "FAILED";
+  lines.push(
+    `Result: ${verdict} (${report.from} -> ${report.to} on ${report.network}, ${report.amount} USDC)`,
+  );
+  const mode =
+    report.transferMode !== null && report.minFinalityThreshold !== null
+      ? `${report.transferMode} (finality ${report.minFinalityThreshold})`
+      : "unknown";
+  const fee = report.fee !== null ? `${report.fee} USDC` : "unknown";
+  const approval =
+    report.approvalNeeded === null
+      ? "unknown"
+      : report.approvalNeeded
+        ? "yes"
+        : "no";
+  const singleCall = report.singleCallCompletion ? "yes" : "no";
+  lines.push(
+    `Mode: ${mode} | Fee: ${fee} | Approval needed: ${approval} | Single-call: ${singleCall}`,
+  );
+  lines.push("");
+
+  const nameWidth = Math.max(
+    "CHECK".length,
+    ...report.checks.map((check) => check.name.length),
+  );
+  const statusWidth = Math.max(
+    "STATUS".length,
+    ...report.checks.map((check) => check.status.length),
+  );
+  lines.push(
+    `${"CHECK".padEnd(nameWidth)}  ${"STATUS".padEnd(statusWidth)}  REASON`,
+  );
+  for (const check of report.checks) {
+    lines.push(
+      `${check.name.padEnd(nameWidth)}  ${check.status.padEnd(statusWidth)}  ${check.reason}`,
+    );
+  }
+  return lines.join("\n");
+}
+
+async function simulateCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+  assertKnownFlags(parsed, [
+    "from",
+    "to",
+    "amount",
+    "recipient",
+    "speed",
+    "network",
+    "source-address",
+    "max-fee",
+    "max-wait",
+    "arc-rpc-url",
+    "stellar-rpc-url",
+    "json",
+  ]);
+  const from = requiredStringFlag(parsed, "from") as ChainId;
+  const to = requiredStringFlag(parsed, "to") as ChainId;
+  const amount = requiredStringFlag(parsed, "amount");
+  const recipient = requiredStringFlag(parsed, "recipient");
+  const speed = speedFlag(parsed);
+  const network = networkFlag(parsed);
+  const sourceAddress = stringFlag(parsed, "source-address");
+  const maxFee = stringFlag(parsed, "max-fee");
+  const maxWait = integerFlag(parsed, "max-wait");
+  const arcRpcUrl = stringFlag(parsed, "arc-rpc-url");
+  const stellarRpcUrl = stringFlag(parsed, "stellar-rpc-url");
+
+  const options =
+    maxFee !== undefined ||
+    maxWait !== undefined ||
+    arcRpcUrl !== undefined ||
+    stellarRpcUrl !== undefined
+      ? { maxFee, maxWait, arcRpcUrl, stellarRpcUrl }
+      : undefined;
+
+  const runtime = createSettlementRuntime(new MemoryTransferStore());
+  const report = await runtime.simulateTransfer({
+    from,
+    to,
+    amount,
+    recipient,
+    speed,
+    network,
+    sourceAddress,
+    options,
+  });
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(report));
+  } else {
+    write(io, formatSimulationTable(report));
+  }
+  return report.ok ? 0 : 1;
+}
+
 function arcOptions(
   parsed: ParsedArgs,
   network: Network,
@@ -559,6 +683,8 @@ export async function main(
         return await reconcileCommand(parsed, io);
       case "resolve":
         return await resolveCommand(parsed, io);
+      case "simulate":
+        return await simulateCommand(parsed, io);
       case "sync":
         return await syncCommand(parsed, io);
       case "serve":
