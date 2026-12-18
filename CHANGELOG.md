@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Pre-flight transfer simulation via `simulateTransfer()` on the root SDK (`@asctp/parabola`) and `SettlementRuntime.simulateTransfer()` (`@asctp/parabola/runtime`), plus the `parabola simulate` CLI command (readable table and `--json`) and read-only `GET /simulate` route on `createApiServer()` (`@asctp/parabola/api`). Runs route, Circle Iris reachability, fee and finality mode, source USDC balance against amount plus fee, source USDC allowance and approval requirement, destination recipient readiness, and destination signer checks without invoking any signing method or broadcasting transactions.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
