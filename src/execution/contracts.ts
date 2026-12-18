@@ -7,6 +7,8 @@ import type {
 } from "../types.js";
 
 export interface TransferRecord {
+  /** Persisted record schema version. Missing values are treated as version 1. */
+  schemaVersion?: number;
   idempotencyKey: string;
   phase: TransferPhase;
   from: ChainId;

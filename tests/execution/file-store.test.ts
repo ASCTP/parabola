@@ -9,6 +9,7 @@ const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
 
 function record(overrides: Partial<TransferRecord> = {}): TransferRecord {
   return {
+    schemaVersion: 1,
     idempotencyKey: "order-1",
     phase: "planned",
     from: "arc",

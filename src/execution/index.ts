@@ -32,3 +32,24 @@ export {
   type TransferEvidence,
 } from "./reconciler.js";
 export { resultFromRecord } from "./record.js";
+export {
+  CURRENT_SCHEMA_VERSIONS,
+  cursorSchemaRegistry,
+  defaultRegistryForKind,
+  InvalidSchemaVersionError,
+  migrateFileStoreDirectory,
+  PACKAGE_NAME,
+  PACKAGE_VERSION,
+  SchemaMigrationRegistry,
+  transferSchemaRegistry,
+  UnsupportedSchemaVersionError,
+  webhookDeliverySchemaRegistry,
+  webhookEndpointSchemaRegistry,
+  type MigrateDirectoryOptions,
+  type MigrateDirectoryResult,
+  type SchemaMigrationFn,
+  type SchemaMigrationRegistryOptions,
+  type SchemaMigrationStep,
+  type SchemaUpgradeResult,
+  type VersionedRecordKind,
+} from "./schema-version.js";

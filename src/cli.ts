@@ -1,6 +1,11 @@
 import { createApiServer } from "./api.js";
 import { createStoreServer } from "./store-server.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import {
+  migrateFileStoreDirectory,
+  type MigrateDirectoryResult,
+  type VersionedRecordKind,
+} from "./execution/schema-version.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
 import type { ChainId, Network } from "./types.js";
@@ -66,11 +71,19 @@ serve:
   --token <value>         Bearer token, or set PARABOLA_API_TOKEN
 
 store:
-  --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --host <name>           Bind address (default: 127.0.0.1)
-  --port <n>              Bind port (default: 8788)
-  --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --host <name>                   Bind address (default: 127.0.0.1)
+  --port <n>                      Bind port (default: 8788)
+  --token <value>                 Bearer token, or set PARABOLA_STORE_TOKEN
+
+store migrate:
+  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --webhook-endpoints-dir <path>  Optional webhook endpoints file store directory
+  --webhook-deliveries-dir <path> Optional webhook deliveries file store directory
+  --backup-dir <path>             Optional base backup directory
+  --json                          Print machine-readable JSON
 `;
 
 interface ParsedArgs {
@@ -490,6 +503,64 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   return await runUntilSignal(api, io);
 }
 
+async function storeMigrateCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<number> {
+  assertKnownFlags(parsed, [
+    "store-dir",
+    "cursor-dir",
+    "webhook-endpoints-dir",
+    "webhook-deliveries-dir",
+    "backup-dir",
+    "json",
+  ]);
+
+  const backupBase = stringFlag(parsed, "backup-dir");
+  const targets: Array<{ kind: VersionedRecordKind; directory: string }> = [
+    {
+      kind: "transfer",
+      directory: stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    },
+    {
+      kind: "cursor",
+      directory: stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
+    },
+  ];
+  const endpointsDir = stringFlag(parsed, "webhook-endpoints-dir");
+  if (endpointsDir) {
+    targets.push({ kind: "webhookEndpoint", directory: endpointsDir });
+  }
+  const deliveriesDir = stringFlag(parsed, "webhook-deliveries-dir");
+  if (deliveriesDir) {
+    targets.push({ kind: "webhookDelivery", directory: deliveriesDir });
+  }
+
+  const results: MigrateDirectoryResult[] = [];
+  for (const target of targets) {
+    const result = await migrateFileStoreDirectory({
+      directory: target.directory,
+      kind: target.kind,
+      backupDir: backupBase ? `${backupBase}/${target.kind}` : undefined,
+    });
+    results.push(result);
+  }
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json({ results }));
+    return 0;
+  }
+
+  for (const result of results) {
+    const backup = result.backupDir ? ` (backup: ${result.backupDir})` : "";
+    write(
+      io,
+      `${result.kind} (${result.directory}): migrated=${result.migratedFiles}, alreadyCurrent=${result.alreadyCurrentFiles}, total=${result.totalFiles}${backup}`,
+    );
+  }
+  return 0;
+}
+
 async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
     "store-dir",
@@ -547,6 +618,12 @@ export async function main(
     if (command === undefined || command === "help" || command === "--help") {
       write(io, USAGE.trimEnd());
       return 0;
+    }
+    if (command === "store" && parsed.positionals[0] === "migrate") {
+      if (parsed.positionals.length > 1) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+      }
+      return await storeMigrateCommand(parsed, io);
     }
     if (parsed.positionals.length > 0) {
       throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);

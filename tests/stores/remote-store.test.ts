@@ -23,6 +23,7 @@ function record(
   overrides: Partial<TransferRecord> = {},
 ): TransferRecord {
   return {
+    schemaVersion: 1,
     idempotencyKey,
     phase: "planned",
     from: "arc",
@@ -41,6 +42,7 @@ function cursor(
   overrides: Partial<IndexerCursor> = {},
 ): IndexerCursor {
   return {
+    schemaVersion: 1,
     stream,
     blockNumber: 42n,
     blockHash: `0x${"11".repeat(32)}`,
