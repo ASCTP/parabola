@@ -1,9 +1,11 @@
 import type {
   TransferClaim,
+  TransferDurationQuery,
   TransferLease,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import { extractRecentDurations } from "./record.js";
 
 function clone(record: TransferRecord): TransferRecord {
   return structuredClone(record);
@@ -26,6 +28,10 @@ export class MemoryTransferStore implements TransferStore {
           a.createdAt - b.createdAt ||
           a.idempotencyKey.localeCompare(b.idempotencyKey),
       );
+  }
+
+  async listRecentDurations(query: TransferDurationQuery): Promise<number[]> {
+    return extractRecentDurations([...this.records.values()], query);
   }
 
   async create(record: TransferRecord): Promise<boolean> {

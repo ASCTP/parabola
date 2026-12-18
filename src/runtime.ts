@@ -1,3 +1,8 @@
+import {
+  createDurationEstimator,
+  estimateFee,
+  type DurationEstimatorOptions,
+} from "./estimate.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   executeTransfer,
@@ -36,6 +41,8 @@ import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
 import { defaultSettlementDependencies } from "./providers/default.js";
 import type {
+  EstimateFeeParams,
+  FeeEstimate,
   ResolveBurnParams,
   ResolvedBurn,
   TransferParams,
@@ -53,9 +60,11 @@ export {
 
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  durationEstimator?: DurationEstimatorOptions;
 }
 
 export interface SettlementRuntime {
+  estimateFee(params: EstimateFeeParams): Promise<FeeEstimate>;
   execute(
     params: TransferParams,
     options: ExecuteTransferOptions,
@@ -80,8 +89,18 @@ export function createSettlementRuntime(
 ): SettlementRuntime {
   const kernel =
     options.kernel ?? createSettlementKernel(defaultSettlementDependencies);
+  const durationEstimator = createDurationEstimator(
+    store,
+    options.durationEstimator,
+  );
 
   return {
+    estimateFee(params) {
+      return estimateFee({
+        ...params,
+        durationEstimator: params.durationEstimator ?? durationEstimator,
+      });
+    },
     execute(params, executeOptions) {
       return executeTransfer(kernel, store, params, executeOptions);
     },

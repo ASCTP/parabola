@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Observed transfer duration estimates (#78): completed `TransferRecord` entries now record `durationMs`, `TransferStore` exposes `listRecentDurations(query)` across `MemoryTransferStore`, `FileTransferStore`, and `RemoteTransferStore` (via `GET /transfers/durations` on `StoreServer`), `createDurationEstimator(store)` computes median and p90 duration seconds with minimum-sample fallback, `FeeEstimate` adds `estimatedDurationSource` (`"default" | "observed"`) and optional `estimatedDurationP90Seconds`, and `SettlementRuntime.estimateFee` uses observed durations automatically when enough samples exist.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

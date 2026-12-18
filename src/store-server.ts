@@ -4,7 +4,12 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
-import type { TransferRecord, TransferStore } from "./execution/contracts.js";
+import type {
+  TransferDurationQuery,
+  TransferRecord,
+  TransferStore,
+} from "./execution/contracts.js";
+import { extractRecentDurations } from "./execution/record.js";
 import {
   InvalidIdempotencyKeyError,
   TransferConflictError,
@@ -94,7 +99,11 @@ function messageFor(error: unknown): string {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (
+    path === "/health" ||
+    path === "/transfers" ||
+    path === "/transfers/durations"
+  ) {
     return path;
   }
   const actionMatch = /^\/transfers\/[^/]+\/(claim|renew|release)$/.exec(path);
@@ -200,6 +209,56 @@ async function handle(
       return;
     }
     methodNotAllowed(response);
+    return;
+  }
+
+  if (path === "/transfers/durations") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const url = new URL(
+      request.url ?? path,
+      `http://${request.headers.host ?? "localhost"}`,
+    );
+    const from = url.searchParams.get("from");
+    const to = url.searchParams.get("to");
+    const network = url.searchParams.get("network");
+    const speed = url.searchParams.get("speed");
+    const rawLimit = url.searchParams.get("limit");
+
+    if (
+      (from !== "arc" && from !== "stellar") ||
+      (to !== "arc" && to !== "stellar") ||
+      (network !== "mainnet" && network !== "testnet") ||
+      (speed !== "standard" && speed !== "fast")
+    ) {
+      throw new HttpRequestError(
+        400,
+        "from, to, network, and speed query parameters are required",
+      );
+    }
+
+    let limit: number | undefined;
+    if (rawLimit !== null) {
+      const parsed = Number(rawLimit);
+      if (!Number.isInteger(parsed) || parsed <= 0) {
+        throw new HttpRequestError(400, "limit must be a positive integer");
+      }
+      limit = parsed;
+    }
+
+    const query: TransferDurationQuery = {
+      from,
+      to,
+      network,
+      speed,
+      ...(limit !== undefined ? { limit } : {}),
+    };
+    const durationsMs = options.transferStore.listRecentDurations
+      ? await options.transferStore.listRecentDurations(query)
+      : extractRecentDurations(await options.transferStore.list(), query);
+    sendJson(response, 200, { durationsMs });
     return;
   }
 
