@@ -6,6 +6,10 @@ import {
 } from "node:http";
 import type { TransferStore } from "./execution/contracts.js";
 import {
+  parseTransferQueryParams,
+  queryTransferStore,
+} from "./execution/query.js";
+import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   optionalBigInt,
@@ -188,6 +192,16 @@ async function handle(
   if (path === "/transfers") {
     if (request.method !== "GET") {
       methodNotAllowed(response);
+      return;
+    }
+    const parsed = parseTransferQueryParams(url.searchParams);
+    if (parsed.hasQuery) {
+      const page = await queryTransferStore(
+        options.store,
+        parsed.filter,
+        parsed.page,
+      );
+      sendJson(response, 200, page);
       return;
     }
     sendJson(response, 200, { transfers: await options.store.list() });

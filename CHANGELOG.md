@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Indexed transfer query contract (`TransferQuery`, `TransferPage`, `TransferPageOptions`, optional `TransferStore.query()`, `queryTransferStore`, `MAX_TRANSFER_PAGE_LIMIT = 200`) across `MemoryTransferStore`, `FileTransferStore`, and `RemoteTransferStore` with stable keyset pagination, `GET /transfers` query parameters on both the operations API and store server, and filter/pagination flags on `parabola list`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
