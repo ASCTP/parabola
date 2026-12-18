@@ -43,11 +43,16 @@ import type {
 export {
   createIndexerWorker,
   type ArcWorkerStreamOptions,
+  type CircuitBreakerState,
   type IndexerTaskName,
   type IndexerWorker,
   type IndexerWorkerOptions,
   type StellarWorkerStreamOptions,
+  type StreamSupervisorOptions,
+  type StreamSupervisorStatus,
   type WorkerCycleResult,
+  type WorkerDrainResult,
+  type WorkerStatus,
   type WorkerTaskResult,
 } from "./worker.js";
 

@@ -202,6 +202,37 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Duration of complete indexer worker cycles.",
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.indexerCycleDurationMs,
   },
+  parabola_indexer_stream_breaker_state: {
+    name: "parabola_indexer_stream_breaker_state",
+    kind: "gauge",
+    unit: "{state}",
+    description:
+      "Circuit breaker state per indexer stream (0=closed, 1=half_open, 2=open).",
+    labels: ["task"],
+  },
+  parabola_indexer_stream_consecutive_failures: {
+    name: "parabola_indexer_stream_consecutive_failures",
+    kind: "gauge",
+    unit: "{failure}",
+    description: "Consecutive failure count per supervised indexer stream.",
+    labels: ["task"],
+  },
+  parabola_indexer_stream_backoff_ms: {
+    name: "parabola_indexer_stream_backoff_ms",
+    kind: "gauge",
+    unit: "ms",
+    description:
+      "Current backoff or probe delay per supervised indexer stream.",
+    labels: ["task"],
+  },
+  parabola_indexer_stream_skipped_total: {
+    name: "parabola_indexer_stream_skipped_total",
+    kind: "counter",
+    unit: "{skip}",
+    description:
+      "Total indexer stream runs skipped due to backoff or an open circuit breaker.",
+    labels: ["task", "reason"],
+  },
   parabola_webhook_enqueued_total: {
     name: "parabola_webhook_enqueued_total",
     kind: "counter",

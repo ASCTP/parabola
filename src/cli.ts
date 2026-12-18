@@ -7,6 +7,7 @@ import type { ChainId, Network } from "./types.js";
 import {
   createIndexerWorker,
   type ArcWorkerStreamOptions,
+  type IndexerWorker,
   type StellarWorkerStreamOptions,
   type WorkerCycleResult,
 } from "./worker.js";
@@ -20,6 +21,7 @@ const DEFAULT_STORE_DIR = ".parabola/transfers";
 const DEFAULT_CURSOR_DIR = ".parabola/cursors";
 const DEFAULT_ARC_CONFIRMATIONS = 12;
 const DEFAULT_INTERVAL_MS = 15_000;
+const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
 
 const USAGE = `Usage: parabola <command> [options]
 
@@ -58,6 +60,7 @@ sync:
   --no-stellar-mints      Disable Stellar mint indexing
   --watch                 Keep running
   --interval <ms>         Watch interval (default: ${DEFAULT_INTERVAL_MS})
+  --drain-timeout <ms>    Graceful shutdown drain deadline in ms (default: ${DEFAULT_DRAIN_DEADLINE_MS})
 
 serve:
   --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
@@ -392,6 +395,78 @@ function stellarOptions(
   };
 }
 
+export async function watchWorkerUntilSignal(
+  worker: Pick<IndexerWorker, "start" | "drain">,
+  drainDeadlineMs: number,
+  io: CliIo,
+  signalTarget: {
+    once(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+    off(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+  } = process,
+): Promise<number> {
+  return await new Promise<number>((resolve, reject) => {
+    let settled = false;
+    let draining = false;
+    const cleanup = () => {
+      signalTarget.off("SIGINT", shutdown);
+      signalTarget.off("SIGTERM", shutdown);
+    };
+    const shutdown = () => {
+      if (settled || draining) {
+        return;
+      }
+      draining = true;
+      cleanup();
+      void worker.drain(drainDeadlineMs).then(
+        (result) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          if (!result.drained || result.abandoned.length > 0) {
+            writeError(
+              io,
+              `Shutdown drain deadline (${drainDeadlineMs}ms) exceeded; abandoned streams: ${result.abandoned.join(", ")}`,
+            );
+            resolve(1);
+            return;
+          }
+          resolve(0);
+        },
+        (error) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          reject(error);
+        },
+      );
+    };
+
+    signalTarget.once("SIGINT", shutdown);
+    signalTarget.once("SIGTERM", shutdown);
+
+    void worker.start().then(
+      () => {
+        if (settled || draining) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(0);
+      },
+      (error) => {
+        if (settled || draining) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   assertKnownFlags(parsed, [
     "store-dir",
@@ -407,6 +482,7 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     "stellar-mints",
     "watch",
     "interval",
+    "drain-timeout",
     "json",
   ]);
 
@@ -428,6 +504,11 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const runtime = createSettlementRuntime(store);
   const watch = booleanFlag(parsed, "watch");
   const asJson = booleanFlag(parsed, "json");
+  const drainDeadlineMs = integerFlag(
+    parsed,
+    "drain-timeout",
+    DEFAULT_DRAIN_DEADLINE_MS,
+  ) as number;
 
   const worker = createIndexerWorker({
     runtime,
@@ -452,16 +533,7 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
       .join(" and ")} on ${network}. Press Ctrl+C to stop.`,
   );
 
-  const shutdown = () => worker.stop();
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
-  try {
-    await worker.start();
-  } finally {
-    process.off("SIGINT", shutdown);
-    process.off("SIGTERM", shutdown);
-  }
-  return 0;
+  return await watchWorkerUntilSignal(worker, drainDeadlineMs, io);
 }
 
 async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
