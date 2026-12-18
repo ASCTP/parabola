@@ -5,6 +5,7 @@ import {
 } from "../store-http.js";
 import type {
   TransferClaim,
+  TransferDurationQuery,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
@@ -35,6 +36,24 @@ export class RemoteTransferStore implements TransferStore {
       transfers: TransferRecord[];
     };
     return body.transfers;
+  }
+
+  async listRecentDurations(query: TransferDurationQuery): Promise<number[]> {
+    const params = new URLSearchParams({
+      from: query.from,
+      to: query.to,
+      network: query.network,
+      speed: query.speed,
+    });
+    if (query.limit !== undefined) {
+      params.set("limit", String(query.limit));
+    }
+    const response = await this.client.request(
+      "GET",
+      `/transfers/durations?${params.toString()}`,
+    );
+    const body = ensureOk(response) as { durationsMs: number[] };
+    return body.durationsMs;
   }
 
   async create(record: TransferRecord): Promise<boolean> {

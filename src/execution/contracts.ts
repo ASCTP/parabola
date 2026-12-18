@@ -21,10 +21,21 @@ export interface TransferRecord {
   burnTxHash?: string;
   attestationHash?: string;
   mintTxHash?: string;
+  /** Observed end-to-end completion duration in milliseconds once the transfer reaches `minted`. */
+  durationMs?: number;
   error?: string;
   result?: TransferResult;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface TransferDurationQuery {
+  from: ChainId;
+  to: ChainId;
+  network: Network;
+  speed: TransferMode;
+  /** Maximum number of recent completed durations to return (newest first). Default 100. */
+  limit?: number;
 }
 
 export interface TransferLease {
@@ -39,6 +50,11 @@ export type TransferClaim =
 export interface TransferStore {
   get(idempotencyKey: string): Promise<TransferRecord | undefined>;
   list(): Promise<TransferRecord[]>;
+  /**
+   * Returns recent completion durations in milliseconds (newest first) for
+   * completed (`minted`) transfers matching the route, network, and speed.
+   */
+  listRecentDurations?(query: TransferDurationQuery): Promise<number[]>;
   create(record: TransferRecord): Promise<boolean>;
   put(record: TransferRecord): Promise<void>;
   delete(idempotencyKey: string): Promise<void>;

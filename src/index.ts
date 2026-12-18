@@ -1,5 +1,12 @@
 export { transfer, completeMint, resolveBurn } from "./transfer.js";
-export { estimateFee } from "./estimate.js";
+export {
+  computePercentile,
+  createDurationEstimator,
+  DEFAULT_DURATION_MIN_SAMPLES,
+  DEFAULT_DURATION_SAMPLE_LIMIT,
+  estimateFee,
+  type DurationEstimatorOptions,
+} from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
 export { decodeCctpMessage } from "./utils/message.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
@@ -41,6 +48,9 @@ export type {
   StellarDestinationOptions,
   TransferParams,
   TransferResult,
+  DurationEstimate,
+  DurationEstimator,
+  EstimatedDurationSource,
   EstimateFeeParams,
   FeeEstimate,
   CompleteMintParams,

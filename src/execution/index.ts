@@ -1,5 +1,6 @@
 export type {
   TransferClaim,
+  TransferDurationQuery,
   TransferLease,
   TransferRecord,
   TransferStore,
@@ -31,4 +32,4 @@ export {
   type ReconcileTransferOutcome,
   type TransferEvidence,
 } from "./reconciler.js";
-export { resultFromRecord } from "./record.js";
+export { extractRecentDurations, resultFromRecord } from "./record.js";
