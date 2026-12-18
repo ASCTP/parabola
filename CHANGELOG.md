@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Prometheus text exposition and `/metrics` endpoints in `@asctp/parabola/observability` and `@asctp/parabola/api`: `renderPrometheus`, `PrometheusMetrics`, `createPrometheusMetrics` (in-place aggregation with bounded label cardinality and overflow reporting), `GET /metrics` on both the HTTP operations API and store server with `metricsPublic` support, and `docs/openapi.yaml`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
