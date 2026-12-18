@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Versioned record schemas and migrations (`schemaVersion: 1` on `TransferRecord`, `IndexerCursor`, `WebhookEndpoint`, and `WebhookDelivery`; `SchemaMigrationRegistry`, `UnsupportedSchemaVersionError`, `migrateFileStoreDirectory`), lazy read-time upgrades and fail-closed future-version rejection across file stores and `createStoreServer`, `parabola store migrate` with automatic backups, and `docs/schema-migrations.md`.
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
