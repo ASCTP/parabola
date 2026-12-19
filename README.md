@@ -387,6 +387,16 @@ parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
 
 `--json` prints machine-readable output. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`.
 
+## Container image
+
+The image runs any CLI command, as an unprivileged user, on a read-only root file system:
+
+```bash
+docker run --rm ghcr.io/asctp/parabola:latest help
+```
+
+[docs/container.md](docs/container.md) covers the roles, the health check, the compose file and a testnet run. Images are published when a release is tagged, so the first one appears with the next release.
+
 ## Observability
 
 `@asctp/parabola/observability` defines the instrumentation boundary. `SettlementMetrics` and `SettlementLogger` are the contracts. `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` cover tests, local processes, and structured stdout, and the contracts connect to the Prometheus, OpenTelemetry, or log pipeline you already run.
