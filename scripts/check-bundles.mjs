@@ -69,7 +69,7 @@ try {
       ...buildOptions,
       entry: { bundle: entrypoint.source },
       outDir: outputDirectory,
-      platform: "neutral",
+      platform: "node",
     });
 
     const outputFile = join(outputDirectory, "bundle.js");
