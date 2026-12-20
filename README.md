@@ -623,6 +623,8 @@ This section collects what an integrator needs to know before running Parabola i
 
 ## Development
 
+Bundle-size budgets and the browser-entry audit are documented in [docs/bundle-sizes.md](docs/bundle-sizes.md) and enforced by `pnpm check:bundles` in CI.
+
 ```bash
 pnpm install
 pnpm build            # tsup, emits ESM + CJS + type declarations to dist/
