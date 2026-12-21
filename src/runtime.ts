@@ -1,3 +1,8 @@
+import {
+  noopErrorReporter,
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   executeTransfer,
@@ -55,6 +60,7 @@ export {
 
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  errorReporter?: ErrorReporter;
 }
 
 export interface SettlementRuntime {
@@ -86,16 +92,40 @@ export function createSettlementRuntime(
   options: SettlementRuntimeOptions = {},
 ): SettlementRuntime {
   const kernel = options.kernel ?? defaultKernel;
+  const errorReporter = options.errorReporter ?? noopErrorReporter;
+
+  const capture = async <T>(
+    phase: string,
+    transferKey: string | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    try {
+      return await fn();
+    } catch (error) {
+      reportUnexpectedError(errorReporter, error, {
+        component: "runtime",
+        phase,
+        transferKey,
+      });
+      throw error;
+    }
+  };
 
   return {
     execute(params, executeOptions) {
-      return executeTransfer(kernel, store, params, executeOptions);
+      return capture("execute", executeOptions.idempotencyKey, () =>
+        executeTransfer(kernel, store, params, executeOptions),
+      );
     },
     reconcile(reconcileOptions) {
-      return reconcileTransfer(store, reconcileOptions);
+      return capture("reconcile", reconcileOptions.idempotencyKey, () =>
+        reconcileTransfer(store, reconcileOptions),
+      );
     },
     resolveBurn(params) {
-      return kernel.resolveBurn(params);
+      return capture("resolveBurn", undefined, () =>
+        kernel.resolveBurn(params),
+      );
     },
     simulateTransfer(params) {
       return kernel.simulateTransfer
@@ -103,28 +133,44 @@ export function createSettlementRuntime(
         : defaultKernel.simulateTransfer(params);
     },
     indexArcBurns(indexOptions) {
-      return indexArcBurns(store, indexOptions);
+      return capture("indexArcBurns", undefined, () =>
+        indexArcBurns(store, indexOptions),
+      );
     },
     indexArcMints(indexOptions) {
-      return indexArcMints(store, indexOptions);
+      return capture("indexArcMints", undefined, () =>
+        indexArcMints(store, indexOptions),
+      );
     },
     indexStellarBurns(indexOptions) {
-      return indexStellarBurns(store, indexOptions);
+      return capture("indexStellarBurns", undefined, () =>
+        indexStellarBurns(store, indexOptions),
+      );
     },
     indexStellarMints(indexOptions) {
-      return indexStellarMints(store, indexOptions);
+      return capture("indexStellarMints", undefined, () =>
+        indexStellarMints(store, indexOptions),
+      );
     },
     syncArcBurns(syncOptions) {
-      return syncArcBurns(store, syncOptions);
+      return capture("syncArcBurns", undefined, () =>
+        syncArcBurns(store, syncOptions),
+      );
     },
     syncArcMints(syncOptions) {
-      return syncArcMints(store, syncOptions);
+      return capture("syncArcMints", undefined, () =>
+        syncArcMints(store, syncOptions),
+      );
     },
     syncStellarBurns(syncOptions) {
-      return syncStellarBurns(store, syncOptions);
+      return capture("syncStellarBurns", undefined, () =>
+        syncStellarBurns(store, syncOptions),
+      );
     },
     syncStellarMints(syncOptions) {
-      return syncStellarMints(store, syncOptions);
+      return capture("syncStellarMints", undefined, () =>
+        syncStellarMints(store, syncOptions),
+      );
     },
   };
 }

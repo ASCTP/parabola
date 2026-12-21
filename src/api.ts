@@ -4,6 +4,10 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import {
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
@@ -72,6 +76,7 @@ export interface ApiServerOptions {
   token?: string;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  errorReporter?: ErrorReporter;
   onRequest?: (event: ApiRequestEvent) => void;
 }
 
@@ -419,7 +424,11 @@ export {
 } from "./store-server.js";
 
 export function createApiServer(options: ApiServerOptions): ApiServer {
-  const runtime = options.runtime ?? createSettlementRuntime(options.store);
+  const runtime =
+    options.runtime ??
+    createSettlementRuntime(options.store, {
+      errorReporter: options.errorReporter,
+    });
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
 
@@ -449,6 +458,15 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     };
 
     void handle(request, response, options, runtime).then(observe, (error) => {
+      const traceHeader =
+        request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+      const traceId = Array.isArray(traceHeader) ? traceHeader[0] : traceHeader;
+      reportUnexpectedError(options.errorReporter, error, {
+        component: "api",
+        phase: route,
+        traceId,
+        extra: { method, route },
+      });
       if (response.headersSent) {
         response.destroy();
         observe();
