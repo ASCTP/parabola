@@ -33,8 +33,12 @@ import type { SettlementRuntime } from "../src/runtime.js";
 import type { WorkerCycleResult } from "../src/worker.js";
 
 const STRUCTURED = "--structured-exit-codes";
-function runMain(argv: string[], io: CliIo): Promise<number> {
-  return main(argv.length > 0 ? [...argv, STRUCTURED] : argv, io);
+function runMain(
+  argv: string[],
+  io: CliIo,
+  deps?: CliDependencies,
+): Promise<number> {
+  return main(argv.length > 0 ? [...argv, STRUCTURED] : argv, io, deps);
 }
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
