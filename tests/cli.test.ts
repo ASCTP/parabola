@@ -1072,4 +1072,14 @@ describe("legacy exit codes", () => {
       CLI_EXIT_CODES.USAGE,
     );
   });
+
+  it("documents simulate in usage and rejects unknown simulate options", async () => {
+    const help = capture();
+    await expect(main(["help"], help.io)).resolves.toBe(0);
+    expect(help.stdout.join("")).toContain("simulate");
+
+    const bogus = capture();
+    await expect(main(["simulate", "--bogus", "1"], bogus.io)).resolves.toBe(1);
+    expect(bogus.stderr.join("")).toContain("Unknown option: --bogus");
+  });
 });
