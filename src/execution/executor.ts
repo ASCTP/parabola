@@ -320,7 +320,14 @@ export async function executeTransfer(
   }
 
   try {
-    if (claim.record) {
+    let record: TransferRecord;
+    if (claim.record?.phase === "planned") {
+      // A planned record is written before any side effect, so holding its
+      // lease means the previous owner died before it reached the burn. It is
+      // safe to start the transfer from the beginning.
+      assertSameTransfer(claim.record, params);
+      record = claim.record;
+    } else if (claim.record) {
       return await resolveClaimedRecord(
         kernel,
         store,
@@ -329,37 +336,37 @@ export async function executeTransfer(
         owner,
         leaseMs,
       );
-    }
+    } else {
+      const now = Date.now();
+      record = {
+        idempotencyKey,
+        phase: "planned",
+        from: params.from,
+        to: params.to,
+        network: params.network ?? "mainnet",
+        amount: params.amount,
+        recipient: params.recipient,
+        sourceAddress: sourceAddressFor(params),
+        createdAt: now,
+        updatedAt: now,
+      };
 
-    const now = Date.now();
-    const record: TransferRecord = {
-      idempotencyKey,
-      phase: "planned",
-      from: params.from,
-      to: params.to,
-      network: params.network ?? "mainnet",
-      amount: params.amount,
-      recipient: params.recipient,
-      sourceAddress: sourceAddressFor(params),
-      createdAt: now,
-      updatedAt: now,
-    };
-
-    if (!(await store.create(record))) {
-      const raced = await store.get(idempotencyKey);
-      if (!raced) {
-        throw new Error(
-          `Transfer ${idempotencyKey} disappeared from the store`,
+      if (!(await store.create(record))) {
+        const raced = await store.get(idempotencyKey);
+        if (!raced) {
+          throw new Error(
+            `Transfer ${idempotencyKey} disappeared from the store`,
+          );
+        }
+        return await resolveClaimedRecord(
+          kernel,
+          store,
+          raced,
+          params,
+          owner,
+          leaseMs,
         );
       }
-      return await resolveClaimedRecord(
-        kernel,
-        store,
-        raced,
-        params,
-        owner,
-        leaseMs,
-      );
     }
 
     record.phase = "burning";

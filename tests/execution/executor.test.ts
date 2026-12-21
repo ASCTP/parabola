@@ -550,6 +550,63 @@ describe("durable transfer executor", () => {
     },
   );
 
+  it("restarts a planned transfer whose owner died before the burn", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(record({ phase: "planned" }));
+    let calls = 0;
+
+    const outcome = await executeTransfer(
+      kernel(async () => {
+        calls += 1;
+        return result();
+      }),
+      store,
+      PARAMS,
+      { idempotencyKey: "order-1" },
+    );
+
+    expect(calls).toBe(1);
+    expect(outcome.record.phase).toBe("minted");
+    expect(outcome.record.createdAt).toBe(1);
+    expect((await store.get("order-1"))?.result).toEqual(result());
+  });
+
+  it("does not restart a planned transfer for a different request", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(record({ phase: "planned", amount: "11" }));
+
+    const err = await executeTransfer(
+      kernel(async () => result()),
+      store,
+      PARAMS,
+      { idempotencyKey: "order-1" },
+    ).catch((error) => error);
+
+    expect(err).toBeInstanceOf(TransferConflictError);
+    expect(err.reason).toBe("mismatch");
+  });
+
+  it("does not restart a planned transfer while its owner holds the lease", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(record({ phase: "planned" }));
+    await store.claim("order-1", "other-owner", 60_000);
+    let calls = 0;
+
+    const err = await executeTransfer(
+      kernel(async () => {
+        calls += 1;
+        return result();
+      }),
+      store,
+      PARAMS,
+      { idempotencyKey: "order-1" },
+    ).catch((error) => error);
+
+    expect(err).toBeInstanceOf(TransferConflictError);
+    expect(err.reason).toBe("in_progress");
+    expect(calls).toBe(0);
+  });
+
   it("requires a destination signer before resuming", async () => {
     const store = new MemoryTransferStore();
     await store.create(record({ phase: "recoverable", burnTxHash: "burn-9" }));
