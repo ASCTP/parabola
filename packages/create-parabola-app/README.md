@@ -28,8 +28,8 @@ npx create-parabola-app my-app --template backend --store file --network testnet
 
 ## Templates
 
-- **backend** — durable runtime, indexer worker, authenticated operations API, signed webhook receiver, and a transfer script.
-- **next** — Next.js app with React hooks and wallet connections for Arc and Stellar.
-- **worker** — indexer-only worker for Arc and Stellar events.
+- **backend**: durable runtime, indexer worker, authenticated operations API, signed webhook receiver, and a transfer script.
+- **next**: Next.js app with React hooks and wallet connections for Arc and Stellar.
+- **worker**: indexer-only worker for Arc and Stellar events.
 
 Each generated project includes a `parabola.config.ts` configuration file, `.env.example` with empty placeholders only, a `Dockerfile`, scripts, tests, and a README. Projects default to `testnet` and contain no secrets.
