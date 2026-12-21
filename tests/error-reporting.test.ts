@@ -333,3 +333,20 @@ describe("reporter failure isolation & entry-point wiring (#125)", () => {
     });
   });
 });
+
+describe("error message redaction", () => {
+  it("redacts canary secrets in the error message and stack before reporting", () => {
+    const reporter = new MemoryErrorReporter();
+    const canaryUrl = "https://admin:canary_db_pass@rpc.example.com";
+    const err = new Error(`rpc failed at ${canaryUrl}`);
+
+    reportUnexpectedError(reporter, err, { component: "runtime" });
+
+    const [event] = reporter.snapshot();
+    const reported = event?.error as Error;
+    expect(reported).toBeInstanceOf(Error);
+    expect(reported.message).not.toContain("canary_db_pass");
+    expect(reported.stack ?? "").not.toContain("canary_db_pass");
+    expect(err.message).toContain("canary_db_pass");
+  });
+});

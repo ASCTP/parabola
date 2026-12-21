@@ -162,6 +162,21 @@ export function redactSensitiveValue(
 }
 
 /** Returns a deeply scrubbed copy of `ErrorReportContext`. */
+function redactErrorForReport(error: unknown): unknown {
+  if (typeof error === "string") {
+    return redactSensitiveString(error);
+  }
+  if (error instanceof Error) {
+    const copy = new Error(redactSensitiveString(error.message));
+    copy.name = error.name;
+    if (error.stack !== undefined) {
+      copy.stack = redactSensitiveString(error.stack);
+    }
+    return copy;
+  }
+  return error;
+}
+
 export function scrubErrorContext(
   context: ErrorReportContext,
 ): ErrorReportContext {
@@ -276,7 +291,10 @@ export function reportUnexpectedError(
 
   const scrubbed = scrubErrorContext(context);
   try {
-    const result = reporter.captureException(error, scrubbed);
+    const result = reporter.captureException(
+      redactErrorForReport(error),
+      scrubbed,
+    );
     if (
       result !== null &&
       typeof result === "object" &&
