@@ -123,9 +123,9 @@ describe("parabola CLI", () => {
     );
 
     const jsonOut = capture();
-    await expect(runMain(["nope", "--output", "json"], jsonOut.io)).resolves.toBe(
-      CLI_EXIT_CODES.USAGE,
-    );
+    await expect(
+      runMain(["nope", "--output", "json"], jsonOut.io),
+    ).resolves.toBe(CLI_EXIT_CODES.USAGE);
     expect(jsonOut.stdout.join("")).toBe("");
     expect(JSON.parse(jsonOut.stderr.join(""))).toEqual({
       error: {
