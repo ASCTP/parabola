@@ -168,7 +168,9 @@ function redactErrorForReport(error: unknown): unknown {
   }
   if (error instanceof Error) {
     const copy = new Error(redactSensitiveString(error.message));
-    copy.name = error.name;
+    if (error.name !== "Error") {
+      copy.name = error.name;
+    }
     if (error.stack !== undefined) {
       copy.stack = redactSensitiveString(error.stack);
     }
