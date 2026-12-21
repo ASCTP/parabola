@@ -1,6 +1,13 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { toHex, pad } from "viem";
 
+/** Returns true when `address` is a valid Stellar G... account or C... contract strkey. */
+export function isValidStellarAddress(address: string): boolean {
+  return (
+    StrKey.isValidEd25519PublicKey(address) || StrKey.isValidContract(address)
+  );
+}
+
 /**
  * Translates a Stellar address (G... account or C... contract strkey) into the
  * bytes32 hex format CCTP expects as a mint recipient / hook payload field.
@@ -124,6 +131,11 @@ export function formatUsdcAmount(raw: bigint, decimals: number): string {
 
 const EVM_ADDRESS_PATTERN = /^0x[a-fA-F0-9]{40}$/;
 
+/** Returns true when `address` is a valid 20-byte hex EVM address. */
+export function isValidEvmAddress(address: string): boolean {
+  return EVM_ADDRESS_PATTERN.test(address);
+}
+
 /** Pads a 20-byte EVM address (Arc) out to the 32-byte recipient format CCTP messages use. */
 export function evmAddressToBytes32(address: string): `0x${string}` {
   // address is typed `0x${string}` at every call site, but that's a compile-time
@@ -132,7 +144,7 @@ export function evmAddressToBytes32(address: string): `0x${string}` {
   // A garbage recipient here would silently become a syntactically valid but wrong
   // bytes32, and the source-chain burn would succeed toward it, funds gone. Reject
   // it before that burn is ever submitted.
-  if (!EVM_ADDRESS_PATTERN.test(address)) {
+  if (!isValidEvmAddress(address)) {
     throw new Error(`Invalid EVM address: ${address}`);
   }
   return pad(address as `0x${string}`, { size: 32 });
