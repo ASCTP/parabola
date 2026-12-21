@@ -491,8 +491,6 @@ describe("HTTP operations API", () => {
       sourceAddress: "0x1111111111111111111111111111111111111111",
       maxFee: "0.05",
       maxWait: "30",
-      arcRpcUrl: "https://arc.example/rpc",
-      stellarRpcUrl: "https://stellar.example/rpc",
     });
 
     const response = await getJson(`${address.url}/simulate?${query}`, {
@@ -516,8 +514,6 @@ describe("HTTP operations API", () => {
       options: {
         maxFee: "0.05",
         maxWait: 30,
-        arcRpcUrl: "https://arc.example/rpc",
-        stellarRpcUrl: "https://stellar.example/rpc",
       },
     });
     expect(metrics.snapshot()).toEqual(

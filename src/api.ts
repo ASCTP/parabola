@@ -202,16 +202,11 @@ function parseSimulateQuery(params: URLSearchParams): SimulateTransferParams {
   }
 
   const maxFee = optionalQueryString(params, "maxFee");
-  const arcRpcUrl = optionalQueryString(params, "arcRpcUrl");
-  const stellarRpcUrl = optionalQueryString(params, "stellarRpcUrl");
   const sourceAddress = optionalQueryString(params, "sourceAddress");
 
   const options =
-    maxFee !== undefined ||
-    maxWait !== undefined ||
-    arcRpcUrl !== undefined ||
-    stellarRpcUrl !== undefined
-      ? { maxFee, maxWait, arcRpcUrl, stellarRpcUrl }
+    maxFee !== undefined || maxWait !== undefined
+      ? { maxFee, maxWait }
       : undefined;
 
   return {
