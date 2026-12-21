@@ -33,7 +33,7 @@ export async function runRuntimeSmoke() {
   const runtime = detectRuntime();
   console.log(`Running @asctp/parabola runtime smoke on ${runtime}`);
 
-  // 1. Import every public entry point from the installed tarball.
+  // Import every public entry point from the installed tarball.
   const [
     root,
     execution,
@@ -95,7 +95,7 @@ export async function runRuntimeSmoke() {
     `  ok  imported all ${REQUIRED_ENTRY_POINTS.length} entry points`,
   );
 
-  // 2. Sign and verify a webhook payload (including tamper rejection).
+  // Sign and verify a webhook payload (including tamper rejection).
   const secret = "whsec_runtime_smoke_secret";
   const nowSec = Math.floor(Date.now() / 1_000);
   const payload = JSON.stringify({
@@ -126,7 +126,7 @@ export async function runRuntimeSmoke() {
   );
   console.log("  ok  signed and verified webhook payload");
 
-  // 3. Exercise every file-based store through CRUD operations.
+  // Exercise every file-based store through CRUD operations.
   const workDir = await mkdtemp(join(tmpdir(), "parabola-runtime-smoke-"));
   try {
     const transferStore = new execution.FileTransferStore(
@@ -213,7 +213,7 @@ export async function runRuntimeSmoke() {
     assert.equal(await deliveryStore.get("del_smoke"), undefined);
     console.log("  ok  exercised all 4 file-based stores");
 
-    // 4. Start API server and make HTTP requests.
+    // Start API server and make HTTP requests.
     const apiToken = "smoke-api-token";
     const apiServer = api.createApiServer({
       store: transferStore,
@@ -242,7 +242,7 @@ export async function runRuntimeSmoke() {
     }
     console.log("  ok  started API server and verified HTTP requests");
 
-    // 5. Start Store server and make HTTP requests.
+    // Start Store server and make HTTP requests.
     const storeToken = "smoke-store-token";
     const storeServer = api.createStoreServer({
       transferStore,

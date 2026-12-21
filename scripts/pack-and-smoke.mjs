@@ -44,7 +44,7 @@ function runCommand(command, args, cwd) {
     throw result.error;
   }
   if (result.status !== 0) {
-    process.exit(result.status ?? 1);
+    throw new Error(`${command} exited with status ${result.status ?? 1}`);
   }
 }
 
@@ -119,7 +119,7 @@ try {
         "--allow-write",
         "--allow-net",
         "--allow-env",
-        "--node-modules-dir=auto",
+        "--node-modules-dir=manual",
         smokeTarget,
       ],
       consumerDir,
