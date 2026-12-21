@@ -113,7 +113,7 @@ export function classifySqsError(error: unknown): SqsErrorClassification {
   }
 
   if (statusCode !== undefined) {
-    if (statusCode === 429 || statusCode >= 500) {
+    if (statusCode === 408 || statusCode === 429 || statusCode >= 500) {
       return { retryable: true, statusCode, reason };
     }
     if (statusCode >= 400 && statusCode < 500) {

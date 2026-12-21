@@ -204,6 +204,21 @@ describe("SqsWebhookTransport", () => {
       error: "Throttled",
     });
 
+    const timeoutTransport = new SqsWebhookTransport({
+      client: fakeClient(() => {
+        throw Object.assign(new Error("Request timeout"), {
+          name: "RequestTimeout",
+          $metadata: { httpStatusCode: 408 },
+        });
+      }).client,
+    });
+    expect(await timeoutTransport.send(makeMessage())).toEqual({
+      ok: false,
+      retryable: true,
+      statusCode: 408,
+      error: "Request timeout",
+    });
+
     const missingTransport = new SqsWebhookTransport({
       client: fakeClient(() => {
         throw Object.assign(new Error("The specified queue does not exist"), {
