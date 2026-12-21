@@ -43,6 +43,8 @@ import { defaultSettlementDependencies } from "./providers/default.js";
 import type {
   ResolveBurnParams,
   ResolvedBurn,
+  SimulateTransferParams,
+  SimulateTransferReport,
   TransferParams,
 } from "./types.js";
 export {
@@ -70,6 +72,9 @@ export interface SettlementRuntime {
     options: ReconcileTransferOptions,
   ): Promise<ReconcileTransferOutcome>;
   resolveBurn(params: ResolveBurnParams): Promise<ResolvedBurn>;
+  simulateTransfer(
+    params: SimulateTransferParams,
+  ): Promise<SimulateTransferReport>;
   indexArcBurns(options: ArcBurnIndexOptions): Promise<IndexerSummary>;
   indexArcMints(options: ArcMintIndexOptions): Promise<IndexerSummary>;
   indexStellarBurns(options: StellarBurnIndexOptions): Promise<IndexerSummary>;
@@ -80,12 +85,13 @@ export interface SettlementRuntime {
   syncStellarMints(options: StellarSyncOptions): Promise<StellarSyncResult>;
 }
 
+const defaultKernel = createSettlementKernel(defaultSettlementDependencies);
+
 export function createSettlementRuntime(
   store: TransferStore,
   options: SettlementRuntimeOptions = {},
 ): SettlementRuntime {
-  const kernel =
-    options.kernel ?? createSettlementKernel(defaultSettlementDependencies);
+  const kernel = options.kernel ?? defaultKernel;
   const errorReporter = options.errorReporter ?? noopErrorReporter;
 
   const capture = async <T>(
@@ -120,6 +126,11 @@ export function createSettlementRuntime(
       return capture("resolveBurn", undefined, () =>
         kernel.resolveBurn(params),
       );
+    },
+    simulateTransfer(params) {
+      return kernel.simulateTransfer
+        ? kernel.simulateTransfer(params)
+        : defaultKernel.simulateTransfer(params);
     },
     indexArcBurns(indexOptions) {
       return capture("indexArcBurns", undefined, () =>

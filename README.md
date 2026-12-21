@@ -39,7 +39,7 @@ Interactive mode prompts for the template (`backend`, `next`, `worker`), store (
 
 ## Choosing a network
 
-Every entry point (`transfer`, `estimateFee`, `completeMint`, `checkStellarRecipientReady`) accepts an optional `network` parameter: `"mainnet"` or `"testnet"`. It defaults to `"mainnet"`.
+Every entry point (`transfer`, `simulateTransfer`, `estimateFee`, `completeMint`, `checkStellarRecipientReady`) accepts an optional `network` parameter: `"mainnet"` or `"testnet"`. It defaults to `"mainnet"`.
 
 Mainnet moves real USDC and spends real Arc gas on every transfer. A caller that does not pass `network` transacts on mainnet. Pass `network: "testnet"` to run against Arc and Stellar testnet with faucet funds (fund via [faucet.circle.com](https://faucet.circle.com)) during development.
 
@@ -162,6 +162,54 @@ const estimate = await estimateFee({
 console.log(estimate);
 // { protocolFee: "0.01", estimatedDurationSeconds: 15, transferMode: "fast" }
 ```
+
+## Pre-flight simulation (`simulateTransfer`)
+
+`simulateTransfer()` runs every pre-flight check for a transfer and reports whether it will work and what it will cost, without calling any signing method or broadcasting any transaction. It accepts the same parameters as `transfer()` (or `sourceAddress` when simulating without a signer, as the CLI and HTTP API do):
+
+```typescript
+import { simulateTransfer } from "@asctp/parabola";
+
+const report = await simulateTransfer({
+  from: "arc",
+  to: "stellar",
+  amount: "10.50",
+  recipient: "GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI",
+  speed: "fast",
+  network: "testnet",
+  signer: arcSigner,
+  options: { maxFee: "0.05", destinationSigner },
+});
+```
+
+### Report shape
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `ok` | `boolean` | `true` when no check has status `"fail"`. `"unknown"` checks do not mark `ok` false. |
+| `from` | `"arc" \| "stellar"` | Source chain |
+| `to` | `"arc" \| "stellar"` | Destination chain |
+| `network` | `"mainnet" \| "testnet"` | Target deployment |
+| `amount` | `string` | Requested whole-USDC transfer amount |
+| `recipient` | `string` | Destination recipient address |
+| `transferMode` | `"fast" \| "standard" \| null` | Resolved mode after applying `maxFee` and `maxWait` fallback, or `null` when unknown |
+| `fee` | `string \| null` | Quoted protocol fee in whole USDC (`"0"` for standard), or `null` when unknown |
+| `minFinalityThreshold` | `number \| null` | CCTP finality threshold (`1000` for fast, `2000` for standard), or `null` when unknown |
+| `approvalNeeded` | `boolean \| null` | Whether an on-chain USDC `approve` transaction will be needed before burning, or `null` when unknown |
+| `singleCallCompletion` | `boolean` | `true` when a valid `options.destinationSigner` is supplied so `transfer()` can finish minting in one call |
+| `checks` | `SimulationCheck[]` | Ordered list of `{ name, status, reason }` entries |
+
+Each entry in `checks` yields `"pass"`, `"fail"`, or `"unknown"` (used when the check cannot be performed with the supplied options, such as `source_balance` when neither `signer` nor `sourceAddress` was given) with a human-readable `reason`:
+
+| Check name | What it checks |
+| --- | --- |
+| `route` | Source and destination chains differ and both adapters are registered |
+| `iris` | Circle Iris API reachability for `network` |
+| `fee` | Amount and `maxFee` validity, fast-fee quote, and finality mode fallback |
+| `source_balance` | Source USDC balance against `amount + fee` |
+| `allowance` | Source USDC allowance for the CCTP messenger and whether approval is needed |
+| `destination_recipient` | Recipient address validity and destination readiness (account existence and USDC trustline on Stellar) |
+| `destination_signer` | Whether a valid `options.destinationSigner` is present for single-call completion |
 
 ## How it works
 
@@ -375,6 +423,7 @@ await api.listen();
 
 | Route | Method | Purpose |
 | --- | --- | --- |
+| `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
 | `/transfers/:idempotencyKey/reconcile` | `POST` | Apply `burnTxHash`, `attestationHash`, or `mintTxHash` evidence |
@@ -389,6 +438,7 @@ The CLI is published as the `parabola` bin:
 parabola list --store-dir .parabola/transfers
 parabola reconcile --key order-123 --mint-tx 0x...
 parabola resolve --from arc --burn-tx 0x...
+parabola simulate --from arc --to stellar --amount 10 --recipient GBZX... --speed fast --source-address 0x...
 parabola sync --arc-start-block 1000000 --arc-confirmations 12
 parabola sync --stellar-start-ledger 500000 --watch --interval 15000
 parabola serve --token "$PARABOLA_API_TOKEN" --port 8787
