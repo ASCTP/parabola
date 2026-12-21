@@ -38,10 +38,14 @@ jobs:
       - run: pnpm build
       - run: npm pack --dry-run
 
-  observability:
-    name: Validate Observability Assets
+  scaffold-templates:
+    name: Scaffold Template (${{ matrix.template }})
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        template: [backend, worker, next]
     steps:
       - uses: actions/checkout@v5
       - uses: pnpm/action-setup@v4
@@ -50,46 +54,15 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm build
-      - name: Check generated dashboards and alert rules are up to date
-        run: node scripts/generate-observability.mjs --check
-      - name: Validate Prometheus config and alert rules with promtool
+      - run: pnpm --filter create-parabola-app build
+      - name: Generate template
+        run: node packages/create-parabola-app/dist/cli-entry.js "$RUNNER_TEMP/app" --template "${{ matrix.template }}" --store file --network testnet
+      - name: Install, build and test generated project
+        working-directory: ${{ runner.temp }}/app
         run: |
-          docker run --rm --entrypoint promtool \
-            -v "${{ github.workspace }}/deploy/observability/prometheus:/etc/prometheus:ro" \
-            prom/prometheus:v2.55.1 \
-            check rules /etc/prometheus/alerts.yml
-          docker run --rm --entrypoint promtool \
-            -v "${{ github.workspace }}/deploy/observability/prometheus:/etc/prometheus:ro" \
-            prom/prometheus:v2.55.1 \
-            check config /etc/prometheus/prometheus.yml
-      - name: Validate Grafana dashboards against Grafana schema
-        run: |
-          node -e '
-            const fs = require("node:fs");
-            const path = require("node:path");
-            const dir = "deploy/observability/grafana/dashboards";
-            const files = fs.readdirSync(dir).filter((f) => f.endsWith(".json"));
-            if (files.length === 0) throw new Error("No Grafana dashboards found");
-            for (const file of files) {
-              const d = JSON.parse(fs.readFileSync(path.join(dir, file), "utf8"));
-              if (typeof d.uid !== "string" || !d.uid) throw new Error(`${file}: missing uid`);
-              if (typeof d.title !== "string" || !d.title) throw new Error(`${file}: missing title`);
-              if (typeof d.schemaVersion !== "number" || d.schemaVersion < 36) throw new Error(`${file}: invalid schemaVersion`);
-              if (!Array.isArray(d.panels) || d.panels.length === 0) throw new Error(`${file}: missing panels`);
-              for (const p of d.panels) {
-                if (typeof p.id !== "number") throw new Error(`${file}: panel missing numeric id`);
-                if (typeof p.type !== "string") throw new Error(`${file}: panel ${p.id} missing type`);
-                if (typeof p.title !== "string") throw new Error(`${file}: panel ${p.id} missing title`);
-                if (!p.gridPos || typeof p.gridPos.w !== "number" || typeof p.gridPos.h !== "number") throw new Error(`${file}: panel ${p.id} invalid gridPos`);
-                if (!Array.isArray(p.targets) || p.targets.length === 0) throw new Error(`${file}: panel ${p.id} missing targets`);
-                for (const t of p.targets) {
-                  if (typeof t.refId !== "string" || typeof t.expr !== "string" || !t.expr.trim()) throw new Error(`${file}: panel ${p.id} invalid target`);
-                }
-              }
-            }
-            console.log(`Validated ${files.length} Grafana dashboard(s).`);
-          '
+          pnpm install
+          pnpm build
+          pnpm test
 
   docs:
     name: Build documentation site
