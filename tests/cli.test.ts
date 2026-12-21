@@ -136,9 +136,9 @@ describe("parabola CLI", () => {
     });
 
     const ndjsonOut = capture();
-    await expect(runMain(["nope", "--output=ndjson"], ndjsonOut.io)).resolves.toBe(
-      CLI_EXIT_CODES.USAGE,
-    );
+    await expect(
+      runMain(["nope", "--output=ndjson"], ndjsonOut.io),
+    ).resolves.toBe(CLI_EXIT_CODES.USAGE);
     expect(ndjsonOut.stdout.join("")).toBe("");
     const lines = ndjsonOut.stderr.join("").trim().split("\n");
     expect(lines).toHaveLength(1);
@@ -153,9 +153,9 @@ describe("parabola CLI", () => {
 
   it("rejects invalid --output values and conflicting --json / --output", async () => {
     const invalid = capture();
-    await expect(runMain(["list", "--output", "yaml"], invalid.io)).resolves.toBe(
-      CLI_EXIT_CODES.USAGE,
-    );
+    await expect(
+      runMain(["list", "--output", "yaml"], invalid.io),
+    ).resolves.toBe(CLI_EXIT_CODES.USAGE);
     expect(invalid.stderr.join("")).toContain(
       "--output must be table, json, or ndjson",
     );
@@ -1064,6 +1064,8 @@ describe("legacy exit codes", () => {
     const out = capture();
     await expect(main(["nope"], out.io)).resolves.toBe(CLI_EXIT_CODES.ERROR);
     const structured = capture();
-    await expect(main(["nope", STRUCTURED], structured.io)).resolves.toBe(CLI_EXIT_CODES.USAGE);
+    await expect(main(["nope", STRUCTURED], structured.io)).resolves.toBe(
+      CLI_EXIT_CODES.USAGE,
+    );
   });
 });
