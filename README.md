@@ -27,6 +27,16 @@ import { Keypair } from "@asctp/parabola";
 
 Two copies of `@stellar/stellar-sdk` at different versions produce structurally similar but distinct `Keypair` types. TypeScript will not reconcile them, and the mismatch surfaces only in the signing path at runtime.
 
+## Creating a new project
+
+`create-parabola-app` scaffolds a working Parabola project from a template:
+
+```bash
+npx create-parabola-app my-app --template backend --store file --network testnet
+```
+
+Interactive mode prompts for the template (`backend`, `next`, `worker`), store (`file`, `postgres`), and network (`testnet`, `mainnet`). Pass `--template`, `--store`, and `--network` (plus `--yes`) to run without prompts. Generated projects include a configuration file, `.env.example` with no secrets, a `Dockerfile`, scripts, tests, and a README, and default to testnet.
+
 ## Choosing a network
 
 Every entry point (`transfer`, `simulateTransfer`, `estimateFee`, `completeMint`, `checkStellarRecipientReady`) accepts an optional `network` parameter: `"mainnet"` or `"testnet"`. It defaults to `"mainnet"`.
