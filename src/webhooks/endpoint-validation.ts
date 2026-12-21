@@ -2,81 +2,35 @@ import { isIP } from "node:net";
 import type { WebhookEndpoint } from "./contracts.js";
 import { WebhookConfigurationError } from "./errors.js";
 
-export interface WebhookEndpointValidationOptions {
-  allowUnsafeUrls?: boolean;
-}
+const SQS_HOST_PATTERN =
+  /^sqs\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com(?:\.cn)?$/i;
+const SQS_PATH_PATTERN = /^\/\d{12}\/[a-zA-Z0-9_-]{1,80}(?:\.fifo)?$/;
 
-function isPrivateIpv4(ip: string): boolean {
-  const parts = ip.split(".").map(Number);
-  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part))) {
-    return true;
-  }
-  const [a, b] = parts as [number, number, number, number];
-  if (a === 0 || a === 10 || a === 127) {
-    return true;
-  }
-  if (a === 169 && b === 254) {
-    return true;
-  }
-  if (a === 172 && b >= 16 && b <= 31) {
-    return true;
-  }
-  if (a === 192 && b === 168) {
-    return true;
-  }
-  if (a === 100 && b >= 64 && b <= 127) {
-    return true;
-  }
-  return false;
-}
-
-function isPrivateIpv6(raw: string): boolean {
-  const ip = raw.toLowerCase().replace(/^\[|\]$/g, "");
-  if (ip === "::" || ip === "::1") {
-    return true;
-  }
-  if (ip.startsWith("fc") || ip.startsWith("fd") || ip.startsWith("fe80:")) {
-    return true;
-  }
-  const mappedV4 = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
-  if (mappedV4) {
-    return isPrivateIpv4(mappedV4[1] as string);
-  }
-  const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
-  if (mappedHex) {
-    const high = Number.parseInt(mappedHex[1] as string, 16);
-    const low = Number.parseInt(mappedHex[2] as string, 16);
-    return isPrivateIpv4(
-      `${(high >> 8) & 0xff}.${high & 0xff}.${(low >> 8) & 0xff}.${low & 0xff}`,
+export function assertSqsQueueUrl(queueUrl: string, endpointId?: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(queueUrl);
+  } catch {
+    throw new WebhookConfigurationError(
+      `Invalid SQS queue URL: ${JSON.stringify(queueUrl)}`,
+      endpointId,
     );
   }
-  return false;
-}
-
-function isUnsafeHost(hostname: string): boolean {
-  const normalized = hostname.toLowerCase().replace(/^\[|\]$/g, "");
   if (
-    normalized === "localhost" ||
-    normalized.endsWith(".localhost") ||
-    normalized.endsWith(".local") ||
-    normalized.endsWith(".internal")
+    parsed.protocol !== "https:" ||
+    !SQS_HOST_PATTERN.test(parsed.hostname) ||
+    !SQS_PATH_PATTERN.test(parsed.pathname) ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
   ) {
-    return true;
+    throw new WebhookConfigurationError(
+      `Invalid SQS queue URL: ${JSON.stringify(queueUrl)}`,
+      endpointId,
+    );
   }
-  const ipVersion = isIP(normalized);
-  if (ipVersion === 4) {
-    return isPrivateIpv4(normalized);
-  }
-  if (ipVersion === 6) {
-    return isPrivateIpv6(normalized);
-  }
-  return false;
 }
 
-export function assertWebhookEndpoint(
-  endpoint: WebhookEndpoint,
-  options: WebhookEndpointValidationOptions = {},
-): void {
+export function assertWebhookEndpoint(endpoint: WebhookEndpoint): void {
   if (endpoint.id.trim() === "") {
     throw new WebhookConfigurationError(
       "Webhook endpoint id must not be empty",
@@ -87,6 +41,9 @@ export function assertWebhookEndpoint(
       "Webhook endpoint secret must not be empty",
       endpoint.id,
     );
+  }
+  if (endpoint.queueUrl !== undefined) {
+    assertSqsQueueUrl(endpoint.queueUrl, endpoint.id);
   }
   let url: URL;
   try {
