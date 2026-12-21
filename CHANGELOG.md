@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Amazon SQS webhook delivery transport (`SqsWebhookTransport`, `SqsClientLike`, `classifySqsError()`, `isFifoQueueUrl()`, `assertSqsQueueUrl()`, and `WebhookTransport` contracts) in `@asctp/parabola/webhooks` with zero added dependencies, SQS message attribute encoding, FIFO deduplication/group IDs, retryable vs terminal AWS error classification, queue URL validation, and receiver-side verification docs (`docs/SQS_WEBHOOKS.md`).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed
