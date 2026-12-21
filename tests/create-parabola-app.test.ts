@@ -145,7 +145,7 @@ describe("renderTemplate", () => {
           expect(map.get("package.json")).toContain(
             '"@asctp/parabola": "^0.5.0"',
           );
-          expect(map.get("package.json")).toContain('"viem": "^2.21.0"');
+          expect(map.get("package.json")).toContain('"viem": "2.55.2"');
           expect(map.get("parabola.config.ts")).toContain(
             `template: "${template}"`,
           );

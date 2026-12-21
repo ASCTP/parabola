@@ -1,5 +1,5 @@
 export const PARABOLA_VERSION = "^0.5.0";
-export const VIEM_VERSION = "^2.21.0";
+export const VIEM_VERSION = "2.55.2";
 export const STELLAR_SDK_VERSION = "^17.4.0";
 export const FREIGHTER_VERSION = "^6.0.1";
 export const NEXT_VERSION = "^15.1.0";
