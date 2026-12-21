@@ -32,6 +32,11 @@ import {
 import type { SettlementRuntime } from "../src/runtime.js";
 import type { WorkerCycleResult } from "../src/worker.js";
 
+const STRUCTURED = "--structured-exit-codes";
+function runMain(argv: string[], io: CliIo): Promise<number> {
+  return main(argv.length > 0 ? [...argv, STRUCTURED] : argv, io);
+}
+
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
 
 let directory: string;
@@ -93,7 +98,7 @@ describe("parabola CLI", () => {
   it("prints usage with no command", async () => {
     const output = capture();
 
-    await expect(main([], output.io)).resolves.toBe(CLI_EXIT_CODES.OK);
+    await expect(runMain([], output.io)).resolves.toBe(CLI_EXIT_CODES.OK);
     expect(output.stdout.join("")).toContain("Usage: parabola");
     expect(output.stdout.join("")).toContain("--output <table|json|ndjson>");
     expect(output.stderr.join("")).toBe("");
@@ -102,14 +107,14 @@ describe("parabola CLI", () => {
   it("prints usage for the help command", async () => {
     const output = capture();
 
-    await expect(main(["help"], output.io)).resolves.toBe(CLI_EXIT_CODES.OK);
+    await expect(runMain(["help"], output.io)).resolves.toBe(CLI_EXIT_CODES.OK);
     expect(output.stdout.join("")).toContain("Commands:");
     expect(output.stdout.join("")).toContain("Exit codes:");
   });
 
   it("rejects an unknown command with usage exit code and structured error", async () => {
     const tableOut = capture();
-    await expect(main(["nope"], tableOut.io)).resolves.toBe(
+    await expect(runMain(["nope"], tableOut.io)).resolves.toBe(
       CLI_EXIT_CODES.USAGE,
     );
     expect(tableOut.stdout.join("")).toBe("");
@@ -118,7 +123,7 @@ describe("parabola CLI", () => {
     );
 
     const jsonOut = capture();
-    await expect(main(["nope", "--output", "json"], jsonOut.io)).resolves.toBe(
+    await expect(runMain(["nope", "--output", "json"], jsonOut.io)).resolves.toBe(
       CLI_EXIT_CODES.USAGE,
     );
     expect(jsonOut.stdout.join("")).toBe("");
@@ -131,7 +136,7 @@ describe("parabola CLI", () => {
     });
 
     const ndjsonOut = capture();
-    await expect(main(["nope", "--output=ndjson"], ndjsonOut.io)).resolves.toBe(
+    await expect(runMain(["nope", "--output=ndjson"], ndjsonOut.io)).resolves.toBe(
       CLI_EXIT_CODES.USAGE,
     );
     expect(ndjsonOut.stdout.join("")).toBe("");
@@ -148,7 +153,7 @@ describe("parabola CLI", () => {
 
   it("rejects invalid --output values and conflicting --json / --output", async () => {
     const invalid = capture();
-    await expect(main(["list", "--output", "yaml"], invalid.io)).resolves.toBe(
+    await expect(runMain(["list", "--output", "yaml"], invalid.io)).resolves.toBe(
       CLI_EXIT_CODES.USAGE,
     );
     expect(invalid.stderr.join("")).toContain(
@@ -157,7 +162,7 @@ describe("parabola CLI", () => {
 
     const conflict = capture();
     await expect(
-      main(["list", "--json", "--output", "table"], conflict.io),
+      runMain(["list", "--json", "--output", "table"], conflict.io),
     ).resolves.toBe(CLI_EXIT_CODES.USAGE);
     expect(conflict.stdout.join("")).toBe("");
     expect(JSON.parse(conflict.stderr.join(""))).toMatchObject({
@@ -172,13 +177,13 @@ describe("parabola CLI", () => {
     it("renders table, json, --json alias, and ndjson formats", async () => {
       const empty = capture();
       await expect(
-        main(["list", "--store-dir", directory], empty.io),
+        runMain(["list", "--store-dir", directory], empty.io),
       ).resolves.toBe(CLI_EXIT_CODES.OK);
       expect(empty.stdout.join("")).toContain("No transfers.");
 
       const emptyNdjson = capture();
       await expect(
-        main(
+        runMain(
           ["list", "--store-dir", directory, "--output", "ndjson"],
           emptyNdjson.io,
         ),
@@ -191,7 +196,7 @@ describe("parabola CLI", () => {
 
       const tableOut = capture();
       await expect(
-        main(
+        runMain(
           ["list", "--store-dir", directory, "--output", "table"],
           tableOut.io,
         ),
@@ -203,7 +208,7 @@ describe("parabola CLI", () => {
 
       const jsonOut = capture();
       await expect(
-        main(
+        runMain(
           ["list", "--store-dir", directory, "--output", "json"],
           jsonOut.io,
         ),
@@ -216,13 +221,13 @@ describe("parabola CLI", () => {
 
       const aliasOut = capture();
       await expect(
-        main(["list", "--store-dir", directory, "--json"], aliasOut.io),
+        runMain(["list", "--store-dir", directory, "--json"], aliasOut.io),
       ).resolves.toBe(CLI_EXIT_CODES.OK);
       expect(JSON.parse(aliasOut.stdout.join(""))).toEqual(parsedJson);
 
       const ndjsonOut = capture();
       await expect(
-        main(
+        runMain(
           ["list", "--store-dir", directory, "--output", "ndjson"],
           ndjsonOut.io,
         ),
@@ -240,12 +245,12 @@ describe("parabola CLI", () => {
     it("returns usage exit code for unknown options and unexpected positionals", async () => {
       const bogus = capture();
       await expect(
-        main(["list", "--store-dir", directory, "--bogus"], bogus.io),
+        runMain(["list", "--store-dir", directory, "--bogus"], bogus.io),
       ).resolves.toBe(CLI_EXIT_CODES.USAGE);
       expect(bogus.stderr.join("")).toContain("Unknown option: --bogus");
 
       const positional = capture();
-      await expect(main(["list", "extra"], positional.io)).resolves.toBe(
+      await expect(runMain(["list", "extra"], positional.io)).resolves.toBe(
         CLI_EXIT_CODES.USAGE,
       );
       expect(positional.stderr.join("")).toContain(
@@ -263,7 +268,7 @@ describe("parabola CLI", () => {
 
       const tableOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "reconcile",
             "--store-dir",
@@ -286,7 +291,7 @@ describe("parabola CLI", () => {
 
       const jsonOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "reconcile",
             "--store-dir",
@@ -312,7 +317,7 @@ describe("parabola CLI", () => {
 
       const ndjsonOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "reconcile",
             "--store-dir",
@@ -342,7 +347,7 @@ describe("parabola CLI", () => {
     it("returns usage, not-found, and conflict exit codes", async () => {
       const usageOut = capture();
       await expect(
-        main(
+        runMain(
           ["reconcile", "--store-dir", directory, "--key", "order-1"],
           usageOut.io,
         ),
@@ -351,7 +356,7 @@ describe("parabola CLI", () => {
 
       const notFoundOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "reconcile",
             "--store-dir",
@@ -385,7 +390,7 @@ describe("parabola CLI", () => {
       );
       const conflictOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "reconcile",
             "--store-dir",
@@ -433,7 +438,7 @@ describe("parabola CLI", () => {
     it("renders table, json, and ndjson formats on success", async () => {
       const tableOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "resolve",
             "--from",
@@ -456,7 +461,7 @@ describe("parabola CLI", () => {
 
       const jsonOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "resolve",
             "--from",
@@ -479,7 +484,7 @@ describe("parabola CLI", () => {
 
       const ndjsonOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "resolve",
             "--from",
@@ -504,7 +509,7 @@ describe("parabola CLI", () => {
     it("returns usage and upstream exit codes", async () => {
       const missingBurn = capture();
       await expect(
-        main(["resolve", "--from", "arc"], missingBurn.io),
+        runMain(["resolve", "--from", "arc"], missingBurn.io),
       ).resolves.toBe(CLI_EXIT_CODES.USAGE);
       expect(missingBurn.stderr.join("")).toContain(
         "Missing required option --burn-tx",
@@ -512,7 +517,7 @@ describe("parabola CLI", () => {
 
       const badFrom = capture();
       await expect(
-        main(
+        runMain(
           ["resolve", "--from", "solana", "--burn-tx", "burn-1"],
           badFrom.io,
         ),
@@ -523,7 +528,7 @@ describe("parabola CLI", () => {
 
       const upstreamOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "resolve",
             "--from",
@@ -583,7 +588,7 @@ describe("parabola CLI", () => {
 
       const tableOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "sync",
             "--store-dir",
@@ -604,7 +609,7 @@ describe("parabola CLI", () => {
 
       const jsonOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "sync",
             "--store-dir",
@@ -624,7 +629,7 @@ describe("parabola CLI", () => {
 
       const ndjsonOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "sync",
             "--store-dir",
@@ -661,7 +666,7 @@ describe("parabola CLI", () => {
 
       const partialOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "sync",
             "--store-dir",
@@ -699,7 +704,7 @@ describe("parabola CLI", () => {
       };
       const failedOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "sync",
             "--store-dir",
@@ -729,7 +734,7 @@ describe("parabola CLI", () => {
 
       const watchOut = capture();
       await expect(
-        main(
+        runMain(
           [
             "sync",
             "--store-dir",
@@ -755,7 +760,7 @@ describe("parabola CLI", () => {
     it("returns usage exit code for missing start position, bad network, or disabled streams", async () => {
       const missingStart = capture();
       await expect(
-        main(
+        runMain(
           ["sync", "--store-dir", directory, "--cursor-dir", cursorDirectory],
           missingStart.io,
         ),
@@ -766,7 +771,7 @@ describe("parabola CLI", () => {
 
       const badNetwork = capture();
       await expect(
-        main(
+        runMain(
           [
             "sync",
             "--store-dir",
@@ -787,7 +792,7 @@ describe("parabola CLI", () => {
 
       const allDisabled = capture();
       await expect(
-        main(
+        runMain(
           [
             "sync",
             "--store-dir",
@@ -812,7 +817,7 @@ describe("parabola CLI", () => {
     it("runs the store server in table, json, and ndjson modes until a signal arrives", async () => {
       for (const format of ["table", "json", "ndjson"] as const) {
         const { io, stdout, stderr } = capture();
-        const running = main(
+        const running = runMain(
           [
             "store",
             "--store-dir",
@@ -862,7 +867,7 @@ describe("parabola CLI", () => {
 
     it("rejects unknown store options with usage exit code", async () => {
       const { io, stderr } = capture();
-      await expect(main(["store", "--bogus", "1"], io)).resolves.toBe(
+      await expect(runMain(["store", "--bogus", "1"], io)).resolves.toBe(
         CLI_EXIT_CODES.USAGE,
       );
       expect(stderr.join("")).toContain("Unknown option: --bogus");
@@ -873,7 +878,7 @@ describe("parabola CLI", () => {
     it("runs the HTTP API in table, json, and ndjson modes until a signal arrives", async () => {
       for (const format of ["table", "json", "ndjson"] as const) {
         const { io, stdout, stderr } = capture();
-        const running = main(
+        const running = runMain(
           [
             "serve",
             "--store-dir",
@@ -932,7 +937,7 @@ describe("parabola CLI", () => {
 
     it("rejects unknown serve options with usage exit code", async () => {
       const { io, stderr } = capture();
-      await expect(main(["serve", "--bogus", "1"], io)).resolves.toBe(
+      await expect(runMain(["serve", "--bogus", "1"], io)).resolves.toBe(
         CLI_EXIT_CODES.USAGE,
       );
       expect(stderr.join("")).toContain("Unknown option: --bogus");
@@ -1051,5 +1056,14 @@ describe("parabola CLI", () => {
         payload: { code: "INTERNAL_ERROR", message: "unexpected string" },
       });
     });
+  });
+});
+
+describe("legacy exit codes", () => {
+  it("returns 1 for errors unless the structured flag is set", async () => {
+    const out = capture();
+    await expect(main(["nope"], out.io)).resolves.toBe(CLI_EXIT_CODES.ERROR);
+    const structured = capture();
+    await expect(main(["nope", STRUCTURED], structured.io)).resolves.toBe(CLI_EXIT_CODES.USAGE);
   });
 });

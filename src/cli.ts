@@ -59,6 +59,7 @@ Common options:
   --network <name>              mainnet or testnet (default: mainnet)
   --output <table|json|ndjson>  Output format (default: table)
   --json                        Alias for --output json
+  --structured-exit-codes       Use the structured exit codes (0 ok, 2 usage, 3 not found, 4 conflict, 5 upstream, 6 partial)
 
 reconcile:
   --key <idempotencyKey>  Required
@@ -706,10 +707,29 @@ async function runUntilSignal(
   return CLI_EXIT_CODES.OK;
 }
 
+const STRUCTURED_EXIT_CODES_FLAG = "--structured-exit-codes";
+
 export async function main(
   argv: string[],
   io: CliIo = { stdout: process.stdout, stderr: process.stderr },
   deps: CliDependencies = {},
+): Promise<number> {
+  const structured = argv.includes(STRUCTURED_EXIT_CODES_FLAG);
+  const code = await runCli(
+    argv.filter((arg) => arg !== STRUCTURED_EXIT_CODES_FLAG),
+    io,
+    deps,
+  );
+  if (structured || code === CLI_EXIT_CODES.OK) {
+    return code;
+  }
+  return CLI_EXIT_CODES.ERROR;
+}
+
+async function runCli(
+  argv: string[],
+  io: CliIo,
+  deps: CliDependencies,
 ): Promise<number> {
   const [command, ...rest] = argv;
   let format: CliOutputFormat = bestEffortOutputFormat(rest);
