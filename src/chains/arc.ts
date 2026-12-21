@@ -91,6 +91,23 @@ const erc20Abi = [
     ],
     outputs: [{ name: "", type: "bool" }],
   },
+  {
+    type: "function",
+    name: "balanceOf",
+    stateMutability: "view",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "allowance",
+    stateMutability: "view",
+    inputs: [
+      { name: "owner", type: "address" },
+      { name: "spender", type: "address" },
+    ],
+    outputs: [{ name: "", type: "uint256" }],
+  },
 ] as const;
 
 /**
@@ -136,6 +153,36 @@ async function writeAndWait(
     throw new SubmissionTimeoutError(message, hash);
   }
   return hash;
+}
+
+/** Reads an address's ERC-20 USDC balance (6-decimal subunits) on Arc without signing. */
+export async function getArcUsdcBalance(
+  address: string,
+  network: Network = "mainnet",
+  rpcUrl?: string,
+): Promise<bigint> {
+  const arc = arcConfig(network);
+  return publicClient(network, rpcUrl).readContract({
+    address: arc.usdc as Hex,
+    abi: erc20Abi,
+    functionName: "balanceOf",
+    args: [address as Hex],
+  });
+}
+
+/** Reads an owner's ERC-20 USDC allowance granted to TokenMessengerV2 on Arc without signing. */
+export async function getArcUsdcAllowance(
+  owner: string,
+  network: Network = "mainnet",
+  rpcUrl?: string,
+): Promise<bigint> {
+  const arc = arcConfig(network);
+  return publicClient(network, rpcUrl).readContract({
+    address: arc.usdc as Hex,
+    abi: erc20Abi,
+    functionName: "allowance",
+    args: [owner as Hex, arc.tokenMessengerV2 as Hex],
+  });
 }
 
 /** Approves the TokenMessengerV2 contract to spend USDC on the signer's behalf. */

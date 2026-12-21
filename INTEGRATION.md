@@ -241,4 +241,36 @@ ready to sign -> Pattern A is simpler, one fewer moving part. Nothing stops a si
 from using both for different flows (e.g. Pattern A for automated payouts, Pattern B for
 user-initiated transfers).
 
+## Error reporting and context scrubbing
+
+Pass an `errorReporter` (`ErrorReporter` from `@asctp/parabola/observability`) to `createSettlementRuntime`, `createIndexerWorker`, `createApiServer`, `createStoreServer`, or `WebhookDispatcher` to forward unexpected exceptions without leaking secrets. Expected typed errors (such as `TransferConflictError`, `TransferNotFoundError`, or `AttestationNotReadyError`) are not reported; unexpected exceptions and persistence/state-machine failures are reported once with scrubbed `transferKey`, `component`, `phase`, and `traceId` context.
+
+Example Sentry-style adapter:
+
+```typescript
+import type { ErrorReporter } from "@asctp/parabola/observability";
+
+export function createSentryErrorReporter(sentry: {
+  captureException(
+    error: unknown,
+    hint?: { tags?: Record<string, string>; extra?: Record<string, unknown> },
+  ): void;
+}): ErrorReporter {
+  return {
+    captureException(error, context) {
+      const tags: Record<string, string> = { component: context.component };
+      if (context.phase) tags.phase = context.phase;
+      if (context.traceId) tags.trace_id = context.traceId;
+      sentry.captureException(error, {
+        tags,
+        extra: {
+          transferKey: context.transferKey,
+          ...context.extra,
+        },
+      });
+    },
+  };
+}
+```
+
 If Parabola is useful to you, consider starring the [ASCTP/parabola](https://github.com/ASCTP/parabola) repository.

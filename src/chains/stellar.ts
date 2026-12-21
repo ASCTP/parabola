@@ -211,6 +211,67 @@ export async function checkStellarRecipientReady(
   return { exists: true, hasTrustline: true, ready: true };
 }
 
+/**
+ * Reads a Stellar account's USDC balance (7-decimal subunits) via Soroban simulation
+ * without signing or submitting a transaction. Throws if the account does not exist
+ * on-ledger or lacks a USDC trustline.
+ */
+export async function getStellarUsdcBalance(
+  address: string,
+  network: Network = "mainnet",
+  rpcUrl?: string,
+): Promise<bigint> {
+  const stellar = stellarConfig(network);
+  const server = getServer(network, rpcUrl);
+
+  let account: Awaited<ReturnType<typeof server.getAccount>>;
+  try {
+    account = await server.getAccount(address);
+  } catch {
+    throw new Error(
+      `Stellar account ${address} does not exist yet. It must be funded with at least the minimum XLM reserve.`,
+    );
+  }
+
+  const contract = new Contract(stellar.usdc);
+  const tx = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: stellar.networkPassphrase,
+  })
+    .addOperation(
+      contract.call("balance", Address.fromString(address).toScVal()),
+    )
+    .setTimeout(30)
+    .build();
+
+  const sim = await server.simulateTransaction(tx);
+  if (rpc.Api.isSimulationError(sim)) {
+    if (sim.error.includes(MISSING_TRUSTLINE_MESSAGE)) {
+      throw new Error(
+        `Stellar account ${address} exists but has no USDC trustline.`,
+      );
+    }
+    throw new Error(`Failed to read Stellar USDC balance: ${sim.error}`);
+  }
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) {
+    return 0n;
+  }
+  return BigInt(scValToNative(sim.result.retval));
+}
+
+/**
+ * Reads an owner's Stellar USDC allowance granted to TokenMessengerMinter (7-decimal
+ * subunits) via Soroban simulation without signing or submitting a transaction.
+ */
+export async function getStellarUsdcAllowance(
+  owner: string,
+  network: Network = "mainnet",
+  rpcUrl?: string,
+): Promise<bigint> {
+  const stellar = stellarConfig(network);
+  return getUsdcAllowance(owner, stellar.tokenMessengerMinter, network, rpcUrl);
+}
+
 async function getUsdcAllowance(
   owner: string,
   spender: string,

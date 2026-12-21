@@ -4,6 +4,10 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import {
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
@@ -33,28 +37,12 @@ import {
 import type { SettlementLogger, SettlementMetrics } from "./observability.js";
 import { buildOpenApiDocument, type OpenApiDocument } from "./openapi.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
-import type { Network } from "./types.js";
 import type {
-  WebhookDeliveryStore,
-  WebhookEndpoint,
-  WebhookEndpointStore,
-  WebhookFetch,
-} from "./webhooks/contracts.js";
-import { WebhookDispatcher } from "./webhooks/dispatcher.js";
-import { WebhookEndpointManager } from "./webhooks/endpoint-manager.js";
-import {
-  InvalidWebhookEventError,
-  WebhookConfigurationError,
-  WebhookDeliveryNotFoundError,
-  WebhookDeliveryStateError,
-  WebhookEndpointConflictError,
-  WebhookEndpointNotFoundError,
-} from "./webhooks/errors.js";
-import {
-  generateWebhookSecret,
-  maskWebhookEndpoint,
-  sendWebhookTestEvent,
-} from "./webhooks/test-event.js";
+  ChainId,
+  Network,
+  SimulateTransferParams,
+  TransferSpeed,
+} from "./types.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -70,7 +58,8 @@ export type ApiRuntime = Pick<
   | "syncArcMints"
   | "syncStellarBurns"
   | "syncStellarMints"
->;
+> &
+  Partial<Pick<SettlementRuntime, "simulateTransfer">>;
 
 export type ApiScope =
   | "*"
@@ -118,7 +107,7 @@ export interface ApiServerOptions {
   tokens?: readonly ApiTokenConfig[];
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
-  logger?: SettlementLogger;
+  errorReporter?: ErrorReporter;
   onRequest?: (event: ApiRequestEvent) => void;
   onAudit?: (entry: AuditEntry) => void;
 }
@@ -189,13 +178,7 @@ function methodNotAllowed(response: ServerResponse): void {
 }
 
 function routeFor(path: string): string {
-  if (
-    path === "/health" ||
-    path === "/openapi.json" ||
-    path === "/transfers" ||
-    path === "/webhooks/endpoints" ||
-    path === "/webhooks/deliveries/failed"
-  ) {
+  if (path === "/health" || path === "/transfers" || path === "/simulate") {
     return path;
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
@@ -232,6 +215,76 @@ function routeFor(path: string): string {
     return "/webhooks/deliveries/:id/redeliver";
   }
   return "unknown";
+}
+
+function requiredQueryString(params: URLSearchParams, name: string): string {
+  const value = params.get(name);
+  if (value === null || value.trim() === "") {
+    throw new HttpRequestError(400, `${name} is required`);
+  }
+  return value;
+}
+
+function optionalQueryString(
+  params: URLSearchParams,
+  name: string,
+): string | undefined {
+  const value = params.get(name);
+  if (value === null || value.trim() === "") {
+    return undefined;
+  }
+  return value;
+}
+
+function parseSimulateQuery(params: URLSearchParams): SimulateTransferParams {
+  const from = requiredQueryString(params, "from") as ChainId;
+  const to = requiredQueryString(params, "to") as ChainId;
+  const amount = requiredQueryString(params, "amount");
+  const recipient = requiredQueryString(params, "recipient");
+
+  const speedRaw = optionalQueryString(params, "speed") ?? "standard";
+  if (speedRaw !== "standard" && speedRaw !== "fast") {
+    throw new HttpRequestError(400, "speed must be standard or fast");
+  }
+  const speed: TransferSpeed = speedRaw;
+
+  const networkRaw = optionalQueryString(params, "network") ?? "mainnet";
+  if (networkRaw !== "mainnet" && networkRaw !== "testnet") {
+    throw new HttpRequestError(400, "network must be mainnet or testnet");
+  }
+  const network: Network = networkRaw;
+
+  const maxWaitRaw = optionalQueryString(params, "maxWait");
+  let maxWait: number | undefined;
+  if (maxWaitRaw !== undefined) {
+    if (!/^\d+$/.test(maxWaitRaw)) {
+      throw new HttpRequestError(400, "maxWait must be a non-negative integer");
+    }
+    const parsed = Number(maxWaitRaw);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new HttpRequestError(400, "maxWait must be a non-negative integer");
+    }
+    maxWait = parsed;
+  }
+
+  const maxFee = optionalQueryString(params, "maxFee");
+  const sourceAddress = optionalQueryString(params, "sourceAddress");
+
+  const options =
+    maxFee !== undefined || maxWait !== undefined
+      ? { maxFee, maxWait }
+      : undefined;
+
+  return {
+    from,
+    to,
+    amount,
+    recipient,
+    speed,
+    network,
+    sourceAddress,
+    options,
+  };
 }
 
 function requestPath(request: IncomingMessage): string {
@@ -427,6 +480,20 @@ async function handle(
   const principal = authenticate(request, options);
   if (!principal) {
     sendJson(response, 401, { error: "Unauthorized" });
+    return;
+  }
+
+  if (path === "/simulate") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const simulateParams = parseSimulateQuery(url.searchParams);
+    const simulate =
+      runtime.simulateTransfer ??
+      createSettlementRuntime(options.store).simulateTransfer;
+    const report = await simulate(simulateParams);
+    sendJson(response, 200, report);
     return;
   }
 
@@ -915,7 +982,11 @@ export {
 } from "./store-server.js";
 
 export function createApiServer(options: ApiServerOptions): ApiServer {
-  const runtime = options.runtime ?? createSettlementRuntime(options.store);
+  const runtime =
+    options.runtime ??
+    createSettlementRuntime(options.store, {
+      errorReporter: options.errorReporter,
+    });
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
 
@@ -945,6 +1016,15 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     };
 
     void handle(request, response, options, runtime).then(observe, (error) => {
+      const traceHeader =
+        request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+      const traceId = Array.isArray(traceHeader) ? traceHeader[0] : traceHeader;
+      reportUnexpectedError(options.errorReporter, error, {
+        component: "api",
+        phase: route,
+        traceId,
+        extra: { method, route },
+      });
       if (response.headersSent) {
         response.destroy();
         observe();

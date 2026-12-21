@@ -64,6 +64,24 @@ export function assertChainAdapterConforms(adapter: ChainAdapter): void {
       "assertCanReceive must be a function when present",
     );
   }
+  if (
+    adapter.getUsdcBalance !== undefined &&
+    typeof adapter.getUsdcBalance !== "function"
+  ) {
+    throw new ConformanceError(
+      "getUsdcBalance",
+      "getUsdcBalance must be a function when present",
+    );
+  }
+  if (
+    adapter.getUsdcAllowance !== undefined &&
+    typeof adapter.getUsdcAllowance !== "function"
+  ) {
+    throw new ConformanceError(
+      "getUsdcAllowance",
+      "getUsdcAllowance must be a function when present",
+    );
+  }
 }
 
 export interface ChainAdapterProbeOptions {
@@ -170,7 +188,7 @@ export function assertSettlementDependenciesConform(
   }
 
   const attestations = dependencies.attestations as
-    | { read?: unknown; poll?: unknown }
+    | { read?: unknown; poll?: unknown; checkReachable?: unknown }
     | undefined;
   if (typeof attestations?.read !== "function") {
     throw new ConformanceError(
@@ -182,6 +200,15 @@ export function assertSettlementDependenciesConform(
     throw new ConformanceError(
       "dependencies.attestations",
       "poll must be a function",
+    );
+  }
+  if (
+    attestations.checkReachable !== undefined &&
+    typeof attestations.checkReachable !== "function"
+  ) {
+    throw new ConformanceError(
+      "dependencies.attestations",
+      "checkReachable must be a function when present",
     );
   }
 

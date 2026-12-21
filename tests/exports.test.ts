@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import * as root from "../src/index.js";
 import * as api from "../src/api.js";
 import * as conformance from "../src/conformance/index.js";
 import * as execution from "../src/execution/index.js";
@@ -8,6 +9,10 @@ import * as providers from "../src/providers/index.js";
 import * as webhooks from "../src/webhooks/index.js";
 
 describe("package subpath exports", () => {
+  it("exposes simulateTransfer from the package root", () => {
+    expect(root.simulateTransfer).toBeTypeOf("function");
+  });
+
   it("exposes the durable execution surface", () => {
     expect(execution.executeTransfer).toBeTypeOf("function");
     expect(execution.reconcileTransfer).toBeTypeOf("function");
