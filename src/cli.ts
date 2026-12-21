@@ -550,7 +550,11 @@ function formatSimulationTable(report: SimulateTransferReport): string {
   return lines.join("\n");
 }
 
-async function simulateCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+async function simulateCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
     "from",
     "to",
@@ -563,6 +567,7 @@ async function simulateCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     "max-wait",
     "arc-rpc-url",
     "stellar-rpc-url",
+    "output",
     "json",
   ]);
   const from = requiredStringFlag(parsed, "from") as ChainId;
@@ -597,12 +602,11 @@ async function simulateCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     options,
   });
 
-  if (booleanFlag(parsed, "json")) {
-    write(io, json(report));
-  } else {
-    write(io, formatSimulationTable(report));
-  }
-  return report.ok ? 0 : 1;
+  write(
+    io,
+    formatOutput(format, report, () => formatSimulationTable(report)),
+  );
+  return report.ok ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.ERROR;
 }
 
 function arcOptions(
@@ -881,7 +885,7 @@ async function runCli(
       case "resolve":
         return await resolveCommand(parsed, io, format, deps);
       case "simulate":
-        return await simulateCommand(parsed, io);
+        return await simulateCommand(parsed, io, format);
       case "sync":
         return await syncCommand(parsed, io, format, deps);
       case "serve":
