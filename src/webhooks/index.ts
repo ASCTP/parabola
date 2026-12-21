@@ -10,6 +10,12 @@ export type {
   WebhookFetch,
   WebhookHttpRequest,
   WebhookHttpResponse,
+  WebhookDestinationValidator,
+  WebhookTransport,
+  WebhookTransportOutcome,
+  WebhookTransportRegistry,
+  WebhookTransportRequest,
+  WebhookTransportResult,
 } from "./contracts.js";
 export {
   InvalidWebhookEventError,
@@ -22,7 +28,21 @@ export {
 export {
   assertWebhookEndpoint,
   assertWebhookEndpoints,
+  HTTP_WEBHOOK_TRANSPORT,
 } from "./endpoint-validation.js";
+export {
+  assertPubSubTopicName,
+  classifyPubSubError,
+  PUBSUB_WEBHOOK_TRANSPORT,
+  PubSubWebhookTransport,
+  pubSubOrderingKey,
+} from "./pubsub-transport.js";
+export type {
+  PubSubErrorClassification,
+  PubSubMessage,
+  PubSubPublisherLike,
+  PubSubWebhookTransportOptions,
+} from "./pubsub-transport.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
 export { MemoryWebhookEndpointStore } from "./endpoint-memory-store.js";
 export { FileWebhookEndpointStore } from "./endpoint-file-store.js";

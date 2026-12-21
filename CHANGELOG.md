@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Google Cloud Pub/Sub webhook transport in `@asctp/parabola/webhooks`. `PubSubWebhookTransport` publishes signed events over a minimal `PubSubPublisherLike` interface, so no dependency is added. The event JSON is the message data, the signature, timestamp, event id, and key id are message attributes, and the transfer's idempotency key is the ordering key. Transient gRPC errors are retried, `RESOURCE_EXHAUSTED` is rate limited, and permission, authentication, and missing-topic errors are terminal. `WebhookEndpoint.transport` selects the transport, `WebhookDispatcher` accepts a `transports` registry, and endpoints with `transport: "pubsub"` have their topic name validated on create and update (`assertPubSubTopicName()`).
 - OpenTelemetry metrics adapter in `@asctp/parabola/observability`. `OpenTelemetryMetrics` and `createOpenTelemetryMetrics()` implement `SettlementMetrics` against a minimal dependency-free `OtelMeter` interface, deduplicating instruments, attaching units/descriptions/recommended histogram boundaries (`PARABOLA_METRIC_DEFINITIONS`, `RECOMMENDED_HISTOGRAM_BOUNDARIES`), and bridging `gauge()` calls through `ObservableGauge` callbacks.
 
 ### Changed

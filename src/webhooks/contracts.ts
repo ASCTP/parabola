@@ -10,6 +10,12 @@ export interface WebhookEndpoint {
   id: string;
   url: string;
   secret: string;
+  /**
+   * Name of the delivery transport. Omitted or `"http"` posts to `url`.
+   * Other transports interpret `url` as their own destination, for example
+   * a Pub/Sub topic resource name.
+   */
+  transport?: string;
   events?: readonly string[];
   enabled?: boolean;
 }
@@ -73,6 +79,44 @@ export type WebhookFetch = (
   url: string,
   request: WebhookHttpRequest,
 ) => Promise<WebhookHttpResponse>;
+
+export interface WebhookTransportRequest {
+  endpoint: WebhookEndpoint;
+  delivery: WebhookDelivery;
+  attempt: number;
+  timestamp: number;
+  signature: string;
+  headers: Record<string, string>;
+  body: string;
+}
+
+export type WebhookTransportOutcome =
+  | "delivered"
+  | "retryable_failure"
+  | "terminal_failure"
+  | "rate_limited";
+
+export interface WebhookTransportResult {
+  outcome: WebhookTransportOutcome;
+  responseStatus?: number;
+  error?: string;
+  retryDelayMs?: number;
+}
+
+export type WebhookDestinationValidator = (
+  destination: string,
+  endpointId?: string,
+) => void;
+
+export interface WebhookTransport {
+  readonly name: string;
+  validateDestination?: WebhookDestinationValidator;
+  deliver(request: WebhookTransportRequest): Promise<WebhookTransportResult>;
+}
+
+export type WebhookTransportRegistry = Readonly<
+  Record<string, WebhookTransport>
+>;
 
 export type TransferWebhookEventType =
   | "transfer.updated"

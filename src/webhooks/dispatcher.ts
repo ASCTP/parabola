@@ -7,10 +7,13 @@ import type {
   WebhookEndpointStore,
   WebhookEvent,
   WebhookFetch,
+  WebhookTransportRegistry,
+  WebhookTransportResult,
 } from "./contracts.js";
 import {
   assertWebhookEndpoint,
   assertWebhookEndpoints,
+  HTTP_WEBHOOK_TRANSPORT,
 } from "./endpoint-validation.js";
 import {
   InvalidWebhookEventError,
@@ -32,6 +35,11 @@ export interface WebhookDispatcherOptions {
   endpointStore?: WebhookEndpointStore;
   store: WebhookDeliveryStore;
   http?: WebhookFetch;
+  /**
+   * Transports for endpoints whose `transport` is not `"http"`, keyed by
+   * name, for example `{ pubsub: new PubSubWebhookTransport({ publisher }) }`.
+   */
+  transports?: WebhookTransportRegistry;
   timeoutMs?: number;
   maxAttempts?: number;
   baseDelayMs?: number;
@@ -123,6 +131,7 @@ export class WebhookDispatcher {
   private readonly endpointStore: WebhookEndpointStore | undefined;
   private readonly store: WebhookDeliveryStore;
   private readonly http: WebhookFetch;
+  private readonly transports: WebhookTransportRegistry;
   private readonly timeoutMs: number;
   private readonly maxAttempts: number;
   private readonly baseDelayMs: number;
@@ -150,6 +159,7 @@ export class WebhookDispatcher {
     this.endpointStore = options.endpointStore;
     this.store = options.store;
     this.http = options.http ?? (fetch as WebhookFetch);
+    this.transports = options.transports ?? {};
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
     this.baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
@@ -360,6 +370,36 @@ export class WebhookDispatcher {
       "x-parabola-signature": signature,
     };
 
+    const transportName = endpoint.transport ?? HTTP_WEBHOOK_TRANSPORT;
+    if (transportName !== HTTP_WEBHOOK_TRANSPORT) {
+      const transport = this.transports[transportName];
+      let result: WebhookTransportResult;
+      if (!transport) {
+        result = {
+          outcome: "terminal_failure",
+          error: `Webhook transport ${transportName} is not registered`,
+        };
+      } else {
+        try {
+          result = await transport.deliver({
+            endpoint,
+            delivery,
+            attempt,
+            timestamp,
+            signature,
+            headers,
+            body,
+          });
+        } catch (err) {
+          result = {
+            outcome: "retryable_failure",
+            error: err instanceof Error ? err.message : String(err),
+          };
+        }
+      }
+      return this.settleTransportResult(delivery, attempt, startedAt, result);
+    }
+
     try {
       const response = await this.http(endpoint.url, {
         method: "POST",
@@ -414,6 +454,43 @@ export class WebhookDispatcher {
       this.recordOutcome(delivery, retry ? "retry" : "failed", duration);
       return this.resultFor(delivery);
     }
+  }
+
+  private async settleTransportResult(
+    delivery: WebhookDelivery,
+    attempt: number,
+    startedAt: number,
+    result: WebhookTransportResult,
+  ): Promise<WebhookDeliveryResult> {
+    const finishedAt = this.now();
+    const duration = finishedAt - startedAt;
+    if (result.responseStatus !== undefined) {
+      delivery.responseStatus = result.responseStatus;
+    }
+    if (result.outcome === "delivered") {
+      delivery.status = "delivered";
+      delivery.deliveredAt = finishedAt;
+      delivery.updatedAt = finishedAt;
+      delete delivery.lastError;
+      await this.store.put(delivery);
+      this.recordOutcome(delivery, "delivered", duration);
+      return this.resultFor(delivery);
+    }
+
+    delivery.lastError = result.error ?? result.outcome;
+    const retry =
+      result.outcome !== "terminal_failure" && attempt < delivery.maxAttempts;
+    if (retry) {
+      delivery.status = "pending";
+      delivery.nextAttemptAt =
+        finishedAt + this.retryDelay(attempt, result.retryDelayMs);
+    } else {
+      delivery.status = "failed";
+    }
+    delivery.updatedAt = finishedAt;
+    await this.store.put(delivery);
+    this.recordOutcome(delivery, retry ? "retry" : "failed", duration);
+    return this.resultFor(delivery);
   }
 
   private retryDelay(attempt: number, retryAfter?: number): number {

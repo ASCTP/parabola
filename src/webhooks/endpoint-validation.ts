@@ -1,5 +1,11 @@
 import type { WebhookEndpoint } from "./contracts.js";
 import { WebhookConfigurationError } from "./errors.js";
+import {
+  assertPubSubTopicName,
+  PUBSUB_WEBHOOK_TRANSPORT,
+} from "./pubsub-transport.js";
+
+export const HTTP_WEBHOOK_TRANSPORT = "http";
 
 export function assertWebhookEndpoint(endpoint: WebhookEndpoint): void {
   if (endpoint.id.trim() === "") {
@@ -10,6 +16,17 @@ export function assertWebhookEndpoint(endpoint: WebhookEndpoint): void {
   if (endpoint.secret === "") {
     throw new WebhookConfigurationError(
       "Webhook endpoint secret must not be empty",
+      endpoint.id,
+    );
+  }
+  const transport = endpoint.transport ?? HTTP_WEBHOOK_TRANSPORT;
+  if (transport === PUBSUB_WEBHOOK_TRANSPORT) {
+    assertPubSubTopicName(endpoint.url, endpoint.id);
+    return;
+  }
+  if (transport !== HTTP_WEBHOOK_TRANSPORT) {
+    throw new WebhookConfigurationError(
+      `Webhook endpoint transport ${JSON.stringify(transport)} is not supported`,
       endpoint.id,
     );
   }

@@ -512,6 +512,41 @@ if (failed[0]) {
 }
 ```
 
+### Google Cloud Pub/Sub
+
+Set `transport: "pubsub"` on an endpoint to publish its events to a Pub/Sub topic instead of posting them over HTTP. The endpoint `url` is the topic resource name, `projects/<project-id>/topics/<topic-id>`, and it is validated against Google's naming rules when the endpoint is created. Parabola does not depend on `@google-cloud/pubsub`. Pass an adapter over your own client:
+
+```typescript
+import { PubSub } from "@google-cloud/pubsub";
+import {
+  PubSubWebhookTransport,
+  type PubSubPublisherLike,
+} from "@asctp/parabola/webhooks";
+
+const pubsub = new PubSub();
+const topic = (name: string) => pubsub.topic(name, { messageOrdering: true });
+const publisher: PubSubPublisherLike = {
+  publish: (name, message) => topic(name).publishMessage(message),
+  resumePublishing: (name, orderingKey) =>
+    topic(name).resumePublishing(orderingKey),
+};
+
+await endpoints.create({
+  id: "settlements-topic",
+  transport: "pubsub",
+  url: "projects/my-project/topics/parabola-settlements",
+  secret: process.env.PARABOLA_WEBHOOK_SECRET!,
+});
+
+const dispatcher = new WebhookDispatcher({
+  endpointStore,
+  store: new FileWebhookDeliveryStore(".parabola/webhooks"),
+  transports: { pubsub: new PubSubWebhookTransport({ publisher }) },
+});
+```
+
+Each message carries the event JSON as its data and these attributes: `parabola-signature` (the same `t=<unix-seconds>,v1=<hex>` value as the HTTP header, so `verifyWebhookSignature()` works on the data), `parabola-timestamp`, `parabola-event-id`, `parabola-event-type`, `parabola-delivery-id`, `parabola-attempt`, and `parabola-key-id` when a key id is configured. The ordering key is the transfer's idempotency key, so updates to one transfer arrive in order on a subscription with message ordering enabled. Transient errors such as `UNAVAILABLE` and `DEADLINE_EXCEEDED` are retried with backoff, `RESOURCE_EXHAUSTED` is retried as rate limited, and `PERMISSION_DENIED`, `UNAUTHENTICATED`, `NOT_FOUND`, and `INVALID_ARGUMENT` fail the delivery. After a failed publish the transport calls `resumePublishing()` so the ordering key is not left paused.
+
 ## Provider conformance
 
 `@asctp/parabola/conformance` ships the checks a custom `ChainAdapter` or complete `SettlementDependencies` implementation must pass.
