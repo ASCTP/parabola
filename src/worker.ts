@@ -149,6 +149,8 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
   const allTasks: Task[] = [];
   const pollTasks: Task[] = [];
   const streamTasks: StreamTask[] = [];
+  const metricsOpt =
+    options.metrics !== undefined ? { metrics: options.metrics } : {};
 
   if (options.arc) {
     const stream = options.arc;
@@ -167,6 +169,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             reorgWindow: stream.reorgWindow,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            ...metricsOpt,
           }),
       };
       allTasks.push(task);
@@ -207,6 +210,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             reorgWindow: stream.reorgWindow,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            ...metricsOpt,
           }),
       };
       allTasks.push(task);
@@ -247,6 +251,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             startLedger: stream.startLedger,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            ...metricsOpt,
           }),
       };
       allTasks.push(task);
@@ -262,6 +267,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             startLedger: stream.startLedger,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            ...metricsOpt,
           }),
       };
       allTasks.push(task);

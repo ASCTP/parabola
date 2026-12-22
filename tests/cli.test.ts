@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CliDependencies, CliIo } from "../src/cli.js";
-import { CLI_EXIT_CODES, main } from "../src/cli.js";
+import { CLI_EXIT_CODES, main, parseHealthStreamsFlag } from "../src/cli.js";
 import { classifyCliError } from "../src/cli-format.js";
 import {
   AttestationNotReadyError,
@@ -1083,6 +1083,20 @@ describe("legacy exit codes", () => {
     const bogus = capture();
     await expect(main(["simulate", "--bogus", "1"], bogus.io)).resolves.toBe(1);
     expect(bogus.stderr.join("")).toContain("Unknown option: --bogus");
+  });
+
+  it("parses and validates --health-streams for serve", async () => {
+    expect(
+      parseHealthStreamsFlag("arc:burns,stellar:mints", "testnet"),
+    ).toEqual([
+      { chain: "arc", kind: "burns", network: "testnet" },
+      { chain: "stellar", kind: "mints", network: "testnet" },
+    ]);
+    const { io, stderr } = capture();
+    await expect(
+      main(["serve", "--health-streams", "bad:stream"], io),
+    ).resolves.toBe(1);
+    expect(stderr.join("")).toContain("Invalid --health-streams entry");
   });
 
   it("filters listed records by metadata, tags, and search", async () => {
