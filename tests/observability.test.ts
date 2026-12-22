@@ -300,6 +300,14 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
+    metrics.gauge("parabola_probe_check_ok", 1, {
+      check: "store",
+      required: "true",
+    });
+    metrics.gauge("parabola_probe_check_duration_ms", 4, {
+      check: "store",
+      required: "true",
+    });
 
     expect(fake.instruments).toHaveLength(
       Object.keys(PARABOLA_METRIC_DEFINITIONS).length,

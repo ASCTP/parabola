@@ -48,6 +48,13 @@ import {
   InvalidIndexerCursorError,
 } from "./indexer/errors.js";
 import {
+  checkEventLoopLiveness,
+  createReadinessProbeRunner,
+  createStoreReadinessCheck,
+  type ReadinessCheck,
+  type ReadinessProbeRunner,
+} from "./probes.js";
+import {
   deserializeInboxEvent,
   serializeInboxEvent,
   type EventInboxStore,
@@ -83,6 +90,12 @@ export interface StoreServerOptions {
   logger?: SettlementLogger;
   errorReporter?: ErrorReporter;
   onRequest?: (event: StoreRequestEvent) => void;
+  /** Additional readiness checks run by `GET /readyz` alongside the default store check. */
+  readinessChecks?: readonly ReadinessCheck[];
+  /** Cache TTL in milliseconds for `GET /readyz` results. Default 2000. */
+  readinessCacheTtlMs?: number;
+  /** Default per-check timeout in milliseconds for `GET /readyz`. Default 2000. */
+  readinessTimeoutMs?: number;
 }
 
 export interface StoreRequestEvent {
@@ -147,6 +160,8 @@ function messageFor(error: unknown): string {
 function routeFor(path: string): string {
   if (
     path === "/health" ||
+    path === "/livez" ||
+    path === "/readyz" ||
     path === "/metrics" ||
     path === "/transfers" ||
     path === "/transfers/durations" ||
@@ -236,6 +251,7 @@ async function handle(
   request: IncomingMessage,
   response: ServerResponse,
   options: StoreServerOptions,
+  readiness: ReadinessProbeRunner,
   authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
   const url = new URL(
@@ -251,6 +267,26 @@ async function handle(
       return;
     }
     sendJson(response, 200, { status: "ok" });
+    return;
+  }
+
+  if (path === "/livez") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    await checkEventLoopLiveness();
+    sendJson(response, 200, { status: "ok" });
+    return;
+  }
+
+  if (path === "/readyz") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const report = await readiness.run();
+    sendJson(response, report.status === "ok" ? 200 : 503, report);
     return;
   }
 
@@ -552,6 +588,15 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       : undefined;
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const readiness = createReadinessProbeRunner({
+    checks: [
+      createStoreReadinessCheck(options.transferStore),
+      ...(options.readinessChecks ?? []),
+    ],
+    cacheTtlMs: options.readinessCacheTtlMs,
+    defaultTimeoutMs: options.readinessTimeoutMs,
+    metrics: options.metrics,
+  });
 
   const server = createServer((request, response) => {
     const startedAt = Date.now();
@@ -578,7 +623,7 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, authGuard).then(
+    void handle(request, response, options, readiness, authGuard).then(
       observe,
       (error) => {
         const traceHeader =
