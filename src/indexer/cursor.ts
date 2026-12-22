@@ -2,9 +2,16 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, unlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { Hex } from "viem";
+import {
+  CURRENT_SCHEMA_VERSIONS,
+  cursorSchemaRegistry,
+  type SchemaMigrationRegistry,
+} from "../execution/schema-version.js";
 import { InvalidIndexerCursorError } from "./errors.js";
 
 export interface IndexerCursor {
+  /** Persisted record schema version. Missing values are treated as version 1. */
+  schemaVersion?: number;
   stream: string;
   blockNumber: bigint;
   blockHash: Hex;
@@ -69,6 +76,7 @@ export class MemoryIndexerCursorStore implements IndexerCursorStore {
 }
 
 interface StoredCursor {
+  schemaVersion?: number;
   stream: string;
   blockNumber: string;
   blockHash: Hex;
@@ -77,20 +85,43 @@ interface StoredCursor {
 
 export class FileIndexerCursorStore implements IndexerCursorStore {
   private readonly directory: string;
+  private readonly registry: SchemaMigrationRegistry<StoredCursor>;
 
-  constructor(directory: string) {
+  constructor(
+    directory: string,
+    registry: SchemaMigrationRegistry<StoredCursor> = cursorSchemaRegistry as SchemaMigrationRegistry<StoredCursor>,
+  ) {
     this.directory = directory;
+    this.registry = registry;
   }
 
   private pathFor(stream: string): string {
     return join(this.directory, `${encodeURIComponent(stream)}.cursor.json`);
   }
 
-  async get(stream: string): Promise<IndexerCursor | undefined> {
+  private async writeStored(path: string, stored: StoredCursor): Promise<void> {
+    const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
     try {
-      const raw = await readFile(this.pathFor(stream), "utf8");
-      const stored = JSON.parse(raw) as StoredCursor;
+      await writeFile(temporaryPath, JSON.stringify(stored, null, 2), "utf8");
+      await rename(temporaryPath, path);
+    } catch (err) {
+      await unlink(temporaryPath).catch(() => undefined);
+      throw err;
+    }
+  }
+
+  async get(stream: string): Promise<IndexerCursor | undefined> {
+    const path = this.pathFor(stream);
+    try {
+      const raw = await readFile(path, "utf8");
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const upgraded = this.registry.upgrade(parsed);
+      if (upgraded.migrated) {
+        await this.writeStored(path, upgraded.record);
+      }
+      const stored = upgraded.record;
       return {
+        schemaVersion: stored.schemaVersion,
         stream: stored.stream,
         blockNumber: BigInt(stored.blockNumber),
         blockHash: stored.blockHash,
@@ -106,22 +137,15 @@ export class FileIndexerCursorStore implements IndexerCursorStore {
 
   async put(cursor: IndexerCursor): Promise<void> {
     validate(cursor);
-    await mkdir(this.directory, { recursive: true });
-    const path = this.pathFor(cursor.stream);
-    const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-    const stored: StoredCursor = {
+    const stored = this.registry.stamp({
+      schemaVersion: cursor.schemaVersion ?? CURRENT_SCHEMA_VERSIONS.cursor,
       stream: cursor.stream,
       blockNumber: cursor.blockNumber.toString(),
       blockHash: cursor.blockHash,
       updatedAt: cursor.updatedAt,
-    };
-    try {
-      await writeFile(temporaryPath, JSON.stringify(stored, null, 2), "utf8");
-      await rename(temporaryPath, path);
-    } catch (err) {
-      await unlink(temporaryPath).catch(() => undefined);
-      throw err;
-    }
+    });
+    await mkdir(this.directory, { recursive: true });
+    await this.writeStored(this.pathFor(cursor.stream), stored);
   }
 
   async delete(stream: string): Promise<void> {
