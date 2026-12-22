@@ -423,6 +423,9 @@ export function parseTransferQueryParams(params: URLSearchParams): {
       .split(",")
       .map((item) => item.trim())
       .filter(Boolean) as TransferPhase[];
+    if (list.length === 0) {
+      throw new RangeError("phase must list at least one transfer phase");
+    }
     filter.phase = list.length === 1 ? list[0] : list;
   }
 

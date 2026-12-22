@@ -127,15 +127,19 @@ function routeFor(path: string): string {
   return "unknown";
 }
 
-function requestPath(request: IncomingMessage): string {
+function requestUrl(request: IncomingMessage): URL {
   try {
     return new URL(
       request.url ?? "/",
       `http://${request.headers.host ?? "localhost"}`,
-    ).pathname;
+    );
   } catch {
-    return "/";
+    return new URL("http://localhost/");
   }
+}
+
+function requestPath(request: IncomingMessage): string {
+  return requestUrl(request).pathname;
 }
 
 function decodeSegment(value: string): string {
@@ -182,10 +186,7 @@ async function handle(
   options: StoreServerOptions,
   authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
-  const url = new URL(
-    request.url ?? "/",
-    `http://${request.headers.host ?? "localhost"}`,
-  );
+  const url = requestUrl(request);
   const path = url.pathname;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
 
