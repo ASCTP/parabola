@@ -7,13 +7,18 @@ import {
   type ApiServer,
   type ApiServerOptions,
 } from "../src/api.js";
-import { MemoryMetrics } from "../src/observability.js";
+import {
+  createPrometheusMetrics,
+  MemoryMetrics,
+  PROMETHEUS_CONTENT_TYPE,
+} from "../src/observability.js";
+import { createStoreServer } from "../src/store-server.js";
 import type { TransferRecord } from "../src/execution/contracts.js";
 import { MemoryTransferStore } from "../src/execution/memory-store.js";
 import { MemoryIndexerCursorStore } from "../src/indexer/cursor.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
-const TOKEN = "secret";
+const TOKEN = "test-api-bearer-token-with-at-least-32-chars";
 
 const EMPTY_SUMMARY = {
   reconciled: [],
@@ -209,6 +214,47 @@ describe("HTTP operations API", () => {
     expect(response.body).toMatchObject({
       transfers: [{ idempotencyKey: "order-1" }],
     });
+  });
+
+  it("filters listed transfers by metadata, tags, and search", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(
+      record({
+        idempotencyKey: "order-1",
+        metadata: { order_id: "order-123", customer: "acme" },
+        tags: ["payroll", "eu-west"],
+      }),
+    );
+    await store.create(
+      record({
+        idempotencyKey: "order-2",
+        metadata: { order_id: "order-456" },
+        tags: ["payroll"],
+      }),
+    );
+    const { address } = await start({ store });
+
+    const filtered = await getJson(
+      `${address.url}/transfers?metadata.customer=acme&tag=payroll&q=123`,
+      { headers: headers() },
+    );
+    expect(filtered.status).toBe(200);
+    expect(filtered.body).toMatchObject({
+      transfers: [{ idempotencyKey: "order-1" }],
+    });
+
+    const byTag = await getJson(`${address.url}/transfers?tag=payroll`, {
+      headers: headers(),
+    });
+    expect(byTag.body).toMatchObject({
+      transfers: [{ idempotencyKey: "order-1" }, { idempotencyKey: "order-2" }],
+    });
+
+    const invalid = await getJson(
+      `${address.url}/transfers?metadata.bad%20key=value`,
+      { headers: headers() },
+    );
+    expect(invalid.status).toBe(400);
   });
 
   it("returns 404 for an unknown transfer", async () => {
@@ -476,6 +522,137 @@ describe("HTTP operations API", () => {
     expect(response.body).toEqual({ error: "Method not allowed" });
   });
 
+  describe("GET /transfers indexed query parameters", () => {
+    it("filters, sorts, and paginates transfers over HTTP", async () => {
+      const { address, store } = await start();
+      await store.put(
+        record({
+          idempotencyKey: "q-1",
+          phase: "planned",
+          network: "testnet",
+          createdAt: 1_000,
+        }),
+      );
+      await store.put(
+        record({
+          idempotencyKey: "q-2",
+          phase: "minted",
+          network: "mainnet",
+          burnTxHash: `0x${"a".repeat(64)}`,
+          createdAt: 2_000,
+        }),
+      );
+      await store.put(
+        record({
+          idempotencyKey: "q-3",
+          phase: "minted",
+          network: "mainnet",
+          createdAt: 3_000,
+        }),
+      );
+
+      const page1 = await getJson(
+        `${address.url}/transfers?phase=minted&network=mainnet&order=desc&limit=1`,
+        { headers: headers() },
+      );
+      expect(page1.status).toBe(200);
+      const body1 = page1.body as {
+        transfers: TransferRecord[];
+        nextCursor?: string;
+      };
+      expect(body1.transfers.map((t) => t.idempotencyKey)).toEqual(["q-3"]);
+      expect(body1.nextCursor).toBeTypeOf("string");
+
+      const page2 = await getJson(
+        `${address.url}/transfers?phase=minted&network=mainnet&order=desc&limit=1&cursor=${encodeURIComponent(body1.nextCursor as string)}`,
+        { headers: headers() },
+      );
+      expect(page2.status).toBe(200);
+      const body2 = page2.body as {
+        transfers: TransferRecord[];
+        nextCursor?: string;
+      };
+      expect(body2.transfers.map((t) => t.idempotencyKey)).toEqual(["q-2"]);
+      expect(body2.nextCursor).toBeUndefined();
+    });
+
+    it("rejects invalid query filters and over-max limit with 400", async () => {
+      const { address } = await start();
+
+      expect(
+        (
+          await getJson(`${address.url}/transfers?limit=201`, {
+            headers: headers(),
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await getJson(
+            `${address.url}/transfers?createdAfter=5000&createdBefore=1000`,
+            { headers: headers() },
+          )
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await getJson(`${address.url}/transfers?phase=bogus`, {
+            headers: headers(),
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await getJson(`${address.url}/transfers?unknownParam=1`, {
+            headers: headers(),
+          })
+        ).status,
+      ).toBe(400);
+    });
+  });
+
+  it("reports indexer lag and degraded status on GET /health when streams are configured", async () => {
+    const cursorStore = new MemoryIndexerCursorStore();
+    await cursorStore.put({
+      stream: "arc:mainnet:burns",
+      blockNumber: 100n,
+      blockHash: `0x${"a".repeat(64)}`,
+      updatedAt: Date.now(),
+    });
+
+    const { address } = await start({
+      cursorStore,
+      indexerThresholds: { maxArcBlockLag: 10n },
+      indexerStreams: [
+        {
+          chain: "arc",
+          kind: "burns",
+          network: "mainnet",
+          getHead: async () => 150n,
+        },
+      ],
+    });
+
+    const response = await getJson(`${address.url}/health`);
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      status: "degraded",
+      reasons: ["arc:mainnet:burns lag 50 exceeds threshold 10"],
+      indexer: {
+        status: "degraded",
+        streams: [
+          {
+            stream: "arc:mainnet:burns",
+            head: "150",
+            cursor: "100",
+            lag: "50",
+            status: "degraded",
+          },
+        ],
+      },
+    });
+  });
+
   it("simulates a transfer through the read-only GET /simulate route", async () => {
     const source = runtime();
     const metrics = new MemoryMetrics();
@@ -574,6 +751,108 @@ describe("HTTP operations API", () => {
     expect(badMaxWait.status).toBe(400);
     expect(badMaxWait.body).toEqual({
       error: "maxWait must be a non-negative integer",
+    });
+  });
+
+  describe("GET /metrics Prometheus exposition", () => {
+    it("leaves default behavior unchanged (404) when metrics are not configured", async () => {
+      const { address } = await start();
+
+      const response = await getJson(`${address.url}/metrics`, {
+        headers: headers(),
+      });
+
+      expect(response.status).toBe(404);
+    });
+
+    it("serves Prometheus text format on API server and requires token by default", async () => {
+      const metrics = createPrometheusMetrics();
+      const { address } = await start({ metrics });
+
+      await fetch(`${address.url}/health`);
+
+      const unauth = await fetch(`${address.url}/metrics`);
+      expect(unauth.status).toBe(401);
+
+      const authed = await fetch(`${address.url}/metrics`, {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      });
+      expect(authed.status).toBe(200);
+      expect(authed.headers.get("content-type")).toBe(PROMETHEUS_CONTENT_TYPE);
+      const body = await authed.text();
+      expect(body).toContain("# TYPE parabola_api_requests_total counter");
+      expect(body).toContain('route="/health"');
+      expect(body).toContain(
+        "# TYPE parabola_api_request_duration_ms histogram",
+      );
+
+      const postRes = await fetch(`${address.url}/metrics`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}` },
+      });
+      expect(postRes.status).toBe(405);
+    });
+
+    it("allows unauthenticated /metrics scraping when metricsPublic is true", async () => {
+      const metrics = createPrometheusMetrics();
+      const { address } = await start({ metrics, metricsPublic: true });
+
+      await fetch(`${address.url}/health`);
+
+      const scraped = await fetch(`${address.url}/metrics`);
+      expect(scraped.status).toBe(200);
+      expect(scraped.headers.get("content-type")).toBe(PROMETHEUS_CONTENT_TYPE);
+      expect(await scraped.text()).toContain("parabola_api_requests_total");
+
+      // Protected endpoints still require token
+      const transfers = await fetch(`${address.url}/transfers`);
+      expect(transfers.status).toBe(401);
+    });
+
+    it("serves GET /metrics on store server with token and metricsPublic semantics", async () => {
+      const metrics = createPrometheusMetrics();
+      const storeServer = createStoreServer({
+        transferStore: new MemoryTransferStore(),
+        port: 0,
+        token: TOKEN,
+        metrics,
+        metricsPublic: true,
+      });
+      const addr = await storeServer.listen();
+      try {
+        await fetch(`${addr.url}/health`);
+
+        const scraped = await fetch(`${addr.url}/metrics`);
+        expect(scraped.status).toBe(200);
+        expect(scraped.headers.get("content-type")).toBe(
+          PROMETHEUS_CONTENT_TYPE,
+        );
+        const text = await scraped.text();
+        expect(text).toContain("# TYPE parabola_store_requests_total counter");
+        expect(text).toContain('route="/health"');
+
+        // Without metricsPublic, token is enforced
+        const privateServer = createStoreServer({
+          transferStore: new MemoryTransferStore(),
+          port: 0,
+          token: TOKEN,
+          metrics: new MemoryMetrics(),
+        });
+        const privAddr = await privateServer.listen();
+        try {
+          await fetch(`${privAddr.url}/health`);
+          expect((await fetch(`${privAddr.url}/metrics`)).status).toBe(401);
+          const okRes = await fetch(`${privAddr.url}/metrics`, {
+            headers: { authorization: `Bearer ${TOKEN}` },
+          });
+          expect(okRes.status).toBe(200);
+          expect(await okRes.text()).toContain("parabola_store_requests_total");
+        } finally {
+          await privateServer.close();
+        }
+      } finally {
+        await storeServer.close();
+      }
     });
   });
 });

@@ -51,6 +51,11 @@
       "import": "./dist/observability.js",
       "require": "./dist/observability.cjs"
     },
+    "./otel": {
+      "types": "./dist/otel.d.ts",
+      "import": "./dist/otel.js",
+      "require": "./dist/otel.cjs"
+    },
     "./conformance": {
       "types": "./dist/conformance/index.d.ts",
       "import": "./dist/conformance/index.js",
@@ -80,6 +85,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:helm": "node scripts/check-helm-chart.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint",
     "format": "biome format --write",
@@ -90,7 +96,10 @@
     "docs:build": "pnpm --filter parabola-docs build",
     "smoke": "node scripts/testnet-smoke.mjs",
     "smoke:ops": "node scripts/testnet-ops-smoke.mjs",
-    "dev:wallet-transfer-demo": "pnpm --filter wallet-transfer-demo dev"
+    "bench": "node scripts/bench.mjs",
+    "bench:compare": "node scripts/bench-compare.mjs",
+    "dev:wallet-transfer-demo": "pnpm --filter wallet-transfer-demo dev",
+    "check:bundles": "node scripts/check-bundles.mjs"
   },
   "keywords": [
     "usdc",
@@ -113,10 +122,14 @@
   },
   "devDependencies": {
     "@biomejs/biome": "2.6.8",
+    "@readme/openapi-parser": "^12.0.2",
     "@types/node": "^26.1.1",
     "@vitest/coverage-v8": "^4.1.12",
     "tsup": "^8.3.0",
     "typescript": "^5.6.0",
     "vitest": "^4.1.12"
-  }
+  },
+  "sideEffects": [
+    "./dist/cli-entry.js"
+  ]
 }
