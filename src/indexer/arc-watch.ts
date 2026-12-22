@@ -604,18 +604,11 @@ function watchArcStream<TLog extends DecodedArcLog>(
         ) {
           fromBlock = rewindFrom(existing, config.reorgWindow, minBlock);
           rewound = true;
-        } else if (existing.blockNumber === tip && blockedBlock === undefined) {
-          const result: ArcSyncResult = {
-            summary: emptySummary(),
-            fromBlock: tip + 1n,
-            toBlock: tip,
-            cursor: existing,
-            rewound: false,
-          };
-          options.onBackfill?.(result);
-          return { result, coveredBlock: tip };
         } else {
-          fromBlock = existing.blockNumber + 1n;
+          // The stored cursor can point at a block whose later logs were not
+          // yet reconciled when the connection dropped, so re-read that block.
+          // Records already reconciled are no longer candidates, so this is safe.
+          fromBlock = existing.blockNumber;
         }
       }
     }

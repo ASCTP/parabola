@@ -366,7 +366,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(15);
+    expect(fake.counterAdds).toHaveLength(17);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
@@ -383,6 +383,11 @@ describe("OpenTelemetry metrics adapter", () => {
         name: "parabola_api_sse_connections_active",
         value: 2,
         attributes: undefined,
+      },
+      {
+        name: "parabola_indexer_stream_state",
+        value: 1,
+        attributes: { stream: "arc:testnet:burns", state: "connected" },
       },
       {
         name: "parabola_indexer_stream_breaker_state",

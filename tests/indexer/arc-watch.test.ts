@@ -591,9 +591,9 @@ describe("Arc log subscription watcher", () => {
       phase: "burned",
       burnTxHash: txHash("3"),
     });
-    // Reconnect scanned the exact missed range [102, 103].
+    // Reconnect re-read the cursor block 101 and scanned through the missed block 103.
     expect(transport.getLogsCalls).toContainEqual(
-      expect.objectContaining({ fromBlock: 102n, toBlock: 103n }),
+      expect.objectContaining({ fromBlock: 101n, toBlock: 103n }),
     );
     // Initial subscribe + 1 failed reconnect + 1 successful reconnect = 3 attempts.
     expect(transport.subscribeCalls.length).toBe(3);
@@ -825,6 +825,60 @@ describe("Arc log subscription watcher", () => {
     );
 
     await watcher.stop();
+  });
+
+  it("reconciles the second log of a block after a reconnect when the disconnect lands between them", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(burnRecord({ idempotencyKey: "burn-1", amount: "10" }));
+    await store.create(burnRecord({ idempotencyKey: "burn-2", amount: "20" }));
+    const cursorStore = new MemoryIndexerCursorStore();
+    const transport = new FakeArcTransport(100n);
+
+    const watcher = watchArcBurns(store, {
+      network: "testnet",
+      startBlock: 100n,
+      cursorStore,
+      transport,
+      reconnectBaseDelayMs: 10,
+      reconnectMaxDelayMs: 25,
+    });
+    await watcher.ready;
+
+    const firstBurn = encodeBurnRawLog({
+      transactionHash: txHash("1"),
+      blockNumber: 101n,
+      logIndex: 0,
+      amount: 10_000_000n,
+    });
+    const secondBurn = encodeBurnRawLog({
+      transactionHash: txHash("2"),
+      blockNumber: 101n,
+      logIndex: 1,
+      amount: 20_000_000n,
+    });
+    transport.historicalLogs.push(firstBurn, secondBurn);
+
+    transport.emitLog(firstBurn);
+    await waitFor(async () => (await store.get("burn-1"))?.phase === "burned");
+    expect(await cursorStore.get("arc:testnet:burns")).toMatchObject({
+      blockNumber: 101n,
+    });
+
+    // The connection drops after the first log of block 101 was recorded and
+    // before the second log of the same block was delivered.
+    transport.disconnect(new Error("connection reset"));
+
+    await waitFor(async () => (await store.get("burn-2"))?.phase === "burned");
+    await watcher.stop();
+
+    expect(await store.get("burn-2")).toMatchObject({
+      phase: "burned",
+      burnTxHash: txHash("2"),
+    });
+    // The reconnect re-reads the cursor block instead of starting after it.
+    expect(transport.getLogsCalls).toContainEqual(
+      expect.objectContaining({ fromBlock: 101n, toBlock: 101n }),
+    );
   });
 
   it("rewinds and rescans on reorg detected during reconnect backfill", async () => {
