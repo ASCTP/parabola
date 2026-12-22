@@ -24,7 +24,7 @@ All stream metrics are labeled by `chain` (`"arc"` or `"stellar"`), `kind` (`"bu
 | Stellar ledger lag (`parabola_indexer_lag{chain="stellar"}`) | `> 15` ledgers | `> 30` ledgers | Default degraded threshold is `30` ledgers (`--stellar-max-lag`). |
 | Cursor freshness (`parabola_indexer_cursor_age_seconds`) | `> 120s` | `> 300s` | Default degraded threshold is `300s` (`--indexer-max-staleness`). |
 | Consecutive sync failures (`rate(parabola_indexer_sync_failures_total[5m])`) | `> 0` for 5m | `> 0` for 15m | Indicates RPC outages, invalid cursors, or stuck workers. |
-| Ambiguous events (`increase(parabola_indexer_events_total{outcome="ambiguous"}[15m])`) | `> 0` | — | Operator review needed to disambiguate matching transfers. |
+| Ambiguous events (`increase(parabola_indexer_events_total{outcome="ambiguous"}[15m])`) | `> 0` | n/a | Operator review needed to disambiguate matching transfers. |
 
 ## `/health` Response Schema
 
