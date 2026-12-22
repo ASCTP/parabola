@@ -13,7 +13,7 @@ import { MemoryTransferStore } from "../src/execution/memory-store.js";
 import { MemoryIndexerCursorStore } from "../src/indexer/cursor.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
-const TOKEN = "secret";
+const TOKEN = "test-api-bearer-token-with-at-least-32-chars";
 
 const EMPTY_SUMMARY = {
   reconciled: [],
@@ -43,6 +43,26 @@ function runtime(overrides: Partial<ApiRuntime> = {}): ApiRuntime {
     reconcile: vi.fn().mockResolvedValue({
       record: record({ phase: "burned" }),
       changed: true,
+    }),
+    simulateTransfer: vi.fn().mockResolvedValue({
+      ok: true,
+      from: "arc",
+      to: "stellar",
+      network: "mainnet",
+      amount: "10",
+      recipient: RECIPIENT,
+      transferMode: "standard",
+      fee: "0",
+      minFinalityThreshold: 2000,
+      approvalNeeded: false,
+      singleCallCompletion: false,
+      checks: [
+        {
+          name: "route",
+          status: "pass",
+          reason: "Route arc -> stellar is supported on mainnet",
+        },
+      ],
     }),
     indexArcBurns: vi.fn().mockResolvedValue(EMPTY_SUMMARY),
     indexArcMints: vi.fn().mockResolvedValue(EMPTY_SUMMARY),
@@ -542,6 +562,107 @@ describe("HTTP operations API", () => {
           })
         ).status,
       ).toBe(400);
+    });
+  });
+
+  it("simulates a transfer through the read-only GET /simulate route", async () => {
+    const source = runtime();
+    const metrics = new MemoryMetrics();
+    const { address } = await start({ runtime: source, metrics });
+
+    const query = new URLSearchParams({
+      from: "arc",
+      to: "stellar",
+      amount: "10",
+      recipient: RECIPIENT,
+      speed: "fast",
+      network: "testnet",
+      sourceAddress: "0x1111111111111111111111111111111111111111",
+      maxFee: "0.05",
+      maxWait: "30",
+    });
+
+    const response = await getJson(`${address.url}/simulate?${query}`, {
+      headers: headers(),
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.body).toMatchObject({
+      ok: true,
+      from: "arc",
+      to: "stellar",
+    });
+    expect(source.simulateTransfer).toHaveBeenCalledWith({
+      from: "arc",
+      to: "stellar",
+      amount: "10",
+      recipient: RECIPIENT,
+      speed: "fast",
+      network: "testnet",
+      sourceAddress: "0x1111111111111111111111111111111111111111",
+      options: {
+        maxFee: "0.05",
+        maxWait: 30,
+      },
+    });
+    expect(metrics.snapshot()).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          name: "parabola_api_requests_total",
+          labels: { method: "GET", route: "/simulate", status: "200" },
+        }),
+      ]),
+    );
+  });
+
+  it("enforces GET-only and auth on /simulate", async () => {
+    const { address } = await start();
+
+    const unauth = await getJson(
+      `${address.url}/simulate?from=arc&to=stellar&amount=10&recipient=${RECIPIENT}`,
+    );
+    expect(unauth.status).toBe(401);
+
+    const wrongMethod = await getJson(`${address.url}/simulate`, {
+      method: "POST",
+      headers: headers(),
+      body: "{}",
+    });
+    expect(wrongMethod.status).toBe(405);
+  });
+
+  it("validates query parameters on /simulate", async () => {
+    const { address } = await start();
+
+    const missing = await getJson(`${address.url}/simulate?from=arc`, {
+      headers: headers(),
+    });
+    expect(missing.status).toBe(400);
+    expect(missing.body).toEqual({ error: "to is required" });
+
+    const badSpeed = await getJson(
+      `${address.url}/simulate?from=arc&to=stellar&amount=10&recipient=${RECIPIENT}&speed=turbo`,
+      { headers: headers() },
+    );
+    expect(badSpeed.status).toBe(400);
+    expect(badSpeed.body).toEqual({ error: "speed must be standard or fast" });
+
+    const badNetwork = await getJson(
+      `${address.url}/simulate?from=arc&to=stellar&amount=10&recipient=${RECIPIENT}&network=devnet`,
+      { headers: headers() },
+    );
+    expect(badNetwork.status).toBe(400);
+    expect(badNetwork.body).toEqual({
+      error: "network must be mainnet or testnet",
+    });
+
+    const badMaxWait = await getJson(
+      `${address.url}/simulate?from=arc&to=stellar&amount=10&recipient=${RECIPIENT}&maxWait=-5`,
+      { headers: headers() },
+    );
+    expect(badMaxWait.status).toBe(400);
+    expect(badMaxWait.body).toEqual({
+      error: "maxWait must be a non-negative integer",
     });
   });
 });
