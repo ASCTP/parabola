@@ -23,6 +23,10 @@ describe("package subpath exports", () => {
     expect(execution.queryTransferRecords).toBeTypeOf("function");
     expect(execution.queryTransferStore).toBeTypeOf("function");
     expect(execution.MAX_TRANSFER_PAGE_LIMIT).toBe(200);
+    expect(execution.SchemaMigrationRegistry).toBeTypeOf("function");
+    expect(execution.UnsupportedSchemaVersionError).toBeTypeOf("function");
+    expect(execution.migrateFileStoreDirectory).toBeTypeOf("function");
+    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(2);
   });
 
   it("exposes the indexer surface", () => {
@@ -33,12 +37,22 @@ describe("package subpath exports", () => {
     expect(indexer.MemoryIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.FileIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteIndexerCursorStore).toBeTypeOf("function");
+    expect(indexer.MemoryEventInboxStore).toBeTypeOf("function");
+    expect(indexer.FileEventInboxStore).toBeTypeOf("function");
+    expect(indexer.RemoteEventInboxStore).toBeTypeOf("function");
+    expect(indexer.attachInboxEvent).toBeTypeOf("function");
+    expect(indexer.verifyInboxEventForRecord).toBeTypeOf("function");
+    expect(indexer.inboxEventId).toBeTypeOf("function");
     expect(indexer.RemoteStoreError).toBeTypeOf("function");
+    expect(indexer.getIndexerStatus).toBeTypeOf("function");
+    expect(indexer.recordIndexerSyncMetrics).toBeTypeOf("function");
+    expect(indexer.DEFAULT_INDEXER_THRESHOLDS).toBeDefined();
   });
 
   it("exposes the API and store server surface", () => {
     expect(api.createApiServer).toBeTypeOf("function");
     expect(api.createStoreServer).toBeTypeOf("function");
+    expect(api.getIndexerStatus).toBeTypeOf("function");
     expect(api.BearerAuthGuard).toBeTypeOf("function");
     expect(api.compareTokens).toBeTypeOf("function");
     expect(api.generateAuthToken).toBeTypeOf("function");
@@ -53,6 +67,14 @@ describe("package subpath exports", () => {
     expect(observability.JsonLogger).toBeTypeOf("function");
     expect(observability.OpenTelemetryMetrics).toBeTypeOf("function");
     expect(observability.createOpenTelemetryMetrics).toBeTypeOf("function");
+    expect(observability.PrometheusMetrics).toBeTypeOf("function");
+    expect(observability.createPrometheusMetrics).toBeTypeOf("function");
+    expect(observability.renderPrometheus).toBeTypeOf("function");
+    expect(observability.renderMetricsForScrape).toBeTypeOf("function");
+    expect(observability.DEFAULT_PROMETHEUS_HISTOGRAM_BUCKETS).toBeDefined();
+    expect(observability.PROMETHEUS_CONTENT_TYPE).toBe(
+      "text/plain; version=0.0.4; charset=utf-8",
+    );
     expect(observability.PARABOLA_METRIC_DEFINITIONS).toBeDefined();
     expect(observability.RECOMMENDED_HISTOGRAM_BOUNDARIES).toBeDefined();
     expect(observability.noopMetrics).toBeDefined();
@@ -84,5 +106,6 @@ describe("package subpath exports", () => {
     expect(webhooks.signWebhookPayload).toBeTypeOf("function");
     expect(webhooks.verifyWebhookSignature).toBeTypeOf("function");
     expect(webhooks.transferWebhookEvent).toBeTypeOf("function");
+    expect(webhooks.inboxWebhookEvent).toBeTypeOf("function");
   });
 });

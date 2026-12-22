@@ -16,8 +16,24 @@ import {
   parseTransferQueryParams,
   queryTransferStore,
 } from "./execution/query.js";
+import {
+  migrateFileStoreDirectory,
+  type MigrateDirectoryResult,
+  type VersionedRecordKind,
+} from "./execution/schema-version.js";
 import { MemoryTransferStore } from "./execution/memory-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
+import {
+  attachInboxEvent,
+  FileEventInboxStore,
+  serializeInboxEvent,
+} from "./indexer/inbox.js";
+import { InboxEventNotFoundError } from "./indexer/errors.js";
+import type {
+  IndexerKind,
+  IndexerLagThresholds,
+  IndexerStreamConfig,
+} from "./indexer/status.js";
 import { createSettlementRuntime } from "./runtime.js";
 import { createStoreServer } from "./store-server.js";
 import type {
@@ -29,6 +45,7 @@ import type {
 import {
   type ArcWorkerStreamOptions,
   createIndexerWorker,
+  type IndexerWorker,
   type StellarWorkerStreamOptions,
   type WorkerCycleResult,
 } from "./worker.js";
@@ -53,15 +70,18 @@ export interface CliDependencies {
 
 const DEFAULT_STORE_DIR = ".parabola/transfers";
 const DEFAULT_CURSOR_DIR = ".parabola/cursors";
+const DEFAULT_INBOX_DIR = ".parabola/inbox";
 const DEFAULT_ARC_CONFIRMATIONS = 12;
 const DEFAULT_INTERVAL_MS = 15_000;
+const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
 
 const USAGE = `Usage: parabola <command> [options]
 
 Commands:
-  list       List stored transfer records
+  list       List stored transfer records (--tag, --metadata key=value, --search)
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
+  inbox      Inspect and attach unmatched or ambiguous indexed events
   simulate   Run pre-flight checks for a transfer without signing
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
@@ -101,6 +121,12 @@ resolve:
   --from <arc|stellar>    Required
   --burn-tx <hash>        Required
 
+inbox:
+  list                              List unmatched and ambiguous inbox events
+  show <eventId>                    Show details for an inbox event
+  attach <eventId> <idempotencyKey> Verify and attach an inbox event to a transfer
+  --inbox-dir <path>                Inbox store directory (default: ${DEFAULT_INBOX_DIR})
+
 simulate:
   --from <arc|stellar>    Required
   --to <arc|stellar>      Required
@@ -115,6 +141,7 @@ simulate:
 
 sync:
   --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --inbox-dir <path>      Inbox store directory (default: ${DEFAULT_INBOX_DIR})
   --arc-start-block <n>
   --arc-confirmations <n> Default: ${DEFAULT_ARC_CONFIRMATIONS}
   --arc-reorg-window <n>
@@ -125,19 +152,34 @@ sync:
   --no-stellar-mints      Disable Stellar mint indexing
   --watch                 Keep running
   --interval <ms>         Watch interval (default: ${DEFAULT_INTERVAL_MS})
+  --drain-timeout <ms>    Graceful shutdown drain deadline in ms (default: ${DEFAULT_DRAIN_DEADLINE_MS})
 
 serve:
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --host <name>           Bind address (default: 127.0.0.1)
-  --port <n>              Bind port (default: 8787)
-  --token <value>         Bearer token, or set PARABOLA_API_TOKEN
+  --cursor-dir <path>              Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --inbox-dir <path>               Inbox store directory (default: ${DEFAULT_INBOX_DIR})
+  --host <name>                    Bind address (default: 127.0.0.1)
+  --port <n>                       Bind port (default: 8787)
+  --token <value>                  Bearer token, or set PARABOLA_API_TOKEN
+  --health-streams <list>          Comma-separated streams for /health (e.g. arc:burns,stellar:mints)
+  --arc-max-lag <blocks>           Max Arc block lag before /health reports degraded (default: 50)
+  --stellar-max-lag <ledgers>      Max Stellar ledger lag before /health reports degraded (default: 30)
+  --indexer-max-staleness <secs>   Max seconds since cursor update before degraded (default: 300)
 
 store:
-  --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --host <name>           Bind address (default: 127.0.0.1)
-  --port <n>              Bind port (default: 8788)
-  --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --inbox-dir <path>              Inbox store directory (default: ${DEFAULT_INBOX_DIR})
+  --host <name>                   Bind address (default: 127.0.0.1)
+  --port <n>                      Bind port (default: 8788)
+  --token <value>                 Bearer token, or set PARABOLA_STORE_TOKEN
+
+store migrate:
+  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --webhook-endpoints-dir <path>  Optional webhook endpoints file store directory
+  --webhook-deliveries-dir <path> Optional webhook deliveries file store directory
+  --backup-dir <path>             Optional base backup directory
+  --json                          Print machine-readable JSON
 
 token generate:
   --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
@@ -153,13 +195,30 @@ Exit codes:
   6  Partial success (some tasks in a batch succeeded, others failed)
 `;
 
+type FlagValue = string | true | false | string[];
+
+function setFlag(
+  values: Map<string, FlagValue>,
+  name: string,
+  value: FlagValue,
+): void {
+  const existing = values.get(name);
+  if (existing === undefined) {
+    values.set(name, value);
+  } else if (Array.isArray(existing)) {
+    existing.push(value as string);
+  } else {
+    values.set(name, [existing as string, value as string]);
+  }
+}
+
 interface ParsedArgs {
-  values: Map<string, string | true | false>;
+  values: Map<string, FlagValue>;
   positionals: string[];
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
-  const values = new Map<string, string | true | false>();
+  const values = new Map<string, FlagValue>();
   const positionals: string[] = [];
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -182,12 +241,12 @@ function parseArgs(argv: string[]): ParsedArgs {
       continue;
     }
     if (inline !== undefined) {
-      values.set(name, inline);
+      setFlag(values, name, inline);
       continue;
     }
     const next = argv[index + 1];
     if (next !== undefined && !next.startsWith("--")) {
-      values.set(name, next);
+      setFlag(values, name, next);
       index += 1;
       continue;
     }
@@ -245,6 +304,20 @@ function stringFlag(
   return value;
 }
 
+function repeatedStringFlag(parsed: ParsedArgs, name: string): string[] {
+  const value = parsed.values.get(name);
+  if (value === undefined) {
+    return [];
+  }
+  const entries = Array.isArray(value) ? value : [value];
+  return entries.map((entry) => {
+    if (typeof entry !== "string" || entry.trim() === "") {
+      throw new Error(`Option --${name} requires a value`);
+    }
+    return entry;
+  });
+}
+
 function requiredStringFlag(parsed: ParsedArgs, name: string): string {
   const value = stringFlag(parsed, name);
   if (value === undefined) {
@@ -269,6 +342,11 @@ function booleanFlag(
   }
   if (value === false || value === "false") {
     return false;
+  }
+  if (Array.isArray(value)) {
+    throw new CliUsageError(`Option --${name} may only be given once`, {
+      option: name,
+    });
   }
   throw new CliUsageError(`Option --${name} must be true or false`, {
     option: name,
@@ -419,6 +497,9 @@ async function listCommand(
     "limit",
     "order",
     "cursor",
+    "tag",
+    "metadata",
+    "search",
   ]);
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
@@ -449,7 +530,32 @@ async function listCommand(
     }
   }
 
+  const metadata: Record<string, string> = {};
+  for (const entry of repeatedStringFlag(parsed, "metadata")) {
+    const equals = entry.indexOf("=");
+    if (equals <= 0) {
+      throw new CliUsageError("Option --metadata must be key=value", {
+        option: "metadata",
+        value: entry,
+      });
+    }
+    metadata[entry.slice(0, equals)] = entry.slice(equals + 1);
+  }
+  const tags = repeatedStringFlag(parsed, "tag");
+  const search = stringFlag(parsed, "search");
+  const listQuery = {
+    ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
+    ...(tags.length === 0 ? {} : { tags }),
+    ...(search === undefined ? {} : { search }),
+  };
+
   const query = parseTransferQueryParams(params);
+  if (query.hasQuery && Object.keys(listQuery).length > 0) {
+    throw new CliUsageError(
+      "--metadata, --tag, and --search cannot be combined with paging or field filters",
+      { option: "search" },
+    );
+  }
   let records: Awaited<ReturnType<typeof store.list>>;
   let nextCursor: string | undefined;
 
@@ -458,7 +564,7 @@ async function listCommand(
     records = page.transfers;
     nextCursor = page.nextCursor;
   } else {
-    records = await store.list();
+    records = await store.list(listQuery);
   }
 
   const payload = query.hasQuery
@@ -472,7 +578,7 @@ async function listCommand(
       return "No transfers.";
     }
     const lines = [
-      "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED",
+      "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED\tTAGS\tMETADATA",
       ...records.map((record) =>
         [
           record.idempotencyKey,
@@ -481,6 +587,10 @@ async function listCommand(
           record.amount,
           record.network,
           new Date(record.updatedAt).toISOString(),
+          (record.tags ?? []).join(","),
+          Object.entries(record.metadata ?? {})
+            .map(([key, value]) => `${key}=${value}`)
+            .join(","),
         ].join("\t"),
       ),
     ];
@@ -739,6 +849,196 @@ function stellarOptions(
   };
 }
 
+export async function watchWorkerUntilSignal(
+  worker: Pick<IndexerWorker, "start" | "drain">,
+  drainDeadlineMs: number,
+  io: CliIo,
+  signalTarget: {
+    once(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+    off(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+  } = process,
+): Promise<CliExitCode> {
+  return await new Promise<CliExitCode>((resolve, reject) => {
+    let settled = false;
+    let draining = false;
+    const cleanup = () => {
+      signalTarget.off("SIGINT", shutdown);
+      signalTarget.off("SIGTERM", shutdown);
+    };
+    const shutdown = () => {
+      if (settled || draining) {
+        return;
+      }
+      draining = true;
+      cleanup();
+      void worker.drain(drainDeadlineMs).then(
+        (result) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          if (!result.drained || result.abandoned.length > 0) {
+            writeError(
+              io,
+              `Shutdown drain deadline (${drainDeadlineMs}ms) exceeded; abandoned streams: ${result.abandoned.join(", ")}`,
+            );
+            resolve(CLI_EXIT_CODES.ERROR);
+            return;
+          }
+          resolve(CLI_EXIT_CODES.OK);
+        },
+        (error) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          reject(error);
+        },
+      );
+    };
+
+    signalTarget.once("SIGINT", shutdown);
+    signalTarget.once("SIGTERM", shutdown);
+
+    void worker.start().then(
+      () => {
+        if (settled || draining) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(CLI_EXIT_CODES.OK);
+      },
+      (error) => {
+        if (settled || draining) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
+function json(value: unknown): string {
+  return JSON.stringify(
+    value,
+    (_key, entry) => (typeof entry === "bigint" ? entry.toString() : entry),
+    2,
+  );
+}
+
+async function inboxCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  const [subcommand, ...args] = parsed.positionals;
+  if (!subcommand) {
+    throw new Error("inbox requires a subcommand: list, show, or attach");
+  }
+
+  const inboxStore = new FileEventInboxStore(
+    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
+  );
+
+  if (subcommand === "list") {
+    assertKnownFlags(parsed, ["inbox-dir", "output", "json"]);
+    if (args.length > 0) {
+      throw new Error(`Unexpected argument: ${args[0]}`);
+    }
+    const entries = await inboxStore.list();
+    const rendered = formatOutput(
+      format,
+      entries.map((entry) => serializeInboxEvent(entry)),
+      () => {
+        if (entries.length === 0) {
+          return "No inbox events.";
+        }
+        const rows = entries.map((entry) =>
+          [
+            entry.id,
+            entry.chain,
+            entry.kind,
+            entry.network,
+            entry.position.toString(),
+            entry.reason,
+            entry.transactionHash,
+          ].join("\t"),
+        );
+        return ["ID\tCHAIN\tKIND\tNETWORK\tPOSITION\tREASON\tTX", ...rows].join(
+          "\n",
+        );
+      },
+    );
+    write(io, rendered);
+    return CLI_EXIT_CODES.OK;
+  }
+
+  if (subcommand === "show") {
+    assertKnownFlags(parsed, ["inbox-dir", "output", "json"]);
+    const [eventId, extra] = args;
+    if (!eventId) {
+      throw new Error("inbox show requires an event id");
+    }
+    if (extra !== undefined) {
+      throw new Error(`Unexpected argument: ${extra}`);
+    }
+    const entry = await inboxStore.get(eventId);
+    if (!entry) {
+      throw new InboxEventNotFoundError(eventId);
+    }
+    const rendered = formatOutput(format, serializeInboxEvent(entry), () =>
+      [
+        `id: ${entry.id}`,
+        `chain: ${entry.chain}`,
+        `kind: ${entry.kind}`,
+        `network: ${entry.network}`,
+        `position: ${entry.position}`,
+        `reason: ${entry.reason}`,
+        `tx: ${entry.transactionHash}`,
+        `event: ${json(serializeInboxEvent(entry).event)}`,
+      ].join("\n"),
+    );
+    write(io, rendered);
+    return CLI_EXIT_CODES.OK;
+  }
+
+  if (subcommand === "attach") {
+    assertKnownFlags(parsed, ["inbox-dir", "store-dir", "output", "json"]);
+    const [eventId, idempotencyKey, extra] = args;
+    if (!eventId || !idempotencyKey) {
+      throw new Error("inbox attach requires <eventId> <idempotencyKey>");
+    }
+    if (extra !== undefined) {
+      throw new Error(`Unexpected argument: ${extra}`);
+    }
+    const store = new FileTransferStore(
+      stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    );
+    const attached = await attachInboxEvent({
+      store,
+      inboxStore,
+      eventId,
+      idempotencyKey,
+    });
+    const rendered = formatOutput(
+      format,
+      {
+        event: serializeInboxEvent(attached.event),
+        outcome: attached.outcome,
+      },
+      () =>
+        `attached ${attached.event.id} to ${attached.outcome.record.idempotencyKey}: ${attached.outcome.record.phase} (${attached.outcome.changed ? "changed" : "unchanged"})`,
+    );
+    write(io, rendered);
+    return CLI_EXIT_CODES.OK;
+  }
+
+  throw new Error(`Unknown inbox subcommand: ${subcommand}`);
+}
+
 async function syncCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -748,6 +1048,7 @@ async function syncCommand(
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "inbox-dir",
     "network",
     "arc-start-block",
     "arc-confirmations",
@@ -759,6 +1060,7 @@ async function syncCommand(
     "stellar-mints",
     "watch",
     "interval",
+    "drain-timeout",
     "output",
     "json",
   ]);
@@ -794,12 +1096,21 @@ async function syncCommand(
   const cursorStore = new FileIndexerCursorStore(
     stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
   );
+  const inboxStore = new FileEventInboxStore(
+    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
+  );
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const watch = booleanFlag(parsed, "watch");
+  const drainDeadlineMs = integerFlag(
+    parsed,
+    "drain-timeout",
+    DEFAULT_DRAIN_DEADLINE_MS,
+  ) as number;
 
   const worker = (deps.createWorker ?? createIndexerWorker)({
     runtime,
     cursorStore,
+    inboxStore,
     arc,
     stellar,
     intervalMs,
@@ -823,16 +1134,54 @@ async function syncCommand(
       .join(" and ")} on ${network}. Press Ctrl+C to stop.`,
   );
 
-  const shutdown = () => worker.stop();
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
-  try {
-    await worker.start();
-  } finally {
-    process.off("SIGINT", shutdown);
-    process.off("SIGTERM", shutdown);
+  return await watchWorkerUntilSignal(worker, drainDeadlineMs, io);
+}
+
+export function parseHealthStreamsFlag(
+  raw: string | undefined,
+  network: Network,
+): IndexerStreamConfig[] | undefined {
+  if (!raw) {
+    return undefined;
   }
-  return CLI_EXIT_CODES.OK;
+  const streams: IndexerStreamConfig[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const [chain, kind] = trimmed.split(":");
+    if (
+      (chain !== "arc" && chain !== "stellar") ||
+      (kind !== "burns" && kind !== "mints")
+    ) {
+      throw new Error(
+        `Invalid --health-streams entry "${trimmed}": expected <arc|stellar>:<burns|mints>`,
+      );
+    }
+    streams.push({ chain, kind: kind as IndexerKind, network });
+  }
+  return streams.length > 0 ? streams : undefined;
+}
+
+export function parseIndexerThresholdsFlags(
+  parsed: ParsedArgs,
+): IndexerLagThresholds | undefined {
+  const maxArcBlockLag = bigintFlag(parsed, "arc-max-lag");
+  const maxStellarLedgerLag = bigintFlag(parsed, "stellar-max-lag");
+  const maxStalenessSeconds = integerFlag(parsed, "indexer-max-staleness");
+  if (
+    maxArcBlockLag === undefined &&
+    maxStellarLedgerLag === undefined &&
+    maxStalenessSeconds === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(maxArcBlockLag !== undefined ? { maxArcBlockLag } : {}),
+    ...(maxStellarLedgerLag !== undefined ? { maxStellarLedgerLag } : {}),
+    ...(maxStalenessSeconds !== undefined ? { maxStalenessSeconds } : {}),
+  };
 }
 
 async function serveCommand(
@@ -843,12 +1192,25 @@ async function serveCommand(
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "inbox-dir",
+    "network",
     "host",
     "port",
     "token",
+    "health-streams",
+    "arc-max-lag",
+    "stellar-max-lag",
+    "indexer-max-staleness",
     "output",
     "json",
   ]);
+
+  const network = networkFlag(parsed);
+  const indexerStreams = parseHealthStreamsFlag(
+    stringFlag(parsed, "health-streams"),
+    network,
+  );
+  const indexerThresholds = parseIndexerThresholdsFlags(parsed);
 
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
@@ -856,15 +1218,78 @@ async function serveCommand(
   const cursorStore = new FileIndexerCursorStore(
     stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
   );
+  const inboxStore = new FileEventInboxStore(
+    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
+  );
   const api = createApiServer({
     store,
     cursorStore,
+    inboxStore,
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
+    ...(indexerStreams ? { indexerStreams } : {}),
+    ...(indexerThresholds ? { indexerThresholds } : {}),
   });
 
   return await runUntilSignal(api, io, format);
+}
+
+async function storeMigrateCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [
+    "store-dir",
+    "cursor-dir",
+    "webhook-endpoints-dir",
+    "webhook-deliveries-dir",
+    "backup-dir",
+    "output",
+    "json",
+  ]);
+
+  const backupBase = stringFlag(parsed, "backup-dir");
+  const targets: Array<{ kind: VersionedRecordKind; directory: string }> = [
+    {
+      kind: "transfer",
+      directory: stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    },
+    {
+      kind: "cursor",
+      directory: stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
+    },
+  ];
+  const endpointsDir = stringFlag(parsed, "webhook-endpoints-dir");
+  if (endpointsDir) {
+    targets.push({ kind: "webhookEndpoint", directory: endpointsDir });
+  }
+  const deliveriesDir = stringFlag(parsed, "webhook-deliveries-dir");
+  if (deliveriesDir) {
+    targets.push({ kind: "webhookDelivery", directory: deliveriesDir });
+  }
+
+  const results: MigrateDirectoryResult[] = [];
+  for (const target of targets) {
+    const result = await migrateFileStoreDirectory({
+      directory: target.directory,
+      kind: target.kind,
+      backupDir: backupBase ? `${backupBase}/${target.kind}` : undefined,
+    });
+    results.push(result);
+  }
+
+  const rendered = formatOutput(format, { results }, () =>
+    results
+      .map((result) => {
+        const backup = result.backupDir ? ` (backup: ${result.backupDir})` : "";
+        return `${result.kind} (${result.directory}): migrated=${result.migratedFiles}, alreadyCurrent=${result.alreadyCurrentFiles}, total=${result.totalFiles}${backup}`;
+      })
+      .join("\n"),
+  );
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
 }
 
 async function storeCommand(
@@ -875,6 +1300,7 @@ async function storeCommand(
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "inbox-dir",
     "host",
     "port",
     "token",
@@ -888,6 +1314,9 @@ async function storeCommand(
     ),
     cursorStore: new FileIndexerCursorStore(
       stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
+    ),
+    inboxStore: new FileEventInboxStore(
+      stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
     ),
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8788) as number,
@@ -989,6 +1418,17 @@ async function runCli(
     if (command === "token") {
       format = outputFormatFlag(parsed);
       return await tokenCommand(parsed, io, format);
+    }
+    if (command === "inbox") {
+      format = outputFormatFlag(parsed);
+      return await inboxCommand(parsed, io, format);
+    }
+    if (command === "store" && parsed.positionals[0] === "migrate") {
+      if (parsed.positionals.length > 1) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+      }
+      format = outputFormatFlag(parsed);
+      return await storeMigrateCommand(parsed, io, format);
     }
     if (parsed.positionals.length > 0) {
       throw new CliUsageError(`Unexpected argument: ${parsed.positionals[0]}`, {

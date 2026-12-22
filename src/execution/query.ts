@@ -1,6 +1,11 @@
 import type { TransferPhase } from "../kernel/state.js";
 import type { ChainId, Network } from "../types.js";
-import type { TransferRecord, TransferStore } from "./contracts.js";
+import type {
+  TransferListQuery,
+  TransferRecord,
+  TransferStore,
+} from "./contracts.js";
+import { parseTransferListQuery } from "./record.js";
 
 /** Default page size for `TransferStore.query()`. */
 export const DEFAULT_TRANSFER_PAGE_LIMIT = 50;
@@ -479,4 +484,32 @@ export function parseTransferQueryParams(params: URLSearchParams): {
 
   validateTransferQuery(filter, page);
   return { hasQuery: true, filter, page };
+}
+
+/**
+ * Splits request query parameters into indexed page options and list filters.
+ * Metadata, tag, and q filters are answered by the list path only, so they
+ * cannot be combined with paging or field filter parameters.
+ */
+export function parseTransferRequest(params: URLSearchParams): {
+  hasQuery: boolean;
+  filter: TransferQuery;
+  page: TransferPageOptions;
+  list: TransferListQuery;
+} {
+  const list = parseTransferListQuery(params);
+  const pageParams = new URLSearchParams();
+  for (const [name, value] of params) {
+    if (name === "tag" || name === "q" || name.startsWith("metadata.")) {
+      continue;
+    }
+    pageParams.append(name, value);
+  }
+  const page = parseTransferQueryParams(pageParams);
+  if (page.hasQuery && Object.keys(list).length > 0) {
+    throw new RangeError(
+      "metadata, tag, and q filters cannot be combined with paging or field filter parameters",
+    );
+  }
+  return { ...page, list };
 }
