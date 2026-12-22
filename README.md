@@ -645,7 +645,9 @@ await probeChainAdapter(arcAdapter, {
 });
 ```
 
-`assertChainAdapterConforms` is static and safe to run in unit tests. `probeChainAdapter` is an opt-in live check that calls the adapter's burn, mint, and recipient-check paths with the values you provide, so run it on testnet with funded keys. `@asctp/parabola/providers` adds `ChainAdapterRegistry`, which validates adapters, rejects duplicate chains, and builds the `chains` record the kernel consumes.
+`assertChainAdapterConforms` is static and safe to run in unit tests. `probeChainAdapter` is an opt-in live check that calls the adapter's burn, mint, and recipient-check paths with the values you provide, so run it on testnet with funded keys.
+
+Adapter authors for non-EVM or custom chains can supply a `ChainAdapterValidators` hook object (`validateChain`, `validateTransactionHash`, `validateRecipient`, and optional description fields) or use the exported presets (`arcAdapterValidators`, `stellarAdapterValidators`, `solanaAdapterValidators`) and format helpers (`createAllowedChainsValidator`, `isEvmAddress`, `isEvmTransactionHash`, `isStellarAddress`, `isStellarTransactionHash`, `isSolanaAddress`, `isSolanaTransactionSignature`). `runChainAdapterTestKit` runs static conformance, request immutability, and probe checks in any test runner, and `probeSolanaDevnet` runs a live Solana devnet burn and recipient check when `SOLANA_PRIVATE_KEY` and `SOLANA_RPC_URL` are set (and skips with a clear message otherwise). `@asctp/parabola/providers` adds `ChainAdapterRegistry`, which validates adapters, rejects duplicate chains, and builds the `chains` record the kernel consumes.
 
 ## Handling errors
 

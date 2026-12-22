@@ -15,6 +15,12 @@ export {
 export { getAttestation } from "./iris/poll.js";
 export { decodeCctpMessage } from "./utils/message.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
+export {
+  DestinationCallerMismatchError,
+  ZERO_DESTINATION_CALLER,
+  assertDestinationCallerMatches,
+  encodeDestinationCaller,
+} from "./utils/destination-caller.js";
 export { decimalsForChain } from "./utils/amount.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
