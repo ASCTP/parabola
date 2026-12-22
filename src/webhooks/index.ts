@@ -1,16 +1,36 @@
 export type {
+  InboxWebhookEvent,
+  InboxWebhookEventType,
+  TransferWebhookData,
   TransferWebhookEvent,
   TransferWebhookEventType,
   WebhookDelivery,
+  WebhookDeliveryAttempt,
+  WebhookDeliveryAttemptOutcome,
   WebhookDeliveryStatus,
   WebhookDeliveryStore,
+  WebhookDestinationValidator,
   WebhookEndpoint,
   WebhookEndpointStore,
   WebhookEvent,
   WebhookFetch,
   WebhookHttpRequest,
   WebhookHttpResponse,
+  WebhookTransport,
+  WebhookTransportMessage,
+  WebhookTransportRegistry,
+  WebhookTransportResult,
 } from "./contracts.js";
+export {
+  appendAttemptLog,
+  cloneAttemptLog,
+  DEFAULT_MAX_ATTEMPT_LOG_ENTRIES,
+  DEFAULT_MAX_RESPONSE_BODY_CHARS,
+  migrateWebhookDelivery,
+  migrateWebhookDeliveryStore,
+  sanitizeAttemptText,
+} from "./attempt-history.js";
+export type { WebhookDeliveryMigrationResult } from "./attempt-history.js";
 export {
   InvalidWebhookEventError,
   WebhookConfigurationError,
@@ -20,10 +40,46 @@ export {
   WebhookEndpointNotFoundError,
 } from "./errors.js";
 export {
+  assertKafkaTopicName,
+  assertSqsQueueUrl,
   assertWebhookEndpoint,
   assertWebhookEndpoints,
 } from "./endpoint-validation.js";
+export type { AssertWebhookEndpointOptions } from "./endpoint-validation.js";
+export {
+  assertHttpWebhookDestination,
+  DEFAULT_WEBHOOK_TRANSPORT,
+  defaultWebhookTransports,
+  HttpWebhookTransport,
+} from "./http-transport.js";
+export type { HttpWebhookTransportOptions } from "./http-transport.js";
+export {
+  classifySqsError,
+  isFifoQueueUrl,
+  SqsWebhookTransport,
+} from "./sqs-transport.js";
+export type {
+  SqsClientLike,
+  SqsErrorClassification,
+  SqsMessageAttributeValue,
+  SqsSendMessageInput,
+  SqsSendMessageOutput,
+  SqsWebhookTransportOptions,
+} from "./sqs-transport.js";
+export {
+  classifyKafkaError,
+  extractKafkaTransferKey,
+  KafkaWebhookTransport,
+} from "./kafka-transport.js";
+export type {
+  KafkaErrorClassification,
+  KafkaProducerLike,
+  KafkaProducerRecord,
+  KafkaRecordMessage,
+  KafkaWebhookTransportOptions,
+} from "./kafka-transport.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
+export type { WebhookEndpointManagerOptions } from "./endpoint-manager.js";
 export { MemoryWebhookEndpointStore } from "./endpoint-memory-store.js";
 export { FileWebhookEndpointStore } from "./endpoint-file-store.js";
 export { MemoryWebhookDeliveryStore } from "./memory-store.js";
@@ -39,12 +95,17 @@ export type {
 } from "./signature.js";
 export { transferWebhookEvent } from "./transfer-event.js";
 export type { TransferWebhookEventOptions } from "./transfer-event.js";
+export { inboxWebhookEvent } from "./inbox-event.js";
+export type { InboxWebhookEventOptions } from "./inbox-event.js";
 export {
+  selectRoundRobinByEndpoint,
   WebhookDispatcher,
   webhookDeliveryId,
 } from "./dispatcher.js";
 export type {
+  WebhookAdaptiveBackoffOptions,
   WebhookDeliveryResult,
   WebhookDispatchResult,
   WebhookDispatcherOptions,
+  WebhookEndpointRateLimit,
 } from "./dispatcher.js";

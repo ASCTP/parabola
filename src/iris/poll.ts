@@ -6,11 +6,48 @@ import {
 } from "../constants.js";
 import { AttestationNotReadyError, IrisRequestError } from "../errors.js";
 import {
+  runInSpan,
+  type SettlementTracer,
+  type SpanAttributes,
+  type TraceContext,
+} from "../observability.js";
+import {
   assertIrisFeesResponse,
   assertIrisMessagesResponse,
   IrisSchemaError,
 } from "./schema.js";
 import type { IrisMessage } from "./types.js";
+
+export interface IrisTraceOptions {
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
+  route?: string;
+  network?: string;
+  idempotencyKey?: string;
+  signal?: AbortSignal;
+}
+
+function irisAttributes(
+  operation: string,
+  useSandbox: boolean,
+  trace?: IrisTraceOptions,
+  extra?: SpanAttributes,
+): SpanAttributes {
+  const attributes: SpanAttributes = {
+    "parabola.iris.operation": operation,
+    "parabola.network": trace?.network ?? (useSandbox ? "testnet" : "mainnet"),
+  };
+  if (trace?.route) {
+    attributes["parabola.route"] = trace.route;
+  }
+  if (trace?.idempotencyKey) {
+    attributes["parabola.idempotency_key"] = trace.idempotencyKey;
+  }
+  if (extra) {
+    Object.assign(attributes, extra);
+  }
+  return attributes;
+}
 
 export function irisBaseUrl(useSandbox: boolean): string {
   return useSandbox ? IRIS_SANDBOX_BASE_URL : IRIS_MAINNET_BASE_URL;
@@ -21,17 +58,40 @@ export async function fetchFastTransferFeeBps(
   sourceDomain: number,
   destDomain: number,
   useSandbox: boolean,
+  trace?: IrisTraceOptions,
 ): Promise<number> {
   const url = `${irisBaseUrl(useSandbox)}burn/USDC/fees/${sourceDomain}/${destDomain}`;
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(
-      `Iris fees request failed: ${res.status} ${res.statusText}`,
-    );
+  const execute = async (
+    onStatus?: (status: number) => void,
+  ): Promise<number> => {
+    const res = await (trace?.signal
+      ? fetch(url, { signal: trace.signal })
+      : fetch(url));
+    onStatus?.(res.status);
+    if (!res.ok) {
+      throw new Error(
+        `Iris fees request failed: ${res.status} ${res.statusText}`,
+      );
+    }
+    const body = assertIrisFeesResponse(await res.json());
+    const fastEntry = body.find((entry) => entry.finalityThreshold <= 1000);
+    return fastEntry?.minimumFee ?? 0;
+  };
+
+  if (!trace?.tracer) {
+    return execute();
   }
-  const body = assertIrisFeesResponse(await res.json());
-  const fastEntry = body.find((entry) => entry.finalityThreshold <= 1000);
-  return fastEntry?.minimumFee ?? 0;
+
+  return runInSpan(
+    trace.tracer,
+    "parabola.iris.request",
+    irisAttributes("fees", useSandbox, trace),
+    trace.parentTraceContext,
+    (span) =>
+      execute((status) =>
+        span.setAttribute("http.response.status_code", status),
+      ),
+  );
 }
 
 /**
@@ -60,61 +120,107 @@ type PollOutcome =
 async function pollOnce(
   url: string,
   transactionHash: string,
+  useSandbox: boolean,
+  operation: "attestation_read" | "attestation_poll",
+  attempt: number,
+  trace?: IrisTraceOptions,
 ): Promise<PollOutcome> {
-  let res: Response;
-  try {
-    res = await fetch(url);
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    return {
-      kind: "failure",
-      error: new IrisRequestError(
-        `Iris attestation request for burn ${transactionHash} failed: ${reason}`,
-      ),
-    };
-  }
+  const execute = async (
+    onStatus?: (status: number) => void,
+  ): Promise<PollOutcome> => {
+    let res: Response;
+    try {
+      res = await (trace?.signal
+        ? fetch(url, { signal: trace.signal })
+        : fetch(url));
+    } catch (err) {
+      if (trace?.signal?.aborted) {
+        throw err;
+      }
+      const reason = err instanceof Error ? err.message : String(err);
+      return {
+        kind: "failure",
+        error: new IrisRequestError(
+          `Iris attestation request for burn ${transactionHash} failed: ${reason}`,
+        ),
+      };
+    }
 
-  if (res.status === 404) {
-    return { kind: "not-indexed" };
-  }
+    onStatus?.(res.status);
 
-  if (!res.ok) {
-    return {
-      kind: "failure",
-      error: new IrisRequestError(
-        `Iris attestation request for burn ${transactionHash} failed with ${res.status} ${res.statusText}`,
-        res.status,
-      ),
-    };
-  }
+    if (res.status === 404) {
+      return { kind: "not-indexed" };
+    }
 
-  let body: ReturnType<typeof assertIrisMessagesResponse>;
-  try {
-    body = assertIrisMessagesResponse(await res.json());
-  } catch (err) {
-    const reason =
-      err instanceof IrisSchemaError
-        ? err.message
-        : err instanceof Error
+    if (!res.ok) {
+      return {
+        kind: "failure",
+        error: new IrisRequestError(
+          `Iris attestation request for burn ${transactionHash} failed with ${res.status} ${res.statusText}`,
+          res.status,
+        ),
+      };
+    }
+
+    let body: ReturnType<typeof assertIrisMessagesResponse>;
+    try {
+      body = assertIrisMessagesResponse(await res.json());
+    } catch (err) {
+      const reason =
+        err instanceof IrisSchemaError
           ? err.message
-          : String(err);
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      return {
+        kind: "failure",
+        error: new IrisRequestError(
+          `Iris attestation response for burn ${transactionHash} was invalid: ${reason}`,
+          res.status,
+        ),
+      };
+    }
+    const message = body.messages[0];
+    if (!message) {
+      return { kind: "not-indexed" };
+    }
     return {
-      kind: "failure",
-      error: new IrisRequestError(
-        `Iris attestation response for burn ${transactionHash} was invalid: ${reason}`,
-        res.status,
-      ),
+      kind: "message",
+      message,
+      complete: message.status === "complete" && Boolean(message.attestation),
     };
-  }
-  const message = body.messages[0];
-  if (!message) {
-    return { kind: "not-indexed" };
-  }
-  return {
-    kind: "message",
-    message,
-    complete: message.status === "complete" && Boolean(message.attestation),
   };
+
+  if (!trace?.tracer) {
+    return execute();
+  }
+
+  return runInSpan(
+    trace.tracer,
+    "parabola.iris.request",
+    irisAttributes(operation, useSandbox, trace, {
+      "parabola.tx.burn": transactionHash,
+      "parabola.iris.attempt": attempt,
+    }),
+    trace.parentTraceContext,
+    async (span) => {
+      const outcome = await execute((status) =>
+        span.setAttribute("http.response.status_code", status),
+      );
+      if (outcome.kind === "failure") {
+        span.setAttribute("parabola.iris.outcome", "failure");
+        span.recordError(outcome.error);
+      } else if (outcome.kind === "not-indexed") {
+        span.setAttribute("parabola.iris.outcome", "not_indexed");
+      } else {
+        span.setAttribute(
+          "parabola.iris.outcome",
+          outcome.complete ? "complete" : "pending",
+        );
+      }
+      return outcome;
+    },
+  );
 }
 
 function attestationUrl(
@@ -139,6 +245,12 @@ export async function getAttestation(params: {
   sourceDomain: number;
   transactionHash: string;
   useSandbox: boolean;
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
+  route?: string;
+  network?: string;
+  idempotencyKey?: string;
+  signal?: AbortSignal;
 }): Promise<IrisMessage> {
   const outcome = await pollOnce(
     attestationUrl(
@@ -147,6 +259,10 @@ export async function getAttestation(params: {
       params.useSandbox,
     ),
     params.transactionHash,
+    params.useSandbox,
+    "attestation_read",
+    1,
+    params,
   );
 
   if (outcome.kind === "message") {
@@ -176,6 +292,12 @@ export async function pollForAttestation(params: {
   useSandbox: boolean;
   pollInterval?: number;
   pollTimeout?: number;
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
+  route?: string;
+  network?: string;
+  idempotencyKey?: string;
+  signal?: AbortSignal;
 }): Promise<IrisMessage> {
   const pollInterval = params.pollInterval ?? DEFAULT_POLL_INTERVAL_MS;
   const pollTimeout = params.pollTimeout ?? DEFAULT_POLL_TIMEOUT_MS;
@@ -187,9 +309,18 @@ export async function pollForAttestation(params: {
 
   const deadline = Date.now() + pollTimeout;
   let consecutiveFailures = 0;
+  let attempt = 0;
 
   while (Date.now() < deadline) {
-    const outcome = await pollOnce(url, params.transactionHash);
+    attempt += 1;
+    const outcome = await pollOnce(
+      url,
+      params.transactionHash,
+      params.useSandbox,
+      "attestation_poll",
+      attempt,
+      params,
+    );
 
     if (outcome.kind === "message" && outcome.complete) {
       return outcome.message;
