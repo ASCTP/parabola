@@ -155,7 +155,7 @@ export function renderApiExplorerHtml(
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>${doc.info.title} — Interactive Explorer</title>
+  <title>${doc.info.title}: Interactive Explorer</title>
 </head>
 <body>
   <h1>${doc.info.title} (${doc.info.version})</h1>
