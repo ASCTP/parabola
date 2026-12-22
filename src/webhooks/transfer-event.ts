@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 import type { TransferRecord } from "../execution/contracts.js";
-import { compactTimeline } from "../execution/timeline.js";
+import {
+  assertTimelineLimit,
+  compactTimeline,
+} from "../execution/timeline.js";
 import type {
   TransferWebhookData,
   TransferWebhookEvent,
@@ -46,6 +49,7 @@ export function transferWebhookEvent(
   if (!Number.isFinite(createdAt)) {
     throw new RangeError("Webhook event createdAt must be finite");
   }
+  assertTimelineLimit(options.maxTimelineEntries);
 
   const {
     timeline: rawTimeline,
@@ -62,7 +66,13 @@ export function transferWebhookEvent(
   };
   if (options.includeTimeline) {
     data.timeline = compactTimeline(rawTimeline, options.maxTimelineEntries);
-    if (timelineTruncated) {
+    const sliceDropped = (rawTimeline?.length ?? 0) - data.timeline.length;
+    if (sliceDropped > 0) {
+      const omitted = (timelineOmittedCount ?? 0) + sliceDropped;
+      data.timelineTruncated = true;
+      data.timelineOmittedCount = omitted;
+      data.timelineTruncationNote = `Timeline limited to the latest ${data.timeline.length} entries (${omitted} earlier transition(s) omitted)`;
+    } else if (timelineTruncated) {
       data.timelineTruncated = true;
       data.timelineOmittedCount = timelineOmittedCount;
       data.timelineTruncationNote = timelineTruncationNote;
