@@ -9,11 +9,23 @@ import type {
   EstimateFeeParams,
   FeeEstimate,
 } from "./types.js";
-import { fromRawAmount, toRawAmount } from "./utils/amount.js";
+import { formatUsdcAmount, parseUsdcAmount } from "./utils/encoding.js";
 
-function domainFor(chain: ChainId): number {
-  return chain === "arc" ? ARC_DOMAIN : STELLAR_DOMAIN;
-}
+export type SupportedEstimateChain = "arc" | "stellar" | "solana";
+
+/**
+ * Per-source-chain CCTP V2 route capabilities, sourced from Circle's CCTP V2
+ * supported blockchains reference:
+ * https://developers.circle.com/cctp/cctp-supported-blockchains
+ */
+export const ROUTE_CAPABILITIES: Record<
+  SupportedEstimateChain,
+  { domain: number; decimals: number; supportsFastTransfer: boolean }
+> = {
+  arc: { domain: ARC_DOMAIN, decimals: 6, supportsFastTransfer: true },
+  stellar: { domain: STELLAR_DOMAIN, decimals: 7, supportsFastTransfer: true },
+  solana: { domain: 5, decimals: 6, supportsFastTransfer: true },
+};
 
 // Arc's chain finality is sub-second, but Stellar's ~5s ledger close time and
 // Iris attestation overhead dominate standard-transfer duration.
@@ -28,6 +40,20 @@ export interface DurationEstimatorOptions {
   minSamples?: number;
   /** Maximum number of recent completed transfers queried per estimate. Default 100. */
   sampleLimit?: number;
+}
+
+export interface ExtendedFeeEstimate extends FeeEstimate {
+  /** Populated when a fast transfer request falls back to standard mode. */
+  fallbackReason?: string;
+}
+
+export interface ExtendedEstimateFeeParams {
+  from: SupportedEstimateChain;
+  to: SupportedEstimateChain;
+  amount: string;
+  speed: "standard" | "fast";
+  network?: "mainnet" | "testnet";
+  durationEstimator?: DurationEstimator;
 }
 
 /**
@@ -112,8 +138,13 @@ export function createDurationEstimator(
   };
 }
 
+/** Transfer history is only recorded for chains the runtime settles on. */
+function isObservedChain(chain: SupportedEstimateChain): chain is ChainId {
+  return chain === "arc" || chain === "stellar";
+}
+
 async function resolveDuration(
-  params: EstimateFeeParams,
+  params: EstimateFeeParams | ExtendedEstimateFeeParams,
   fallbackSeconds: number,
 ): Promise<
   Pick<
@@ -123,11 +154,16 @@ async function resolveDuration(
     | "estimatedDurationSource"
   >
 > {
-  if (!params.durationEstimator) {
-    return {
-      estimatedDurationSeconds: fallbackSeconds,
-      estimatedDurationSource: "default",
-    };
+  const fallback = {
+    estimatedDurationSeconds: fallbackSeconds,
+    estimatedDurationSource: "default" as const,
+  };
+  if (
+    !params.durationEstimator ||
+    !isObservedChain(params.from) ||
+    !isObservedChain(params.to)
+  ) {
+    return fallback;
   }
 
   let observed: Awaited<ReturnType<typeof params.durationEstimator.estimate>>;
@@ -139,17 +175,11 @@ async function resolveDuration(
       speed: params.speed,
     });
   } catch {
-    return {
-      estimatedDurationSeconds: fallbackSeconds,
-      estimatedDurationSource: "default",
-    };
+    return fallback;
   }
 
   if (!observed) {
-    return {
-      estimatedDurationSeconds: fallbackSeconds,
-      estimatedDurationSource: "default",
-    };
+    return fallback;
   }
 
   return {
@@ -160,8 +190,11 @@ async function resolveDuration(
 }
 
 export async function estimateFee(
-  params: EstimateFeeParams,
-): Promise<FeeEstimate> {
+  params: EstimateFeeParams | ExtendedEstimateFeeParams,
+): Promise<ExtendedFeeEstimate> {
+  const fromCap = ROUTE_CAPABILITIES[params.from];
+  const toCap = ROUTE_CAPABILITIES[params.to];
+
   if (params.speed === "standard") {
     const duration = await resolveDuration(params, STANDARD_DURATION_SECONDS);
     return {
@@ -171,21 +204,31 @@ export async function estimateFee(
     };
   }
 
+  if (!fromCap.supportsFastTransfer) {
+    const duration = await resolveDuration(params, STANDARD_DURATION_SECONDS);
+    return {
+      protocolFee: "0",
+      ...duration,
+      transferMode: "standard",
+      fallbackReason: `Fast transfer is not supported for source chain "${params.from}"`,
+    };
+  }
+
   const network = params.network ?? "mainnet";
   const [feeBps, duration] = await Promise.all([
     fetchFastTransferFeeBps(
-      domainFor(params.from),
-      domainFor(params.to),
+      fromCap.domain,
+      toCap.domain,
       network === "testnet",
     ),
     resolveDuration(params, FAST_DURATION_SECONDS),
   ]);
 
-  const amountRaw = toRawAmount(params.amount, params.from);
+  const amountRaw = parseUsdcAmount(params.amount, fromCap.decimals);
   const feeRaw = (amountRaw * BigInt(feeBps)) / 10_000n;
 
   return {
-    protocolFee: fromRawAmount(feeRaw, params.from),
+    protocolFee: formatUsdcAmount(feeRaw, fromCap.decimals),
     ...duration,
     transferMode: "fast",
   };

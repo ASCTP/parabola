@@ -5,12 +5,16 @@ export {
   simulateTransfer,
 } from "./transfer.js";
 export {
+  ROUTE_CAPABILITIES,
   computePercentile,
   createDurationEstimator,
   DEFAULT_DURATION_MIN_SAMPLES,
   DEFAULT_DURATION_SAMPLE_LIMIT,
   estimateFee,
   type DurationEstimatorOptions,
+  type ExtendedEstimateFeeParams,
+  type ExtendedFeeEstimate,
+  type SupportedEstimateChain,
 } from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
 export { decodeCctpMessage } from "./utils/message.js";
