@@ -1,4 +1,4 @@
-import { IrisRequestError } from "../errors.js";
+import { REATTESTATION_TIMEOUT_MS } from "../constants.js";
 import { irisBaseUrl, pollForAttestation } from "./poll.js";
 import type { IrisMessage } from "./types.js";
 
@@ -56,16 +56,25 @@ export async function requestReattestation(
   const fetchFn = params.fetchFn ?? fetch;
   const url = `${irisBaseUrl(params.useSandbox)}reattest/${encodeURIComponent(cleanNonce)}`;
 
+  const signal = AbortSignal.timeout(REATTESTATION_TIMEOUT_MS);
   let res: Response;
   try {
     res = await fetchFn(url, {
       method: "POST",
       headers: { accept: "application/json" },
+      signal,
     });
   } catch (err) {
+    if (signal.aborted) {
+      throw new ReattestationError(
+        `Iris reattestation for nonce ${cleanNonce} timed out after ${REATTESTATION_TIMEOUT_MS}ms`,
+        cleanNonce,
+      );
+    }
     const reason = err instanceof Error ? err.message : String(err);
-    throw new IrisRequestError(
+    throw new ReattestationError(
       `Iris reattestation request for nonce ${cleanNonce} failed: ${reason}`,
+      cleanNonce,
     );
   }
 
@@ -77,11 +86,15 @@ export async function requestReattestation(
     );
   }
 
-  const body = (await res.json().catch(() => ({}))) as { message?: string };
+  // The body may be empty, non-JSON, or a JSON null, so it is read as unknown.
+  const body = (await res.json().catch(() => undefined)) as
+    | { message?: unknown }
+    | null
+    | undefined;
   return {
     nonce: cleanNonce,
     accepted: true,
-    message: body.message,
+    message: typeof body?.message === "string" ? body.message : undefined,
   };
 }
 
@@ -106,10 +119,16 @@ export async function reattestAndPoll(
     nonce: params.nonce,
     useSandbox: params.useSandbox,
   });
-  params.onReattested?.({
-    nonce: params.nonce,
-    transactionHash: params.transactionHash,
-  });
+  // onReattested is a notification hook and should not throw. If it does, the
+  // error is ignored so that polling for the refreshed attestation still runs.
+  try {
+    params.onReattested?.({
+      nonce: params.nonce,
+      transactionHash: params.transactionHash,
+    });
+  } catch {
+    // Intentionally ignored: an observer failure must not skip the attestation poll.
+  }
   return pollForAttestation({
     sourceDomain: params.sourceDomain,
     transactionHash: params.transactionHash,

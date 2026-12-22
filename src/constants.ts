@@ -82,6 +82,9 @@ export const FINALITY_THRESHOLD_FAST = 1000;
 export const DEFAULT_POLL_INTERVAL_MS = 3000;
 export const DEFAULT_POLL_TIMEOUT_MS = 300_000;
 
+// Upper bound on a single Iris reattestation POST so a stalled request cannot hang the caller.
+export const REATTESTATION_TIMEOUT_MS = 15_000;
+
 // A Stellar transaction's time bound is fixed at build time, before prepareTransaction's
 // RPC round trip and before signTransaction. Extension wallets such as Freighter add human
 // review time to signing, so a short bound can expire (txTooLate) while the signer is still
