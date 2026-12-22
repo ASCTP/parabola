@@ -352,10 +352,132 @@ function assertResponseMatchesSpec(
   ).toEqual([]);
 }
 
+const KNOWN_SCHEMA_KEYWORDS = new Set([
+  "$ref",
+  "$schema",
+  "$id",
+  "$defs",
+  "$comment",
+  "type",
+  "enum",
+  "const",
+  "multipleOf",
+  "maximum",
+  "exclusiveMaximum",
+  "minimum",
+  "exclusiveMinimum",
+  "maxLength",
+  "minLength",
+  "pattern",
+  "items",
+  "prefixItems",
+  "contains",
+  "maxItems",
+  "minItems",
+  "uniqueItems",
+  "properties",
+  "required",
+  "additionalProperties",
+  "patternProperties",
+  "propertyNames",
+  "allOf",
+  "anyOf",
+  "oneOf",
+  "not",
+  "if",
+  "then",
+  "else",
+  "dependentRequired",
+  "dependentSchemas",
+  "unevaluatedProperties",
+  "unevaluatedItems",
+  "maxProperties",
+  "minProperties",
+  "title",
+  "description",
+  "default",
+  "examples",
+  "example",
+  "deprecated",
+  "readOnly",
+  "writeOnly",
+  "format",
+  "contentEncoding",
+  "contentMediaType",
+  "contentSchema",
+  "discriminator",
+  "xml",
+  "externalDocs",
+]);
+
+function collectSchemaKeywords(schema: unknown, found: Set<string>): void {
+  if (typeof schema !== "object" || schema === null || Array.isArray(schema)) {
+    return;
+  }
+  for (const [key, value] of Object.entries(schema)) {
+    found.add(key);
+    if (
+      key === "properties" ||
+      key === "patternProperties" ||
+      key === "$defs"
+    ) {
+      for (const sub of Object.values(value as Record<string, unknown>)) {
+        collectSchemaKeywords(sub, found);
+      }
+    } else if (
+      key === "items" ||
+      key === "additionalProperties" ||
+      key === "not"
+    ) {
+      collectSchemaKeywords(value, found);
+    } else if (key === "oneOf" || key === "allOf" || key === "anyOf") {
+      for (const sub of value as unknown[]) {
+        collectSchemaKeywords(sub, found);
+      }
+    }
+  }
+}
+
 describe("OpenAPI 3.1 documents and schema completeness", () => {
   it("validates both generated documents against OpenAPI 3.1 meta-schema rules", () => {
     assertValidOpenApi31Document(createApiOpenApiDocument());
     assertValidOpenApi31Document(createStoreOpenApiDocument());
+  });
+
+  it("uses only JSON Schema 2020-12 and OpenAPI 3.1 keywords in generated schemas", () => {
+    const found = new Set<string>();
+    for (const doc of [
+      createApiOpenApiDocument(),
+      createStoreOpenApiDocument(),
+    ]) {
+      for (const schema of Object.values(doc.components.schemas)) {
+        collectSchemaKeywords(schema, found);
+      }
+      for (const pathItem of Object.values(doc.paths)) {
+        for (const operation of Object.values(pathItem)) {
+          for (const param of operation?.parameters ?? []) {
+            collectSchemaKeywords(param.schema, found);
+          }
+          const requestContent: Record<string, { schema: JsonSchema }> =
+            operation?.requestBody?.content ?? {};
+          for (const media of Object.values(requestContent)) {
+            collectSchemaKeywords(media.schema, found);
+          }
+          const responses: Record<
+            string,
+            { content?: Record<string, { schema: JsonSchema }> }
+          > = operation?.responses ?? {};
+          for (const response of Object.values(responses)) {
+            for (const media of Object.values(response.content ?? {})) {
+              collectSchemaKeywords(media.schema, found);
+            }
+          }
+        }
+      }
+    }
+    expect([...found].filter((key) => !KNOWN_SCHEMA_KEYWORDS.has(key))).toEqual(
+      [],
+    );
   });
 
   it("drives server routing and OpenAPI docs from the same route tables", () => {
