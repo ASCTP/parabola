@@ -16,8 +16,11 @@ import {
   arraySchema,
   booleanSchema,
   decimalBigIntStringSchema,
+  hexHashSchema,
   type JsonSchema,
   numberSchema,
+  objectSchema,
+  requiredField,
   stringSchema,
   validateAgainstSchema,
 } from "../src/http-schema.js";
@@ -457,6 +460,20 @@ describe("OpenAPI 3.1 documents and schema completeness", () => {
       "items must be an array",
     );
     expect(anyObjectSchema().parse({ a: 1 })).toEqual({ a: 1 });
+    const hash = `0x${"ab".repeat(32)}`;
+    expect(hexHashSchema().parse(hash)).toBe(hash);
+    expect(() => hexHashSchema().parse("0x1234", "blockHash")).toThrow(
+      "blockHash must be a 0x-prefixed 32-byte hex string",
+    );
+    expect(hexHashSchema().toJsonSchema().pattern).toBe("^0x[0-9a-fA-F]{64}$");
+    const hashPattern = new RegExp(
+      hexHashSchema().toJsonSchema().pattern ?? "",
+    );
+    expect(hashPattern.test(hash)).toBe(true);
+    expect(hashPattern.test(`${hash}00`)).toBe(false);
+    const dropping = objectSchema({ known: requiredField(stringSchema()) });
+    expect(dropping.toJsonSchema().additionalProperties).toBe(true);
+    expect(dropping.parse({ known: "x", extra: 1 })).toEqual({ known: "x" });
     expect(reconcileRequestSchema.parse({})).toEqual({
       burnTxHash: undefined,
       attestationHash: undefined,

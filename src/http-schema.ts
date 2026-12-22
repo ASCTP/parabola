@@ -96,6 +96,12 @@ export function hexHashSchema(description?: string): Schema<`0x${string}`> {
     kind: "hexHash",
     parse(value, fieldName = "value") {
       const parsed = requiredString({ [fieldName]: value }, fieldName);
+      if (!new RegExp(pattern).test(parsed)) {
+        throw new HttpRequestError(
+          400,
+          `${fieldName} must be a 0x-prefixed 32-byte hex string`,
+        );
+      }
       return parsed as `0x${string}`;
     },
     toJsonSchema: () =>
@@ -300,10 +306,12 @@ export function objectSchema<P extends Record<string, ObjectField>>(
           required.push(key);
         }
       }
+      // The parser accepts unknown keys whether or not they are preserved, so the
+      // published schema must allow them.
       const base: JsonSchema = {
         type: "object",
         properties,
-        additionalProperties,
+        additionalProperties: true,
       };
       if (required.length > 0) {
         base.required = required;
