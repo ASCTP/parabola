@@ -153,7 +153,17 @@ describe("transfer phase-transition timeline", () => {
       },
       completeMint: async (_params, options) => {
         await options?.onProgress?.({
+          phase: "attesting",
+          burnTxHash: "0xburn-1",
+        });
+        await options?.onProgress?.({
+          phase: "attested",
+          burnTxHash: "0xburn-1",
+          attestationHash: "0xatt-1",
+        });
+        await options?.onProgress?.({
           phase: "minting",
+          burnTxHash: "0xburn-1",
           attestationHash: "0xatt-1",
         });
         return { attestationHash: "0xatt-1", mintTxHash: "0xmint-1" };
@@ -193,14 +203,16 @@ describe("transfer phase-transition timeline", () => {
       idempotencyKey: "exec-1",
     });
     expect(resumed.record.phase).toBe("minted");
-    // The state machine defines no outgoing edge from "recoverable", so the
-    // resumed minting progress is not appended. The final mint is recorded
-    // as a minting to minted edge because the record already advanced.
+    // The resume path re-attests from "recoverable", so each resumed progress
+    // event is appended as its own edge.
     expect(resumed.record.timeline?.map((entry) => entry.to)).toEqual([
       "planned",
       "burning",
       "burned",
       "recoverable",
+      "attesting",
+      "attested",
+      "minting",
       "minted",
     ]);
     expect(resumed.record.timeline?.at(-1)).toMatchObject({

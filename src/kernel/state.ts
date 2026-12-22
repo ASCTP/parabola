@@ -57,7 +57,9 @@ const TRANSITIONS: Record<
   },
   minted: {},
   pending: {},
-  recoverable: {},
+  recoverable: {
+    ATTESTATION_STARTED: "attesting",
+  },
   failed: {},
 };
 

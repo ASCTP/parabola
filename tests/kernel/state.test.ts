@@ -45,6 +45,18 @@ describe("transfer state machine", () => {
     );
   });
 
+  it("resumes a recoverable transfer by re-attesting the burn", () => {
+    expect(transition("recoverable", { type: "ATTESTATION_STARTED" })).toBe(
+      "attesting",
+    );
+    expect(() => transition("recoverable", { type: "MINT_STARTED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+    expect(() => transition("pending", { type: "RECOVERY_REQUIRED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
   it("marks a pre-burn failure failed", () => {
     expect(transition("planned", { type: "BURN_FAILED" })).toBe("failed");
     expect(transition("burning", { type: "BURN_FAILED" })).toBe("failed");
