@@ -10,6 +10,7 @@ export {
 export type {
   ArcBurnIndexOptions,
   ArcMintIndexOptions,
+  InboxHookOptions,
   IndexerSummary,
   StellarBurnIndexOptions,
   StellarEventReader,
@@ -27,11 +28,41 @@ export {
   type RemoteStoreOptions,
 } from "../store-http.js";
 export {
+  InboxEventMismatchError,
+  InboxEventNotFoundError,
   IndexerCursorError,
+  InvalidInboxEventError,
   InvalidIndexerCursorError,
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
 } from "./errors.js";
+export {
+  attachInboxEvent,
+  deserializeInboxEvent,
+  FileEventInboxStore,
+  inboxEventId,
+  MemoryEventInboxStore,
+  serializeInboxEvent,
+  verifyInboxEventForRecord,
+  type AttachInboxEventOptions,
+  type AttachInboxEventResult,
+  type DecodedArcBurnEvent,
+  type DecodedArcMintEvent,
+  type DecodedInboxEvent,
+  type DecodedStellarBurnEvent,
+  type DecodedStellarMintEvent,
+  type EventInboxStore,
+  type InboxEvent,
+  type InboxEventKind,
+  type InboxEventReason,
+  type SerializedDecodedArcBurnEvent,
+  type SerializedDecodedArcMintEvent,
+  type SerializedDecodedInboxEvent,
+  type SerializedDecodedStellarBurnEvent,
+  type SerializedDecodedStellarMintEvent,
+  type SerializedInboxEvent,
+} from "./inbox.js";
+export { RemoteEventInboxStore } from "./remote-inbox-store.js";
 export {
   indexStellarBurns,
   readStellarBurns,
@@ -51,6 +82,19 @@ export {
   type StellarSyncOptions,
   type StellarSyncResult,
 } from "./stellar-sync.js";
+export {
+  DEFAULT_INDEXER_THRESHOLDS,
+  defaultIndexerStreamName,
+  getIndexerStatus,
+  recordIndexerSyncMetrics,
+  type GetIndexerStatusOptions,
+  type IndexerHealthStatus,
+  type IndexerKind,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+  type IndexerStreamStatus,
+  type RecordIndexerSyncMetricsParams,
+} from "./status.js";
 export {
   auditSettlement,
   type AuditBurnEvent,
