@@ -1,8 +1,5 @@
 import { randomUUID } from "node:crypto";
-import {
-  isAcceptedTransition,
-  type TransferPhase,
-} from "../kernel/state.js";
+import { isAcceptedTransition, type TransferPhase } from "../kernel/state.js";
 import type {
   TransferRecord,
   TransferStore,
