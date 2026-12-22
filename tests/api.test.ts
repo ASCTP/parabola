@@ -7,7 +7,12 @@ import {
   type ApiServer,
   type ApiServerOptions,
 } from "../src/api.js";
-import { MemoryMetrics } from "../src/observability.js";
+import {
+  createPrometheusMetrics,
+  MemoryMetrics,
+  PROMETHEUS_CONTENT_TYPE,
+} from "../src/observability.js";
+import { createStoreServer } from "../src/store-server.js";
 import type { TransferRecord } from "../src/execution/contracts.js";
 import { MemoryTransferStore } from "../src/execution/memory-store.js";
 import { MemoryIndexerCursorStore } from "../src/indexer/cursor.js";
@@ -615,6 +620,108 @@ describe("HTTP operations API", () => {
     expect(badMaxWait.status).toBe(400);
     expect(badMaxWait.body).toEqual({
       error: "maxWait must be a non-negative integer",
+    });
+  });
+
+  describe("GET /metrics Prometheus exposition", () => {
+    it("leaves default behavior unchanged (404) when metrics are not configured", async () => {
+      const { address } = await start();
+
+      const response = await getJson(`${address.url}/metrics`, {
+        headers: headers(),
+      });
+
+      expect(response.status).toBe(404);
+    });
+
+    it("serves Prometheus text format on API server and requires token by default", async () => {
+      const metrics = createPrometheusMetrics();
+      const { address } = await start({ metrics });
+
+      await fetch(`${address.url}/health`);
+
+      const unauth = await fetch(`${address.url}/metrics`);
+      expect(unauth.status).toBe(401);
+
+      const authed = await fetch(`${address.url}/metrics`, {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      });
+      expect(authed.status).toBe(200);
+      expect(authed.headers.get("content-type")).toBe(PROMETHEUS_CONTENT_TYPE);
+      const body = await authed.text();
+      expect(body).toContain("# TYPE parabola_api_requests_total counter");
+      expect(body).toContain('route="/health"');
+      expect(body).toContain(
+        "# TYPE parabola_api_request_duration_ms histogram",
+      );
+
+      const postRes = await fetch(`${address.url}/metrics`, {
+        method: "POST",
+        headers: { authorization: `Bearer ${TOKEN}` },
+      });
+      expect(postRes.status).toBe(405);
+    });
+
+    it("allows unauthenticated /metrics scraping when metricsPublic is true", async () => {
+      const metrics = createPrometheusMetrics();
+      const { address } = await start({ metrics, metricsPublic: true });
+
+      await fetch(`${address.url}/health`);
+
+      const scraped = await fetch(`${address.url}/metrics`);
+      expect(scraped.status).toBe(200);
+      expect(scraped.headers.get("content-type")).toBe(PROMETHEUS_CONTENT_TYPE);
+      expect(await scraped.text()).toContain("parabola_api_requests_total");
+
+      // Protected endpoints still require token
+      const transfers = await fetch(`${address.url}/transfers`);
+      expect(transfers.status).toBe(401);
+    });
+
+    it("serves GET /metrics on store server with token and metricsPublic semantics", async () => {
+      const metrics = createPrometheusMetrics();
+      const storeServer = createStoreServer({
+        transferStore: new MemoryTransferStore(),
+        port: 0,
+        token: TOKEN,
+        metrics,
+        metricsPublic: true,
+      });
+      const addr = await storeServer.listen();
+      try {
+        await fetch(`${addr.url}/health`);
+
+        const scraped = await fetch(`${addr.url}/metrics`);
+        expect(scraped.status).toBe(200);
+        expect(scraped.headers.get("content-type")).toBe(
+          PROMETHEUS_CONTENT_TYPE,
+        );
+        const text = await scraped.text();
+        expect(text).toContain("# TYPE parabola_store_requests_total counter");
+        expect(text).toContain('route="/health"');
+
+        // Without metricsPublic, token is enforced
+        const privateServer = createStoreServer({
+          transferStore: new MemoryTransferStore(),
+          port: 0,
+          token: TOKEN,
+          metrics: new MemoryMetrics(),
+        });
+        const privAddr = await privateServer.listen();
+        try {
+          await fetch(`${privAddr.url}/health`);
+          expect((await fetch(`${privAddr.url}/metrics`)).status).toBe(401);
+          const okRes = await fetch(`${privAddr.url}/metrics`, {
+            headers: { authorization: `Bearer ${TOKEN}` },
+          });
+          expect(okRes.status).toBe(200);
+          expect(await okRes.text()).toContain("parabola_store_requests_total");
+        } finally {
+          await privateServer.close();
+        }
+      } finally {
+        await storeServer.close();
+      }
     });
   });
 });
