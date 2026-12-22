@@ -56,10 +56,10 @@ function validateMetadataEntry(key: string, value: unknown): string {
   }
   if (!METADATA_KEY_PATTERN.test(key)) {
     throw new InvalidTransferMetadataError(
-      `metadata key "${key}" contains characters outside A-Za-z0-9._-`,
+      "metadata key contains characters outside A-Za-z0-9._-",
     );
   }
-  assertNoSecret("key", key, key);
+  assertNoSecret("name", "metadata key", key);
   if (typeof value !== "string") {
     throw new InvalidTransferMetadataError(
       `metadata value for "${key}" must be a string`,
@@ -100,6 +100,11 @@ export function validateTransferMetadata(
   }
   const normalized: TransferMetadata = {};
   for (const [key, value] of entries) {
+    if (key === "__proto__") {
+      throw new InvalidTransferMetadataError(
+        "metadata key __proto__ is reserved",
+      );
+    }
     normalized[key] = validateMetadataEntry(key, value);
   }
   return normalized;
@@ -129,10 +134,10 @@ export function validateTransferTags(tags: unknown): string[] | undefined {
     }
     if (!TAG_PATTERN.test(tag)) {
       throw new InvalidTransferMetadataError(
-        `tag "${tag}" contains characters outside A-Za-z0-9._:/-`,
+        "tag contains characters outside A-Za-z0-9._:/-",
       );
     }
-    assertNoSecret("tag", `tag "${tag}"`, tag);
+    assertNoSecret("value", "tag", tag);
     if (seen.has(tag)) {
       throw new InvalidTransferMetadataError(`duplicate tag "${tag}"`);
     }
