@@ -241,6 +241,7 @@ async function resumeTransfer(
   record.phase = "minted";
   record.attestationHash = completed.attestationHash;
   record.mintTxHash = completed.mintTxHash;
+  record.durationMs = result.durationMs;
   record.result = result;
   delete record.error;
   record.updatedAt = Date.now();
@@ -415,6 +416,9 @@ export async function executeTransfer(
     record.burnTxHash = result.burnTxHash;
     record.attestationHash = result.attestationHash || undefined;
     record.mintTxHash = result.mintTxHash || undefined;
+    if (result.status === "success") {
+      record.durationMs = result.durationMs;
+    }
     record.updatedAt = Date.now();
     delete record.error;
 

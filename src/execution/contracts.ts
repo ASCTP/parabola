@@ -5,6 +5,11 @@ import type {
   TransferMode,
   TransferResult,
 } from "../types.js";
+import type {
+  TransferPage,
+  TransferPageOptions,
+  TransferQuery,
+} from "./query.js";
 
 export const TRANSFER_RECORD_SCHEMA_VERSION = 2;
 
@@ -27,6 +32,8 @@ export interface TransferRecord {
   burnTxHash?: string;
   attestationHash?: string;
   mintTxHash?: string;
+  /** Observed end-to-end completion duration in milliseconds once the transfer reaches `minted`. */
+  durationMs?: number;
   error?: string;
   result?: TransferResult;
   /** Caller metadata. Stored in the transfer store and sent to webhook receivers, never placed on chain. */
@@ -35,6 +42,15 @@ export interface TransferRecord {
   tags?: string[];
   createdAt: number;
   updatedAt: number;
+}
+
+export interface TransferDurationQuery {
+  from: ChainId;
+  to: ChainId;
+  network: Network;
+  speed: TransferMode;
+  /** Maximum number of recent completed durations to return (newest first). Default 100. */
+  limit?: number;
 }
 
 export interface TransferListQuery {
@@ -58,6 +74,15 @@ export type TransferClaim =
 export interface TransferStore {
   get(idempotencyKey: string): Promise<TransferRecord | undefined>;
   list(query?: TransferListQuery): Promise<TransferRecord[]>;
+  query?(
+    filter?: TransferQuery,
+    page?: TransferPageOptions,
+  ): Promise<TransferPage>;
+  /**
+   * Returns recent completion durations in milliseconds (newest first) for
+   * completed (`minted`) transfers matching the route, network, and speed.
+   */
+  listRecentDurations?(query: TransferDurationQuery): Promise<number[]>;
   create(record: TransferRecord): Promise<boolean>;
   put(record: TransferRecord): Promise<void>;
   delete(idempotencyKey: string): Promise<void>;

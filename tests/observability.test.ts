@@ -247,6 +247,19 @@ describe("OpenTelemetry metrics adapter", () => {
     });
     metrics.counter("parabola_indexer_cycle_total", 1, { status: "ok" });
     metrics.histogram("parabola_indexer_cycle_duration_ms", 310);
+    metrics.gauge("parabola_indexer_stream_breaker_state", 0, {
+      task: "arc-burns",
+    });
+    metrics.gauge("parabola_indexer_stream_consecutive_failures", 0, {
+      task: "arc-burns",
+    });
+    metrics.gauge("parabola_indexer_stream_backoff_ms", 0, {
+      task: "arc-burns",
+    });
+    metrics.counter("parabola_indexer_stream_skipped_total", 1, {
+      task: "arc-burns",
+      reason: "backoff",
+    });
     metrics.gauge("parabola_indexer_head_position", 105, {
       chain: "arc",
       kind: "burns",
@@ -300,6 +313,14 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
+    metrics.gauge("parabola_probe_check_ok", 1, {
+      check: "store",
+      required: "true",
+    });
+    metrics.gauge("parabola_probe_check_duration_ms", 4, {
+      check: "store",
+      required: "true",
+    });
 
     expect(fake.instruments).toHaveLength(
       Object.keys(PARABOLA_METRIC_DEFINITIONS).length,
@@ -327,7 +348,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(12);
+    expect(fake.counterAdds).toHaveLength(13);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,

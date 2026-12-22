@@ -187,6 +187,21 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     labels: ["method", "route", "status"],
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.storeRequestDurationMs,
   },
+  parabola_probe_check_ok: {
+    name: "parabola_probe_check_ok",
+    kind: "gauge",
+    unit: "1",
+    description:
+      "Whether a readiness dependency check passed (1) or failed (0).",
+    labels: ["check", "required"],
+  },
+  parabola_probe_check_duration_ms: {
+    name: "parabola_probe_check_duration_ms",
+    kind: "gauge",
+    unit: "ms",
+    description: "Duration of the latest readiness dependency check run.",
+    labels: ["check", "required"],
+  },
   parabola_indexer_task_total: {
     name: "parabola_indexer_task_total",
     kind: "counter",
@@ -215,6 +230,37 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     unit: "ms",
     description: "Duration of complete indexer worker cycles.",
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.indexerCycleDurationMs,
+  },
+  parabola_indexer_stream_breaker_state: {
+    name: "parabola_indexer_stream_breaker_state",
+    kind: "gauge",
+    unit: "{state}",
+    description:
+      "Circuit breaker state per indexer stream (0=closed, 1=half_open, 2=open).",
+    labels: ["task"],
+  },
+  parabola_indexer_stream_consecutive_failures: {
+    name: "parabola_indexer_stream_consecutive_failures",
+    kind: "gauge",
+    unit: "{failure}",
+    description: "Consecutive failure count per supervised indexer stream.",
+    labels: ["task"],
+  },
+  parabola_indexer_stream_backoff_ms: {
+    name: "parabola_indexer_stream_backoff_ms",
+    kind: "gauge",
+    unit: "ms",
+    description:
+      "Current backoff or probe delay per supervised indexer stream.",
+    labels: ["task"],
+  },
+  parabola_indexer_stream_skipped_total: {
+    name: "parabola_indexer_stream_skipped_total",
+    kind: "counter",
+    unit: "{skip}",
+    description:
+      "Total indexer stream runs skipped due to backoff or an open circuit breaker.",
+    labels: ["task", "reason"],
   },
   parabola_indexer_head_position: {
     name: "parabola_indexer_head_position",

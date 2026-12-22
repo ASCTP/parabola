@@ -20,6 +20,13 @@ describe("package subpath exports", () => {
     expect(execution.FileTransferStore).toBeTypeOf("function");
     expect(execution.RemoteTransferStore).toBeTypeOf("function");
     expect(execution.RemoteStoreError).toBeTypeOf("function");
+    expect(execution.queryTransferRecords).toBeTypeOf("function");
+    expect(execution.queryTransferStore).toBeTypeOf("function");
+    expect(execution.MAX_TRANSFER_PAGE_LIMIT).toBe(200);
+    expect(execution.SchemaMigrationRegistry).toBeTypeOf("function");
+    expect(execution.UnsupportedSchemaVersionError).toBeTypeOf("function");
+    expect(execution.migrateFileStoreDirectory).toBeTypeOf("function");
+    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(2);
   });
 
   it("exposes the indexer surface", () => {
@@ -30,6 +37,12 @@ describe("package subpath exports", () => {
     expect(indexer.MemoryIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.FileIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteIndexerCursorStore).toBeTypeOf("function");
+    expect(indexer.MemoryEventInboxStore).toBeTypeOf("function");
+    expect(indexer.FileEventInboxStore).toBeTypeOf("function");
+    expect(indexer.RemoteEventInboxStore).toBeTypeOf("function");
+    expect(indexer.attachInboxEvent).toBeTypeOf("function");
+    expect(indexer.verifyInboxEventForRecord).toBeTypeOf("function");
+    expect(indexer.inboxEventId).toBeTypeOf("function");
     expect(indexer.RemoteStoreError).toBeTypeOf("function");
     expect(indexer.getIndexerStatus).toBeTypeOf("function");
     expect(indexer.recordIndexerSyncMetrics).toBeTypeOf("function");
@@ -93,5 +106,6 @@ describe("package subpath exports", () => {
     expect(webhooks.signWebhookPayload).toBeTypeOf("function");
     expect(webhooks.verifyWebhookSignature).toBeTypeOf("function");
     expect(webhooks.transferWebhookEvent).toBeTypeOf("function");
+    expect(webhooks.inboxWebhookEvent).toBeTypeOf("function");
   });
 });

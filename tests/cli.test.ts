@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CliDependencies, CliIo } from "../src/cli.js";
-import { CLI_EXIT_CODES, main, parseHealthStreamsFlag } from "../src/cli.js";
+import {
+  CLI_EXIT_CODES,
+  main,
+  parseHealthStreamsFlag,
+  watchWorkerUntilSignal,
+} from "../src/cli.js";
 import { classifyCliError } from "../src/cli-format.js";
 import {
   AttestationNotReadyError,
@@ -575,6 +580,22 @@ describe("parabola CLI", () => {
           async start() {
             options.onCycle?.(cycle);
           },
+          async drain() {
+            return {
+              drained: true,
+              completedInFlight: [],
+              abandoned: [],
+              elapsedMs: 0,
+            };
+          },
+          getStatus() {
+            return {
+              running: false,
+              draining: false,
+              stopped: false,
+              streams: [],
+            };
+          },
           stop() {},
         }),
       };
@@ -1085,6 +1106,39 @@ describe("legacy exit codes", () => {
     expect(bogus.stderr.join("")).toContain("Unknown option: --bogus");
   });
 
+  it("exits non-zero and reports abandoned streams when shutdown drain exceeds deadline", async () => {
+    const { io, stderr } = capture();
+    const listeners = new Map<string, () => void>();
+    const signalTarget = {
+      once(event: "SIGINT" | "SIGTERM", listener: () => void) {
+        listeners.set(event, listener);
+      },
+      off(event: "SIGINT" | "SIGTERM") {
+        listeners.delete(event);
+      },
+    };
+
+    const fakeWorker = {
+      start: () => new Promise<void>(() => {}),
+      drain: async () => ({
+        drained: false,
+        completedInFlight: ["arc-mints" as const],
+        abandoned: ["arc-burns" as const],
+        elapsedMs: 100,
+      }),
+    };
+
+    const exitPromise = watchWorkerUntilSignal(
+      fakeWorker,
+      100,
+      io,
+      signalTarget,
+    );
+    listeners.get("SIGTERM")?.();
+    await expect(exitPromise).resolves.toBe(1);
+    expect(stderr.join("")).toContain("abandoned streams: arc-burns");
+  });
+
   it("parses and validates --health-streams for serve", async () => {
     expect(
       parseHealthStreamsFlag("arc:burns,stellar:mints", "testnet"),
@@ -1179,5 +1233,77 @@ describe("legacy exit codes", () => {
       main(["list", "--store-dir", directory, "--metadata", "missing"], io),
     ).resolves.toBe(1);
     expect(stderr.join("")).toContain("--metadata must be key=value");
+  });
+
+  it("filters and paginates parabola list and rejects invalid filter combinations", async () => {
+    const store = new FileTransferStore(directory);
+    await store.put(
+      record({
+        idempotencyKey: "a1",
+        phase: "planned",
+        network: "testnet",
+        createdAt: 1_000,
+      }),
+    );
+    await store.put(
+      record({
+        idempotencyKey: "a2",
+        phase: "minted",
+        network: "mainnet",
+        createdAt: 2_000,
+      }),
+    );
+    await store.put(
+      record({
+        idempotencyKey: "a3",
+        phase: "minted",
+        network: "mainnet",
+        createdAt: 3_000,
+      }),
+    );
+
+    const { io, stdout } = capture();
+    await expect(
+      main(
+        [
+          "list",
+          "--store-dir",
+          directory,
+          "--phase",
+          "minted",
+          "--order",
+          "desc",
+          "--limit",
+          "1",
+          "--json",
+        ],
+        io,
+      ),
+    ).resolves.toBe(0);
+    const parsed = JSON.parse(stdout.join("")) as {
+      transfers: Array<{ idempotencyKey: string }>;
+      nextCursor?: string;
+    };
+    expect(parsed.transfers.map((t) => t.idempotencyKey)).toEqual(["a3"]);
+    expect(parsed.nextCursor).toBeTypeOf("string");
+
+    const invalid = capture();
+    await expect(
+      main(
+        [
+          "list",
+          "--store-dir",
+          directory,
+          "--created-after",
+          "5000",
+          "--created-before",
+          "1000",
+        ],
+        invalid.io,
+      ),
+    ).resolves.toBe(1);
+    expect(invalid.stderr.join("")).toContain(
+      "createdAfter must not be greater than createdBefore",
+    );
   });
 });
