@@ -88,6 +88,25 @@ importers:
         specifier: ^1.6.4
         version: 1.6.4(@algolia/client-search@5.67.0)(@types/node@26.1.1)(@types/react@18.3.31)(axios@1.20.0)(postcss@8.5.33)(react-dom@18.3.1(react@18.3.1))(react@18.3.1)(search-insights@2.17.3)(typescript@5.9.3)(yaml@2.9.1)
 
+  examples/service:
+    dependencies:
+      '@asctp/parabola':
+        specifier: workspace:*
+        version: link:../..
+      '@stellar/stellar-sdk':
+        specifier: ^17.4.0
+        version: 17.4.0
+      viem:
+        specifier: ^2.21.0
+        version: 2.55.2(typescript@5.9.3)
+    devDependencies:
+      tsup:
+        specifier: ^8.3.0
+        version: 8.5.1(postcss@8.5.33)(typescript@5.9.3)(yaml@2.9.1)
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+
   packages/create-parabola-app:
     devDependencies:
       '@types/node':
