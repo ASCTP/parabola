@@ -37,9 +37,16 @@ import {
 } from "./http-json.js";
 import type { IndexerCursor, IndexerCursorStore } from "./indexer/cursor.js";
 import {
+  InboxEventNotFoundError,
   IndexerCursorError,
+  InvalidInboxEventError,
   InvalidIndexerCursorError,
 } from "./indexer/errors.js";
+import {
+  deserializeInboxEvent,
+  serializeInboxEvent,
+  type EventInboxStore,
+} from "./indexer/inbox.js";
 import {
   PROMETHEUS_CONTENT_TYPE,
   renderMetricsForScrape,
@@ -59,6 +66,7 @@ const DEFAULT_PORT = 8788;
 export interface StoreServerOptions {
   transferStore: TransferStore;
   cursorStore?: IndexerCursorStore;
+  inboxStore?: EventInboxStore;
   host?: string;
   port?: number;
   token?: string;
@@ -95,7 +103,10 @@ function statusFor(error: unknown): number {
   if (error instanceof HttpRequestError) {
     return error.status;
   }
-  if (error instanceof TransferNotFoundError) {
+  if (
+    error instanceof TransferNotFoundError ||
+    error instanceof InboxEventNotFoundError
+  ) {
     return 404;
   }
   if (
@@ -112,6 +123,7 @@ function statusFor(error: unknown): number {
     error instanceof InvalidIdempotencyKeyError ||
     error instanceof InvalidTransferMetadataError ||
     error instanceof InvalidIndexerCursorError ||
+    error instanceof InvalidInboxEventError ||
     error instanceof InvalidSchemaVersionError ||
     error instanceof RangeError
   ) {
@@ -128,7 +140,12 @@ function messageFor(error: unknown): string {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/metrics" || path === "/transfers") {
+  if (
+    path === "/health" ||
+    path === "/metrics" ||
+    path === "/transfers" ||
+    path === "/inbox"
+  ) {
     return path;
   }
   const actionMatch = /^\/transfers\/[^/]+\/(claim|renew|release)$/.exec(path);
@@ -140,6 +157,9 @@ function routeFor(path: string): string {
   }
   if (/^\/cursors\/[^/]+$/.test(path)) {
     return "/cursors/:stream";
+  }
+  if (/^\/inbox\/[^/]+$/.test(path)) {
+    return "/inbox/:eventId";
   }
   return "unknown";
 }
@@ -399,6 +419,65 @@ async function handle(
 
     if (request.method === "DELETE") {
       await options.cursorStore.delete(stream);
+      sendNoContent(response);
+      return;
+    }
+
+    methodNotAllowed(response);
+    return;
+  }
+
+  if (path === "/inbox") {
+    if (!options.inboxStore) {
+      sendJson(response, 501, {
+        error: "Event inbox store is not configured",
+      });
+      return;
+    }
+    if (request.method === "GET") {
+      const events = await options.inboxStore.list();
+      sendJson(response, 200, {
+        events: events.map((entry) => serializeInboxEvent(entry)),
+      });
+      return;
+    }
+    methodNotAllowed(response);
+    return;
+  }
+
+  const inboxMatch = /^\/inbox\/([^/]+)$/.exec(path);
+  if (inboxMatch) {
+    if (!options.inboxStore) {
+      sendJson(response, 501, {
+        error: "Event inbox store is not configured",
+      });
+      return;
+    }
+    const eventId = decodeSegment(inboxMatch[1] as string);
+
+    if (request.method === "GET") {
+      const entry = await options.inboxStore.get(eventId);
+      if (!entry) {
+        throw new InboxEventNotFoundError(eventId);
+      }
+      sendJson(response, 200, { event: serializeInboxEvent(entry) });
+      return;
+    }
+
+    if (request.method === "PUT") {
+      const entry = deserializeInboxEvent(
+        requireObject(await readJson(request, maxBodyBytes)),
+      );
+      if (entry.id !== eventId) {
+        throw new HttpRequestError(400, "id must match the request path");
+      }
+      const created = await options.inboxStore.put(entry);
+      sendJson(response, 200, { created });
+      return;
+    }
+
+    if (request.method === "DELETE") {
+      await options.inboxStore.delete(eventId);
       sendNoContent(response);
       return;
     }

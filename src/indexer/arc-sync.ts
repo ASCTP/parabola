@@ -10,6 +10,7 @@ import type { IndexerCursor, IndexerCursorStore } from "./cursor.js";
 import type {
   ArcBurnIndexOptions,
   ArcMintIndexOptions,
+  InboxHookOptions,
   IndexerSummary,
 } from "./contracts.js";
 import { IndexerCursorError } from "./errors.js";
@@ -20,7 +21,7 @@ export interface ArcBlockReader {
   getBlock(blockNumber: bigint): Promise<{ hash: Hex } | undefined>;
 }
 
-export interface ArcSyncOptions {
+export interface ArcSyncOptions extends InboxHookOptions {
   network: Network;
   startBlock: bigint;
   confirmations: number;
@@ -220,6 +221,8 @@ async function syncArcIndexer(
       fromBlock,
       toBlock: tip,
       rpcUrl: options.rpcUrl,
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
     });
 
     const tipBlock = await reader.getBlock(tip);
