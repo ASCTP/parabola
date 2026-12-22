@@ -129,7 +129,9 @@ function extractTransferAttributes(data: unknown): SpanAttributes {
   return attributes;
 }
 
-function acceptRetryDelay(retryDelayMs: number | undefined): number | undefined {
+function acceptRetryDelay(
+  retryDelayMs: number | undefined,
+): number | undefined {
   return retryDelayMs !== undefined &&
     Number.isFinite(retryDelayMs) &&
     retryDelayMs >= 0
