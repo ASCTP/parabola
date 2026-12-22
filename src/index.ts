@@ -1,4 +1,9 @@
-export { transfer, completeMint, resolveBurn } from "./transfer.js";
+export {
+  transfer,
+  completeMint,
+  resolveBurn,
+  simulateTransfer,
+} from "./transfer.js";
 export { estimateFee } from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
 export {
@@ -60,4 +65,9 @@ export type {
   ResolveBurnParams,
   ResolvedBurn,
   CctpBurnMessage,
+  SimulationCheckStatus,
+  SimulationCheckName,
+  SimulationCheck,
+  SimulateTransferParams,
+  SimulateTransferReport,
 } from "./types.js";
