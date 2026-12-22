@@ -40,6 +40,15 @@ import {
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
+export {
+  API_ROUTES,
+  buildApiOpenApiDocument,
+  generateClientExample,
+  generateCurlExample,
+  renderApiExplorerHtml,
+  type OpenApiDocument,
+  type OpenApiRouteSpec,
+} from "./api-explorer.js";
 import {
   attachInboxEvent,
   serializeInboxEvent,
