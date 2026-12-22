@@ -47,6 +47,8 @@ export function transferWebhookEvent(
     createdAt,
     data: {
       ...record,
+      metadata: record.metadata ? { ...record.metadata } : undefined,
+      tags: record.tags ? [...record.tags] : undefined,
       result: record.result ? { ...record.result } : undefined,
     },
   };

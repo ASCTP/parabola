@@ -9,12 +9,14 @@ import {
 import { toRawAmount } from "../utils/amount.js";
 import type { IndexerSummary, StellarMintIndexOptions } from "./contracts.js";
 import { InvalidLedgerRangeError } from "./errors.js";
+import { recordInboxOutcomes } from "./inbox.js";
 import { readStellarEvents } from "./stellar-events.js";
 
 const EVENT_NAME = "mint_and_forward";
 
 interface StellarMintLog {
   transactionHash: string;
+  ledger: number;
   forwardRecipient: string;
   token: string;
   amount: bigint;
@@ -49,6 +51,7 @@ function decodeMint(event: rpc.Api.EventResponse): StellarMintLog | undefined {
 
   return {
     transactionHash: event.txHash,
+    ledger: event.ledger,
     forwardRecipient,
     token,
     amount,
@@ -103,14 +106,29 @@ export async function indexStellarMints(
     busy: [],
   };
 
-  const candidates = (await store.list()).filter((record) =>
+  const allRecords = await store.list();
+  const candidates = allRecords.filter((record) =>
     isStellarMintCandidate(record, options.network),
   );
-  if (candidates.length === 0) {
+  if (candidates.length === 0 && !options.inboxStore) {
     return summary;
   }
 
   const mints = await readStellarMints(options);
+  const matchedTxHashes = new Set<string>();
+  const ambiguousTxHashes = new Set<string>();
+  const knownTxHashes = new Set<string>(
+    allRecords
+      .filter(
+        (record) =>
+          record.from === "arc" &&
+          record.to === "stellar" &&
+          record.network === options.network &&
+          record.mintTxHash !== undefined,
+      )
+      .map((record) => (record.mintTxHash as string).toLowerCase()),
+  );
+
   for (const record of candidates) {
     const matches = mints.filter((mint) => matchesMint(record, mint));
     if (matches.length === 0) {
@@ -119,6 +137,9 @@ export async function indexStellarMints(
     }
     if (matches.length > 1) {
       summary.ambiguous.push(record.idempotencyKey);
+      for (const match of matches) {
+        ambiguousTxHashes.add(match.transactionHash.toLowerCase());
+      }
       continue;
     }
 
@@ -134,16 +155,42 @@ export async function indexStellarMints(
         evidence: { mintTxHash: match.transactionHash },
       });
       summary.reconciled.push(outcome);
+      matchedTxHashes.add(match.transactionHash.toLowerCase());
     } catch (err) {
       if (
         err instanceof TransferConflictError &&
         err.reason === "in_progress"
       ) {
         summary.busy.push(record.idempotencyKey);
+        matchedTxHashes.add(match.transactionHash.toLowerCase());
         continue;
       }
       throw err;
     }
+  }
+
+  if (options.inboxStore) {
+    await recordInboxOutcomes({
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
+      chain: "stellar",
+      kind: "mint",
+      network: options.network,
+      observed: mints.map((mint) => ({
+        transactionHash: mint.transactionHash,
+        position: BigInt(mint.ledger),
+        event: {
+          chain: "stellar",
+          kind: "mint",
+          forwardRecipient: mint.forwardRecipient,
+          token: mint.token,
+          amount: mint.amount,
+        },
+      })),
+      matchedTxHashes,
+      ambiguousTxHashes,
+      knownTxHashes,
+    });
   }
 
   return summary;

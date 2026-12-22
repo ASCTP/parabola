@@ -1,11 +1,19 @@
-export type {
-  TransferClaim,
-  TransferLease,
-  TransferRecord,
-  TransferStore,
+export {
+  TRANSFER_RECORD_SCHEMA_VERSION,
+  type TransferChangeListener,
+  type TransferChangeUnsubscribe,
+  type TransferClaim,
+  type TransferDurationQuery,
+  type TransferLease,
+  type TransferListQuery,
+  type TransferMetadata,
+  type TransferRecord,
+  type TransferRecordChange,
+  type TransferStore,
 } from "./contracts.js";
 export {
   InvalidIdempotencyKeyError,
+  InvalidTransferMetadataError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,
@@ -18,9 +26,15 @@ export {
   type ExecuteTransferOptions,
   type ExecuteTransferOutcome,
 } from "./executor.js";
-export { FileTransferStore } from "./file-store.js";
+export {
+  FileTransferStore,
+  type FileTransferStoreOptions,
+} from "./file-store.js";
 export { MemoryTransferStore } from "./memory-store.js";
-export { RemoteTransferStore } from "./remote-store.js";
+export {
+  RemoteTransferStore,
+  type RemoteTransferStoreOptions,
+} from "./remote-store.js";
 export {
   RemoteStoreError,
   type RemoteStoreOptions,
@@ -31,4 +45,54 @@ export {
   type ReconcileTransferOutcome,
   type TransferEvidence,
 } from "./reconciler.js";
-export { resultFromRecord } from "./record.js";
+export {
+  DEFAULT_TRANSFER_PAGE_LIMIT,
+  MAX_TRANSFER_PAGE_LIMIT,
+  parseTransferQueryParams,
+  queryTransferRecords,
+  queryTransferStore,
+  serializeTransferQueryParams,
+  validateTransferQuery,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+  type TransferSortOrder,
+} from "./query.js";
+export {
+  CURRENT_SCHEMA_VERSIONS,
+  cursorSchemaRegistry,
+  defaultRegistryForKind,
+  InvalidSchemaVersionError,
+  migrateFileStoreDirectory,
+  PACKAGE_NAME,
+  PACKAGE_VERSION,
+  SchemaMigrationRegistry,
+  transferSchemaRegistry,
+  UnsupportedSchemaVersionError,
+  webhookDeliverySchemaRegistry,
+  webhookEndpointSchemaRegistry,
+  type MigrateDirectoryOptions,
+  type MigrateDirectoryResult,
+  type SchemaMigrationFn,
+  type SchemaMigrationRegistryOptions,
+  type SchemaMigrationStep,
+  type SchemaUpgradeResult,
+  type VersionedRecordKind,
+} from "./schema-version.js";
+export {
+  MAX_METADATA_ENTRIES,
+  MAX_METADATA_KEY_LENGTH,
+  MAX_METADATA_VALUE_LENGTH,
+  MAX_TAG_LENGTH,
+  MAX_TRANSFER_TAGS,
+  validateTransferMetadata,
+  validateTransferMetadataAndTags,
+  validateTransferTags,
+} from "./metadata.js";
+export {
+  extractRecentDurations,
+  matchesTransferQuery,
+  migrateTransferRecord,
+  parseTransferListQuery,
+  resultFromRecord,
+} from "./record.js";

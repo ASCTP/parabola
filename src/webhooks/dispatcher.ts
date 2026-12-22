@@ -1,3 +1,7 @@
+import {
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "../error-reporting.js";
 import type { SettlementLogger, SettlementMetrics } from "../observability.js";
 import type {
   WebhookDelivery,
@@ -39,6 +43,7 @@ export interface WebhookDispatcherOptions {
   batchSize?: number;
   metrics?: SettlementMetrics;
   logger?: SettlementLogger;
+  errorReporter?: ErrorReporter;
   now?: () => number;
   userAgent?: string;
 }
@@ -130,6 +135,7 @@ export class WebhookDispatcher {
   private readonly batchSize: number;
   private readonly metrics?: SettlementMetrics;
   private readonly logger?: SettlementLogger;
+  private readonly errorReporter?: ErrorReporter;
   private readonly now: () => number;
   private readonly userAgent: string;
   private inFlight: Promise<WebhookDispatchResult> | undefined;
@@ -157,6 +163,7 @@ export class WebhookDispatcher {
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     this.metrics = options.metrics;
     this.logger = options.logger;
+    this.errorReporter = options.errorReporter;
     this.now = options.now ?? Date.now;
     this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
 
@@ -401,6 +408,24 @@ export class WebhookDispatcher {
       const finishedAt = this.now();
       const duration = finishedAt - startedAt;
       const message = err instanceof Error ? err.message : String(err);
+      const eventData =
+        delivery.event.data !== null && typeof delivery.event.data === "object"
+          ? (delivery.event.data as Record<string, unknown>)
+          : undefined;
+      reportUnexpectedError(this.errorReporter, err, {
+        component: "webhook-dispatcher",
+        phase: "deliver",
+        transferKey:
+          typeof eventData?.idempotencyKey === "string"
+            ? eventData.idempotencyKey
+            : undefined,
+        extra: {
+          deliveryId: delivery.id,
+          endpointId: delivery.endpointId,
+          eventId: delivery.event.id,
+          attempt,
+        },
+      });
       delivery.lastError = message;
       const retry = attempt < delivery.maxAttempts;
       if (retry) {
