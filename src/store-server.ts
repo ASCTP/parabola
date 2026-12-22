@@ -11,10 +11,19 @@ import {
 import type { TransferRecord, TransferStore } from "./execution/contracts.js";
 import {
   InvalidIdempotencyKeyError,
+  InvalidTransferMetadataError,
   TransferConflictError,
   TransferLeaseLostError,
   TransferNotFoundError,
 } from "./execution/errors.js";
+import { validateTransferMetadataAndTags } from "./execution/metadata.js";
+import { parseTransferListQuery } from "./execution/record.js";
+import {
+  cursorSchemaRegistry,
+  InvalidSchemaVersionError,
+  transferSchemaRegistry,
+  UnsupportedSchemaVersionError,
+} from "./execution/schema-version.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
@@ -32,12 +41,17 @@ import {
   InvalidIndexerCursorError,
 } from "./indexer/errors.js";
 import {
+  PROMETHEUS_CONTENT_TYPE,
+  renderMetricsForScrape,
+  type SettlementLogger,
+  type SettlementMetrics,
+} from "./observability.js";
+import {
   type AuthOptions,
   BearerAuthGuard,
   clientAddressFor,
   sendAuthFailure,
 } from "./auth.js";
-import type { SettlementLogger, SettlementMetrics } from "./observability.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
@@ -51,6 +65,8 @@ export interface StoreServerOptions {
   auth?: AuthOptions;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  /** When true, `GET /metrics` bypasses bearer token authentication for scrapers. Defaults to false. */
+  metricsPublic?: boolean;
   logger?: SettlementLogger;
   errorReporter?: ErrorReporter;
   onRequest?: (event: StoreRequestEvent) => void;
@@ -89,9 +105,14 @@ function statusFor(error: unknown): number {
   ) {
     return 409;
   }
+  if (error instanceof UnsupportedSchemaVersionError) {
+    return 422;
+  }
   if (
     error instanceof InvalidIdempotencyKeyError ||
+    error instanceof InvalidTransferMetadataError ||
     error instanceof InvalidIndexerCursorError ||
+    error instanceof InvalidSchemaVersionError ||
     error instanceof RangeError
   ) {
     return 400;
@@ -107,7 +128,7 @@ function messageFor(error: unknown): string {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (path === "/health" || path === "/metrics" || path === "/transfers") {
     return path;
   }
   const actionMatch = /^\/transfers\/[^/]+\/(claim|renew|release)$/.exec(path);
@@ -155,20 +176,33 @@ function requireTransferRecord(body: Record<string, unknown>): TransferRecord {
   const idempotencyKey = requiredString(body, "idempotencyKey");
   const createdAt = requiredNumber(body, "createdAt");
   const updatedAt = requiredNumber(body, "updatedAt");
-  return {
+  const { metadata, tags } = validateTransferMetadataAndTags(
+    body.metadata,
+    body.tags,
+  );
+  const upgraded = transferSchemaRegistry.upgrade({
     ...body,
+    ...(metadata === undefined ? {} : { metadata }),
+    ...(tags === undefined ? {} : { tags }),
     idempotencyKey,
     createdAt,
     updatedAt,
-  } as TransferRecord;
+  });
+  return upgraded.record as TransferRecord;
 }
 
 function requireCursor(body: Record<string, unknown>): IndexerCursor {
+  const upgraded = cursorSchemaRegistry.upgrade(body);
+  const record = upgraded.record as Record<string, unknown>;
   return {
-    stream: requiredString(body, "stream"),
-    blockNumber: requiredBigInt(body, "blockNumber"),
-    blockHash: requiredString(body, "blockHash") as IndexerCursor["blockHash"],
-    updatedAt: requiredNumber(body, "updatedAt"),
+    schemaVersion: record.schemaVersion as number,
+    stream: requiredString(record, "stream"),
+    blockNumber: requiredBigInt(record, "blockNumber"),
+    blockHash: requiredString(
+      record,
+      "blockHash",
+    ) as IndexerCursor["blockHash"],
+    updatedAt: requiredNumber(record, "updatedAt"),
   };
 }
 
@@ -178,7 +212,11 @@ async function handle(
   options: StoreServerOptions,
   authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
-  const path = requestPath(request);
+  const url = new URL(
+    request.url ?? "/",
+    `http://${request.headers.host ?? "localhost"}`,
+  );
+  const path = url.pathname;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
 
   if (path === "/health") {
@@ -188,6 +226,19 @@ async function handle(
     }
     sendJson(response, 200, { status: "ok" });
     return;
+  }
+
+  if (path === "/metrics" && options.metricsPublic === true) {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
   }
 
   if (authGuard !== undefined) {
@@ -201,10 +252,24 @@ async function handle(
     }
   }
 
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
+  }
+
   if (path === "/transfers") {
     if (request.method === "GET") {
+      const query = parseTransferListQuery(url.searchParams);
       sendJson(response, 200, {
-        transfers: await options.transferStore.list(),
+        transfers: await options.transferStore.list(query),
       });
       return;
     }
