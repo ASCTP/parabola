@@ -4,7 +4,14 @@ export {
   resolveBurn,
   simulateTransfer,
 } from "./transfer.js";
-export { estimateFee } from "./estimate.js";
+export {
+  computePercentile,
+  createDurationEstimator,
+  DEFAULT_DURATION_MIN_SAMPLES,
+  DEFAULT_DURATION_SAMPLE_LIMIT,
+  estimateFee,
+  type DurationEstimatorOptions,
+} from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
 export {
   ReattestationError,
@@ -40,6 +47,7 @@ export {
   IrisRequestError,
 } from "./errors.js";
 export type { TransferErrorCode } from "./errors.js";
+export { InvalidTransferMetadataError } from "./execution/errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {
   ChainId,
@@ -56,7 +64,11 @@ export type {
   ArcDestinationOptions,
   StellarDestinationOptions,
   TransferParams,
+  TransferMetadata,
   TransferResult,
+  DurationEstimate,
+  DurationEstimator,
+  EstimatedDurationSource,
   EstimateFeeParams,
   FeeEstimate,
   CompleteMintParams,
