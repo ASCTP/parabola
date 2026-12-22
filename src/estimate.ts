@@ -130,12 +130,20 @@ async function resolveDuration(
     };
   }
 
-  const observed = await params.durationEstimator.estimate({
-    from: params.from,
-    to: params.to,
-    network: params.network ?? "mainnet",
-    speed: params.speed,
-  });
+  let observed: Awaited<ReturnType<typeof params.durationEstimator.estimate>>;
+  try {
+    observed = await params.durationEstimator.estimate({
+      from: params.from,
+      to: params.to,
+      network: params.network ?? "mainnet",
+      speed: params.speed,
+    });
+  } catch {
+    return {
+      estimatedDurationSeconds: fallbackSeconds,
+      estimatedDurationSource: "default",
+    };
+  }
 
   if (!observed) {
     return {
