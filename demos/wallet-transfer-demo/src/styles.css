@@ -515,3 +515,55 @@ code {
   visibility: visible;
 }
 
+
+.history-heading {
+  font-size: 1rem;
+  margin: 0;
+}
+
+.history {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-top: 1px solid var(--border);
+}
+
+.history-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 0.9rem;
+}
+
+.history-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-variant-numeric: tabular-nums;
+}
+
+.history-phase {
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.history-phase.complete {
+  color: var(--ok);
+}
+
+.history-links,
+.history-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.history-links a {
+  color: var(--accent);
+  font-size: 0.8rem;
+}

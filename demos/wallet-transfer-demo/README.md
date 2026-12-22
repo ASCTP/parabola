@@ -57,6 +57,24 @@ small amounts, and remember that mainnet moves real funds.
   rather than failed. See `src/hooks/useTransfer.ts`, `src/components/ErrorBanner.tsx`, and
   `../../src/errors.ts`.
 
+## Transfer history
+
+Each transfer is stored in this browser as soon as its burn is confirmed, under the sending
+wallet's address and the selected network: hashes, addresses, route, amount and phase. Nothing
+leaves the browser. After a reload, reconnect the sending wallet and the list comes back; a burn
+that is not attested yet is followed until it is, and can then be completed once the destination
+wallet is connected. A burn still waiting for its confirmation when the tab closes is not stored.
+
+To check resume on testnet:
+
+1. Choose Testnet, connect both wallets and turn off the destination signer.
+2. Start a standard transfer from Arc and reload as soon as the burn link appears.
+3. Reconnect both wallets. The entry shows "Waiting for attestation", then "Ready to complete".
+4. Press Complete. The entry shows "Complete" with a mint link.
+
+These steps have not been run against testnet yet; the behaviour is covered by the tests in
+`tests/demos/wallet-transfer-demo`.
+
 ## Verification status
 
 All four transfer paths (Arc→Stellar and Stellar→Arc, both standard and fast speed) have been

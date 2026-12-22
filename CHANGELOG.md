@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Transfer history in the wallet transfer demo: transfers are kept in browser storage per wallet and network, pending burns are followed to their attestation after a reload, and they can be completed or removed from the list.
+- `transfer()` accepts an optional second argument, `TransferRunOptions`, whose `onProgress` reports each phase and hash as it happens. `TransferProgress`, `TransferProgressHandler` and `TransferRunOptions` are now exported.
 - `@asctp/parabola-react` package (`packages/react`) with typed transfer state machine (`transferHookReducer`) and StrictMode/unmount-safe cancellable query runner (`runCancellableQuery`).
 - Circle Iris reattestation support for expired fast-transfer attestations (`requestReattestation()`, `isAttestationExpired()`, `reattestAndPoll()`, and `ReattestationError`).
 - Arc log subscription streaming with automatic range-polling fallback. `watchArcBurns()` and `watchArcMints()` in `@asctp/parabola/indexer` (and on `SettlementRuntime` in `@asctp/parabola/runtime`) subscribe to Arc `DepositForBurn` and `MessageReceived` logs over WebSocket, decode them with the existing decoders, reconcile matches against the store, suppress duplicate deliveries, and advance the cursor only after events are reconciled. On disconnect, the watcher reconnects with exponential backoff and backfills missed blocks using the existing range indexer before resuming live delivery. Testnet defaults to `ARC_TESTNET.wsUrl` with an optional `wsUrl` override; mainnet has no primary public WebSocket endpoint and falls back to range polling unless a `wsUrl` (or custom `transport`) is supplied.

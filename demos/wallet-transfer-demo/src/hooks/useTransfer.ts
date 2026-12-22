@@ -10,6 +10,7 @@ import {
   type EstimateFeeParams,
   type FeeEstimate,
   type CompleteMintParams,
+  type TransferProgressHandler,
 } from "@asctp/parabola";
 
 export type TransferUiStatus = "idle" | "submitting" | "success" | "pending" | "error";
@@ -31,13 +32,13 @@ export function useTransfer() {
   const [feeEstimate, setFeeEstimate] = useState<FeeEstimate | null>(null);
   const [estimating, setEstimating] = useState(false);
 
-  const submit = useCallback(async (params: TransferParams): Promise<TransferResult | null> => {
+  const submit = useCallback(async (params: TransferParams, onProgress?: TransferProgressHandler): Promise<TransferResult | null> => {
     setStatus("submitting");
     setError(null);
     setRecoverableBurnTxHash(null);
     setSubmissionUncertain(false);
     try {
-      const transferResult = await transfer(params);
+      const transferResult = await transfer(params, { onProgress });
       setResult(transferResult);
       setStatus(transferResult.status === "success" ? "success" : "pending");
       return transferResult;
@@ -46,6 +47,8 @@ export function useTransfer() {
       setError(message);
       if (err instanceof TransferError) {
         setRecoverableBurnTxHash(err.burnTxHash);
+        // A burn whose confirmation timed out never reaches onProgress.
+        void onProgress?.({ phase: "burned", burnTxHash: err.burnTxHash });
       } else if (err instanceof SubmissionTimeoutError) {
         setSubmissionUncertain(true);
       }
@@ -54,7 +57,7 @@ export function useTransfer() {
     }
   }, []);
 
-  const finishPending = useCallback(async (params: CompleteMintParams) => {
+  const finishPending = useCallback(async (params: CompleteMintParams): Promise<string | null> => {
     setStatus("submitting");
     setError(null);
     try {
@@ -66,6 +69,7 @@ export function useTransfer() {
       );
       setRecoverableBurnTxHash(null);
       setStatus("success");
+      return completeResult.mintTxHash;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       setError(message);
@@ -75,6 +79,7 @@ export function useTransfer() {
         setSubmissionUncertain(true);
       }
       setStatus("error");
+      return null;
     }
   }, []);
 

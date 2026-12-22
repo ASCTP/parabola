@@ -1,10 +1,13 @@
 import { useEffect, useState } from "react";
-import type { TransferParams, CompleteMintParams, Network } from "@asctp/parabola";
+import { completeMint, type TransferParams, type CompleteMintParams, type Network, type ChainId } from "@asctp/parabola";
 import { DEFAULT_NETWORK } from "./lib/network.js";
 import { completeSponsored, pingReadyz, sponsorConfigured } from "./lib/onderhaus.js";
 import { useArcWallet } from "./hooks/useArcWallet.js";
 import { useStellarWallet } from "./hooks/useStellarWallet.js";
 import { useTransfer } from "./hooks/useTransfer.js";
+import { useHistory } from "./hooks/useHistory.js";
+import type { HistoryEntry, HistoryPhase } from "./lib/history.js";
+import { History } from "./components/History.js";
 import { NetworkSelector } from "./components/NetworkSelector.js";
 import { ArcWalletConnect } from "./components/ArcWalletConnect.js";
 import { StellarWalletConnect } from "./components/StellarWalletConnect.js";
@@ -48,6 +51,11 @@ export function App() {
   // The sponsor toggle is available only when Onderhaus is configured and its /readyz probe
   // answers ok, so the user cannot pick a path that would fail at submission.
   const [sponsorReady, setSponsorReady] = useState(false);
+  const history = useHistory(network, [arcWallet.address, stellarWallet.address]);
+  // The stored entry behind the transfer on screen, so later steps can update it.
+  const [current, setCurrent] = useState<HistoryEntry | null>(null);
+  const [historyBusy, setHistoryBusy] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!sponsorConfigured) return;
@@ -136,11 +144,32 @@ export function App() {
     if (!params) return;
 
     setSponsorError(null);
-    const transferResult = await submit(params);
+    setCurrent(null);
+    const sender = params.from === "arc" ? arcWallet.address : stellarWallet.address;
+    let entry: HistoryEntry | null = null;
+    const transferResult = await submit(params, ({ burnTxHash, attestationHash, mintTxHash }) => {
+      if (!burnTxHash || !sender) return;
+      const phase: HistoryPhase = mintTxHash ? "complete" : attestationHash ? "attested" : "burned";
+      entry = {
+        burnTxHash,
+        from: params.from,
+        to: params.to,
+        network,
+        sender,
+        recipient: params.recipient,
+        amount: params.amount,
+        phase,
+        attestationHash,
+        mintTxHash,
+        createdAt: Date.now(),
+      };
+      history.save(entry);
+      setCurrent(entry);
+    });
     // In sponsored mode the burn returns pending; hand it straight to Onderhaus to finish,
     // so the user never sees a manual completion step.
     if (form.sponsored && transferResult?.status === "pending") {
-      await sponsorComplete(transferResult.burnTxHash);
+      await sponsorComplete(transferResult.burnTxHash, entry as HistoryEntry | null);
     }
   }
 
@@ -149,7 +178,11 @@ export function App() {
     const params = mintParams(result.burnTxHash);
     if (!params) return;
 
-    await finishPending(params);
+    recordMint(await finishPending(params));
+  }
+
+  function recordMint(mintTxHash: string | null) {
+    if (current && mintTxHash) history.save({ ...current, phase: "complete", mintTxHash });
   }
 
   async function handleRecoverMint() {
@@ -157,12 +190,37 @@ export function App() {
     const params = mintParams(recoverableBurnTxHash);
     if (!params) return;
 
-    await finishPending(params);
+    recordMint(await finishPending(params));
+  }
+
+  // Completes a stored transfer, which may predate this page load, so it takes its route
+  // and network from the entry and not from the form.
+  async function handleHistoryComplete(entry: HistoryEntry) {
+    const { burnTxHash } = entry;
+    let params: CompleteMintParams;
+    if (entry.to === "arc") {
+      if (!arcWallet.signer) return;
+      params = { from: "stellar", to: "arc", burnTxHash, signer: arcWallet.signer, network: entry.network };
+    } else {
+      if (!stellarWallet.signer) return;
+      params = { from: "arc", to: "stellar", burnTxHash, signer: stellarWallet.signer, network: entry.network };
+    }
+
+    setHistoryBusy(true);
+    setHistoryError(null);
+    try {
+      const { mintTxHash, attestationHash } = await completeMint(params);
+      history.save({ ...entry, phase: "complete", mintTxHash, attestationHash });
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setHistoryBusy(false);
+    }
   }
 
   // Onderhaus completes the mint from its own funded account, so the sponsored path needs no
   // destination wallet, only the burn hash and the recipient the burn already committed to.
-  async function sponsorComplete(burnTxHash: string) {
+  async function sponsorComplete(burnTxHash: string, stored: HistoryEntry | null) {
     setSponsoring(true);
     setSponsorError(null);
     try {
@@ -174,6 +232,7 @@ export function App() {
         network,
       });
       markCompleted(sponsored.mintTxHash, sponsored.attestationHash);
+      if (stored) history.save({ ...stored, phase: "complete", mintTxHash: sponsored.mintTxHash });
     } catch (err) {
       setSponsorError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -183,7 +242,7 @@ export function App() {
 
   function handleCompleteSponsored() {
     if (!result) return;
-    void sponsorComplete(result.burnTxHash);
+    void sponsorComplete(result.burnTxHash, current);
   }
 
   return (
@@ -263,6 +322,19 @@ export function App() {
           />
         </section>
       )}
+
+      <section>
+        <h2 className="history-heading">History</h2>
+        {historyError && <span className="field-error">{historyError}</span>}
+        <History
+          entries={history.entries}
+          network={network}
+          canComplete={(to: ChainId) => (to === "arc" ? arcWallet.signer !== null : stellarWallet.signer !== null)}
+          completing={historyBusy || status === "submitting"}
+          onComplete={handleHistoryComplete}
+          onRemove={history.remove}
+        />
+      </section>
     </div>
   );
 }

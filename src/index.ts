@@ -17,6 +17,11 @@ export {
   type SupportedEstimateChain,
 } from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
+export type {
+  TransferProgress,
+  TransferProgressHandler,
+  TransferRunOptions,
+} from "./kernel/contracts.js";
 export {
   ReattestationError,
   isAttestationExpired,
