@@ -81,6 +81,8 @@ interface Task {
 
 function configuredTasks(options: IndexerWorkerOptions): Task[] {
   const tasks: Task[] = [];
+  const metricsOpt =
+    options.metrics !== undefined ? { metrics: options.metrics } : {};
 
   if (options.arc) {
     if (options.arc.burns !== false) {
@@ -97,6 +99,7 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             cursorStore: options.cursorStore,
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
+            ...metricsOpt,
           }),
       });
     }
@@ -114,6 +117,7 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             cursorStore: options.cursorStore,
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
+            ...metricsOpt,
           }),
       });
     }
@@ -132,6 +136,7 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             cursorStore: options.cursorStore,
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
+            ...metricsOpt,
           }),
       });
     }
@@ -147,6 +152,7 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             cursorStore: options.cursorStore,
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
+            ...metricsOpt,
           }),
       });
     }

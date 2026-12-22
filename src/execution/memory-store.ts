@@ -1,12 +1,14 @@
 import type {
   TransferClaim,
   TransferLease,
+  TransferListQuery,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import { matchesTransferQuery, migrateTransferRecord } from "./record.js";
 
 function clone(record: TransferRecord): TransferRecord {
-  return structuredClone(record);
+  return structuredClone(migrateTransferRecord(record));
 }
 
 export class MemoryTransferStore implements TransferStore {
@@ -18,9 +20,10 @@ export class MemoryTransferStore implements TransferStore {
     return record ? clone(record) : undefined;
   }
 
-  async list(): Promise<TransferRecord[]> {
+  async list(query: TransferListQuery = {}): Promise<TransferRecord[]> {
     return [...this.records.values()]
       .map(clone)
+      .filter((record) => matchesTransferQuery(record, query))
       .sort(
         (a, b) =>
           a.createdAt - b.createdAt ||

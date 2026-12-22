@@ -82,3 +82,25 @@ export {
   type StellarSyncOptions,
   type StellarSyncResult,
 } from "./stellar-sync.js";
+export {
+  DEFAULT_INDEXER_THRESHOLDS,
+  defaultIndexerStreamName,
+  getIndexerStatus,
+  recordIndexerSyncMetrics,
+  type GetIndexerStatusOptions,
+  type IndexerHealthStatus,
+  type IndexerKind,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+  type IndexerStreamStatus,
+  type RecordIndexerSyncMetricsParams,
+} from "./status.js";
+export {
+  auditSettlement,
+  type AuditBurnEvent,
+  type AuditFinding,
+  type AuditFindingCategory,
+  type AuditMintEvent,
+  type AuditSettlementOptions,
+  type AuditSettlementReport,
+} from "./audit.js";

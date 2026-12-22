@@ -24,11 +24,13 @@ import {
 } from "./http-json.js";
 import {
   InvalidIdempotencyKeyError,
+  InvalidTransferMetadataError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,
   TransferNotFoundError,
 } from "./execution/errors.js";
+import { parseTransferListQuery } from "./execution/record.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   InboxEventMismatchError,
@@ -44,12 +46,22 @@ import {
   type EventInboxStore,
 } from "./indexer/inbox.js";
 import {
+  getIndexerStatus,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+} from "./indexer/status.js";
+import {
+  PROMETHEUS_CONTENT_TYPE,
+  renderMetricsForScrape,
+  type SettlementLogger,
+  type SettlementMetrics,
+} from "./observability.js";
+import {
   type AuthOptions,
   BearerAuthGuard,
   clientAddressFor,
   sendAuthFailure,
 } from "./auth.js";
-import type { SettlementLogger, SettlementMetrics } from "./observability.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import type {
   ChainId,
@@ -97,6 +109,12 @@ export interface ApiServerOptions {
   auth?: AuthOptions;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  /** Optional indexer streams checked on `GET /health` for lag/freshness degradation. */
+  indexerStreams?: readonly IndexerStreamConfig[];
+  /** Lag and freshness thresholds used when evaluating `indexerStreams` on `GET /health`. */
+  indexerThresholds?: IndexerLagThresholds;
+  /** When true, `GET /metrics` bypasses bearer token authentication for scrapers. Defaults to false. */
+  metricsPublic?: boolean;
   logger?: SettlementLogger;
   errorReporter?: ErrorReporter;
   onRequest?: (event: ApiRequestEvent) => void;
@@ -134,6 +152,7 @@ function statusFor(error: unknown): number {
   if (
     error instanceof TransferEvidenceError ||
     error instanceof InvalidIdempotencyKeyError ||
+    error instanceof InvalidTransferMetadataError ||
     error instanceof InvalidIndexerRangeError ||
     error instanceof InvalidLedgerRangeError ||
     error instanceof InvalidInboxEventError ||
@@ -167,6 +186,7 @@ function methodNotAllowed(response: ServerResponse): void {
 function routeFor(path: string): string {
   if (
     path === "/health" ||
+    path === "/metrics" ||
     path === "/transfers" ||
     path === "/inbox" ||
     path === "/simulate"
@@ -293,6 +313,19 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
+    if (options.indexerStreams && options.indexerStreams.length > 0) {
+      const indexer = await getIndexerStatus({
+        cursorStore: options.cursorStore,
+        streams: options.indexerStreams,
+        thresholds: options.indexerThresholds,
+      });
+      sendJson(response, 200, {
+        status: indexer.status,
+        ...(indexer.reasons.length > 0 ? { reasons: indexer.reasons } : {}),
+        indexer,
+      });
+      return;
+    }
     sendJson(response, 200, { status: "ok" });
     return;
   }
@@ -317,6 +350,19 @@ async function handle(
     return;
   }
 
+  if (path === "/metrics" && options.metricsPublic === true) {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
+  }
+
   if (authGuard !== undefined) {
     const auth = await authGuard.verify(
       clientAddressFor(request),
@@ -324,6 +370,19 @@ async function handle(
     );
     if (!auth.ok) {
       sendAuthFailure(response, auth);
+      return;
+    }
+  }
+
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
       return;
     }
   }
@@ -342,12 +401,28 @@ async function handle(
     return;
   }
 
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
+  }
+
   if (path === "/transfers") {
     if (request.method !== "GET") {
       methodNotAllowed(response);
       return;
     }
-    sendJson(response, 200, { transfers: await options.store.list() });
+    const query = parseTransferListQuery(url.searchParams);
+    sendJson(response, 200, {
+      transfers: await options.store.list(query),
+    });
     return;
   }
 
@@ -554,6 +629,16 @@ async function handle(
   sendJson(response, 404, { error: "Not found" });
 }
 
+export {
+  DEFAULT_INDEXER_THRESHOLDS,
+  getIndexerStatus,
+  type GetIndexerStatusOptions,
+  type IndexerHealthStatus,
+  type IndexerKind,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+  type IndexerStreamStatus,
+} from "./indexer/status.js";
 export {
   BearerAuthGuard,
   compareTokens,
