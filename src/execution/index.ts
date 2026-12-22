@@ -1,6 +1,7 @@
 export {
   TRANSFER_RECORD_SCHEMA_VERSION,
   type TransferClaim,
+  type TransferDurationQuery,
   type TransferLease,
   type TransferListQuery,
   type TransferMetadata,
@@ -67,6 +68,7 @@ export {
   validateTransferTags,
 } from "./metadata.js";
 export {
+  extractRecentDurations,
   matchesTransferQuery,
   migrateTransferRecord,
   parseTransferListQuery,

@@ -14,12 +14,13 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
   TransferClaim,
+  TransferDurationQuery,
   TransferLease,
   TransferListQuery,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
-import { matchesTransferQuery } from "./record.js";
+import { extractRecentDurations, matchesTransferQuery } from "./record.js";
 import {
   type SchemaMigrationRegistry,
   transferSchemaRegistry,
@@ -191,6 +192,10 @@ export class FileTransferStore implements TransferStore {
           a.createdAt - b.createdAt ||
           a.idempotencyKey.localeCompare(b.idempotencyKey),
       );
+  }
+
+  async listRecentDurations(query: TransferDurationQuery): Promise<number[]> {
+    return extractRecentDurations(await this.list(), query);
   }
 
   async create(record: TransferRecord): Promise<boolean> {
