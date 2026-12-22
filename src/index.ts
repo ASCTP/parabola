@@ -6,7 +6,12 @@ export {
 } from "./transfer.js";
 export {
   ROUTE_CAPABILITIES,
+  computePercentile,
+  createDurationEstimator,
+  DEFAULT_DURATION_MIN_SAMPLES,
+  DEFAULT_DURATION_SAMPLE_LIMIT,
   estimateFee,
+  type DurationEstimatorOptions,
   type ExtendedEstimateFeeParams,
   type ExtendedFeeEstimate,
   type SupportedEstimateChain,
@@ -35,6 +40,7 @@ export {
   IrisRequestError,
 } from "./errors.js";
 export type { TransferErrorCode } from "./errors.js";
+export { InvalidTransferMetadataError } from "./execution/errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {
   ChainId,
@@ -51,7 +57,11 @@ export type {
   ArcDestinationOptions,
   StellarDestinationOptions,
   TransferParams,
+  TransferMetadata,
   TransferResult,
+  DurationEstimate,
+  DurationEstimator,
+  EstimatedDurationSource,
   EstimateFeeParams,
   FeeEstimate,
   CompleteMintParams,
