@@ -10,6 +10,9 @@ export type {
   WebhookFetch,
   WebhookHttpRequest,
   WebhookHttpResponse,
+  WebhookTransport,
+  WebhookTransportMessage,
+  WebhookTransportResult,
 } from "./contracts.js";
 export {
   InvalidWebhookEventError,
@@ -20,9 +23,23 @@ export {
   WebhookEndpointNotFoundError,
 } from "./errors.js";
 export {
+  assertSqsQueueUrl,
   assertWebhookEndpoint,
   assertWebhookEndpoints,
 } from "./endpoint-validation.js";
+export {
+  classifySqsError,
+  isFifoQueueUrl,
+  SqsWebhookTransport,
+} from "./sqs-transport.js";
+export type {
+  SqsClientLike,
+  SqsErrorClassification,
+  SqsMessageAttributeValue,
+  SqsSendMessageInput,
+  SqsSendMessageOutput,
+  SqsWebhookTransportOptions,
+} from "./sqs-transport.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
 export { MemoryWebhookEndpointStore } from "./endpoint-memory-store.js";
 export { FileWebhookEndpointStore } from "./endpoint-file-store.js";
