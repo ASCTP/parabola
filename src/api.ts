@@ -34,7 +34,13 @@ import {
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
-import type { SettlementMetrics } from "./observability.js";
+import {
+  type AuthOptions,
+  BearerAuthGuard,
+  clientAddressFor,
+  sendAuthFailure,
+} from "./auth.js";
+import type { SettlementLogger, SettlementMetrics } from "./observability.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import type {
   ChainId,
@@ -74,8 +80,10 @@ export interface ApiServerOptions {
   host?: string;
   port?: number;
   token?: string;
+  auth?: AuthOptions;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  logger?: SettlementLogger;
   errorReporter?: ErrorReporter;
   onRequest?: (event: ApiRequestEvent) => void;
 }
@@ -242,6 +250,7 @@ async function handle(
   response: ServerResponse,
   options: ApiServerOptions,
   runtime: ApiRuntime,
+  authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
   const url = new URL(
     request.url ?? "/",
@@ -258,12 +267,15 @@ async function handle(
     return;
   }
 
-  if (
-    options.token !== undefined &&
-    request.headers.authorization !== `Bearer ${options.token}`
-  ) {
-    sendJson(response, 401, { error: "Unauthorized" });
-    return;
+  if (authGuard !== undefined) {
+    const auth = await authGuard.verify(
+      clientAddressFor(request),
+      request.headers.authorization,
+    );
+    if (!auth.ok) {
+      sendAuthFailure(response, auth);
+      return;
+    }
   }
 
   if (path === "/simulate") {
@@ -416,6 +428,17 @@ async function handle(
 }
 
 export {
+  BearerAuthGuard,
+  compareTokens,
+  DEFAULT_AUTH_OPTIONS,
+  DEFAULT_MIN_TOKEN_LENGTH,
+  generateAuthToken,
+  validateAuthToken,
+  type AuthCheckResult,
+  type AuthOptions,
+} from "./auth.js";
+
+export {
   createStoreServer,
   type StoreAddress,
   type StoreRequestEvent,
@@ -424,6 +447,10 @@ export {
 } from "./store-server.js";
 
 export function createApiServer(options: ApiServerOptions): ApiServer {
+  const authGuard =
+    options.token !== undefined
+      ? new BearerAuthGuard(options.token, options.auth, options.logger)
+      : undefined;
   const runtime =
     options.runtime ??
     createSettlementRuntime(options.store, {
@@ -457,24 +484,29 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, runtime).then(observe, (error) => {
-      const traceHeader =
-        request.headers["x-trace-id"] ?? request.headers["x-request-id"];
-      const traceId = Array.isArray(traceHeader) ? traceHeader[0] : traceHeader;
-      reportUnexpectedError(options.errorReporter, error, {
-        component: "api",
-        phase: route,
-        traceId,
-        extra: { method, route },
-      });
-      if (response.headersSent) {
-        response.destroy();
+    void handle(request, response, options, runtime, authGuard).then(
+      observe,
+      (error) => {
+        const traceHeader =
+          request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+        const traceId = Array.isArray(traceHeader)
+          ? traceHeader[0]
+          : traceHeader;
+        reportUnexpectedError(options.errorReporter, error, {
+          component: "api",
+          phase: route,
+          traceId,
+          extra: { method, route },
+        });
+        if (response.headersSent) {
+          response.destroy();
+          observe();
+          return;
+        }
+        sendJson(response, statusFor(error), { error: messageFor(error) });
         observe();
-        return;
-      }
-      sendJson(response, statusFor(error), { error: messageFor(error) });
-      observe();
-    });
+      },
+    );
   });
 
   return {

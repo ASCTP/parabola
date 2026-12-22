@@ -13,7 +13,7 @@ import { MemoryTransferStore } from "../src/execution/memory-store.js";
 import { MemoryIndexerCursorStore } from "../src/indexer/cursor.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
-const TOKEN = "secret";
+const TOKEN = "test-api-bearer-token-with-at-least-32-chars";
 
 const EMPTY_SUMMARY = {
   reconciled: [],

@@ -1,4 +1,5 @@
 import { createApiServer } from "./api.js";
+import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
 import {
   CLI_EXIT_CODES,
   type CliErrorPayload,
@@ -60,6 +61,7 @@ Commands:
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
+  token      Generate strong bearer tokens
 
 Common options:
   --store-dir <path>            Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -115,6 +117,10 @@ store:
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8788)
   --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+
+token generate:
+  --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
+  --json                  Print machine-readable JSON
 
 Exit codes:
   0  Success
@@ -804,6 +810,31 @@ async function storeCommand(
   return await runUntilSignal(server, io, format);
 }
 
+async function tokenCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  if (parsed.positionals.length !== 1 || parsed.positionals[0] !== "generate") {
+    throw new CliUsageError(
+      "Usage: parabola token generate [--bytes <n>] [--json]",
+      { command: "token" },
+    );
+  }
+  assertKnownFlags(parsed, ["bytes", "output", "json"]);
+  const bytes = integerFlag(
+    parsed,
+    "bytes",
+    DEFAULT_GENERATED_TOKEN_BYTES,
+  ) as number;
+  const token = generateAuthToken(bytes);
+  write(
+    io,
+    formatOutput(format, { token, bytes }, () => token),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
 async function runUntilSignal(
   server: {
     listen(): Promise<{ url: string }>;
@@ -869,6 +900,10 @@ async function runCli(
     }
 
     const parsed = parseArgs(rest);
+    if (command === "token") {
+      format = outputFormatFlag(parsed);
+      return await tokenCommand(parsed, io, format);
+    }
     if (parsed.positionals.length > 0) {
       throw new CliUsageError(`Unexpected argument: ${parsed.positionals[0]}`, {
         argument: parsed.positionals[0],

@@ -892,7 +892,7 @@ describe("parabola CLI", () => {
             "--port",
             "0",
             "--token",
-            "cli-token",
+            "cli-test-bearer-token-at-least-32-chars",
             "--output",
             format,
           ],
@@ -930,7 +930,9 @@ describe("parabola CLI", () => {
         const denied = await fetch(`${url}/transfers/order-1`);
         expect(denied.status).toBe(401);
         const missing = await fetch(`${url}/transfers/order-1`, {
-          headers: { authorization: "Bearer cli-token" },
+          headers: {
+            authorization: "Bearer cli-test-bearer-token-at-least-32-chars",
+          },
         });
         expect(missing.status).toBe(404);
 
