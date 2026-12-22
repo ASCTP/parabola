@@ -457,7 +457,10 @@ export function createIndexerWorker(
               initialBackoffMs *
                 backoffFactor ** (state.consecutiveFailures - 1),
             );
-            const delay = applyJitter(rawDelay, jitterRatio, random);
+            const delay = Math.min(
+              maxBackoffMs,
+              applyJitter(rawDelay, jitterRatio, random),
+            );
             state.backoffMs = delay;
             state.nextAttemptAt = failedAt + delay;
           }
