@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transfer scheduler</title>
+<style>
+  :root { --ink: #2f3437; --mute: #787774; --line: #eaeaea; --bone: #f7f6f3; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bone); color: var(--ink); line-height: 1.6;
+    font: 15px/1.6 "SF Pro Display", "Geist Sans", "Helvetica Neue", sans-serif; }
+  main { max-width: 56rem; margin: 0 auto; padding: 64px 24px; }
+  h1, h2 { font-family: "Lyon Text", "Newsreader", "Instrument Serif", Georgia, serif;
+    letter-spacing: -0.02em; line-height: 1.1; font-weight: 500; color: #111; }
+  h1 { font-size: 2.6rem; margin: 0 0 8px; }
+  h2 { font-size: 1.4rem; margin: 0 0 16px; }
+  p { margin: 0; color: var(--mute); }
+  section, article { background: #fff; border: 1px solid var(--line); border-radius: 10px;
+    padding: 24px; margin-top: 24px; }
+  article { animation: in 600ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+  @keyframes in { from { opacity: 0; transform: translateY(12px); } }
+  @media (prefers-reduced-motion: reduce) { article { animation: none; } }
+  form.grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(12rem, 1fr)); gap: 16px; }
+  label { display: grid; gap: 4px; font-size: 13px; color: var(--mute); }
+  input, select { font: inherit; color: var(--ink); background: #fff; border: 1px solid var(--line);
+    border-radius: 6px; padding: 8px 10px; min-width: 0; }
+  button { font: inherit; background: #111; color: #fff; border: 1px solid #111;
+    border-radius: 5px; padding: 8px 14px; cursor: pointer; }
+  button:hover { background: #333; }
+  button:active { transform: scale(0.98); }
+  button.quiet { background: #fff; color: #111; border-color: var(--line); }
+  .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; justify-content: space-between; }
+  .mono { font-family: "Geist Mono", "SF Mono", "JetBrains Mono", monospace; font-size: 13px;
+    overflow-wrap: anywhere; }
+  .tag { font-size: 11px; text-transform: uppercase; letter-spacing: 0.05em; border-radius: 9999px;
+    padding: 2px 10px; background: #e1f3fe; color: #1f6c9f; }
+  .done, .active { background: #edf3ec; color: #346538; }
+  .failed, .blocked, .engaged { background: #fdebec; color: #9f2f2d; }
+  .paused, .skipped, .recoverable { background: #fbf3db; color: #956400; }
+  article > span { display: block; margin-top: 12px; }
+  ul { list-style: none; margin: 16px 0 0; padding: 0; }
+  li { border-top: 1px solid var(--line); padding: 10px 0; }
+  #error { color: #9f2f2d; min-height: 1.6em; margin-top: 16px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Transfer scheduler</h1>
+  <p>Recurring USDC transfers between Arc and Stellar. Each occurrence is sent at most once.</p>
+  <p id="error" role="alert"></p>
+
+  <section>
+    <form id="connect" class="row">
+      <label>Access token <input id="token" type="password" autocomplete="off" required></label>
+      <span>
+        <button>Load schedules</button>
+        <button type="button" id="kill" class="quiet">Stop all transfers</button>
+      </span>
+    </form>
+    <p id="state"></p>
+  </section>
+
+  <div id="list"></div>
+
+  <section>
+    <h2>New schedule</h2>
+    <form id="create" class="grid">
+      <label>Name <input name="id" pattern="[a-z0-9][a-z0-9\-]*" placeholder="payroll-monthly" required></label>
+      <label>Route <select name="from"><option value="arc">Arc to Stellar</option><option value="stellar">Stellar to Arc</option></select></label>
+      <label>Network <select name="network"><option>testnet</option><option>mainnet</option></select></label>
+      <label>Amount (USDC) <input name="amount" inputmode="decimal" required></label>
+      <label>Recipient <input name="recipient" required></label>
+      <label>Cron <input name="cron" placeholder="0 9 1 * *" required></label>
+      <label>Time zone <input name="timeZone" required></label>
+      <label>Missed runs <select name="missed"><option value="skip">Skip them</option><option value="run-once">Run once to catch up</option></select></label>
+      <label>Daily limit <input name="perDay" inputmode="decimal"></label>
+      <label>Total limit <input name="total" inputmode="decimal"></label>
+      <div><button>Create schedule</button></div>
+    </form>
+  </section>
+</main>
+<script>
+  const $ = (id) => document.getElementById(id);
+  const token = $("token");
+  let engaged = false;
+  token.value = sessionStorage.getItem("token") || "";
+  $("create").timeZone.value = Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+  // Text is always set with textContent, so schedule data cannot inject markup.
+  function el(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text !== undefined) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+  }
+  const time = (at) => (at ? new Date(at).toLocaleString() : "none");
+
+  async function api(path, body) {
+    const response = await fetch("/api/" + path, {
+      method: body === undefined ? "GET" : "POST",
+      headers: { authorization: "Bearer " + token.value },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error);
+    return data;
+  }
+
+  function guard(work) {
+    return async (event) => {
+      event.preventDefault();
+      $("error").textContent = "";
+      try { await work(); } catch (error) { $("error").textContent = error.message; }
+    };
+  }
+
+  async function load() {
+    const data = await api("schedules");
+    sessionStorage.setItem("token", token.value);
+    engaged = data.killSwitch;
+    $("kill").textContent = engaged ? "Allow transfers again" : "Stop all transfers";
+    $("state").replaceChildren(el("span", engaged ? "all transfers stopped" : "running",
+      "tag " + (engaged ? "engaged" : "active")));
+    $("list").replaceChildren(...data.schedules.map(card));
+    if (!data.schedules.length) $("list").append(el("article", "No schedules yet."));
+  }
+
+  function card(s) {
+    const box = el("article");
+    const head = el("div", undefined, "row");
+    head.append(el("h2", s.id), el("span", s.paused ? "paused" : "active", "tag " + (s.paused ? "paused" : "active")));
+    const toggle = el("button", s.paused ? "Resume" : "Pause", "quiet");
+    toggle.onclick = guard(async () => {
+      await api("schedules/" + s.id + (s.paused ? "/resume" : "/pause"), {});
+      await load();
+    });
+    const history = el("button", "History", "quiet");
+    const runs = el("ul");
+    history.onclick = guard(async () => {
+      const data = await api("schedules/" + s.id);
+      runs.replaceChildren(...data.runs.slice(-25).reverse().map((run) => {
+        const item = el("li", undefined, "row");
+        const what = run.count ? run.count + " occurrences" : run.amount + " USDC";
+        item.append(el("span", time(run.at)), el("span", what), el("span", run.status, "tag " + run.status));
+        if (run.detail) item.append(el("p", run.detail));
+        return item;
+      }));
+      if (!data.runs.length) runs.append(el("li", "Nothing has run yet."));
+    });
+    const actions = el("span");
+    actions.append(toggle, " ", history);
+    box.append(head,
+      el("p", s.amount + " USDC from " + s.from + " to " + s.to + " on " + s.network),
+      el("p", s.recipient, "mono"),
+      el("p", s.cron + " (" + s.timeZone + "). Next: " + time(s.next)),
+      actions, runs);
+    return box;
+  }
+
+  $("connect").onsubmit = guard(load);
+  $("kill").onclick = guard(async () => { await api("kill-switch", { engaged: !engaged }); await load(); });
+  $("create").onsubmit = guard(async () => {
+    const form = Object.fromEntries(new FormData($("create")));
+    const { perDay, total, ...rest } = form;
+    await api("schedules", {
+      ...rest,
+      to: rest.from === "arc" ? "stellar" : "arc",
+      speed: "standard",
+      limits: { perDay: perDay || undefined, total: total || undefined },
+    });
+    await load();
+  });
+</script>
+</body>
+</html>
