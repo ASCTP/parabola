@@ -388,6 +388,15 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     labels: ["outcome"],
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.webhookDeliveryDurationMs,
   },
+  parabola_webhook_attempt_latency_ms: {
+    name: "parabola_webhook_attempt_latency_ms",
+    kind: "histogram",
+    unit: "ms",
+    description:
+      "Latency of individual outbound webhook delivery attempts by endpoint.",
+    labels: ["endpoint_id", "outcome"],
+    boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.webhookDeliveryDurationMs,
+  },
   parabola_webhook_replay_total: {
     name: "parabola_webhook_replay_total",
     kind: "counter",

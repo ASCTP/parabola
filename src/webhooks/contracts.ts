@@ -31,6 +31,19 @@ export interface WebhookEvent<T = unknown> {
   traceContext?: TraceContext;
 }
 
+export type WebhookDeliveryAttemptOutcome = "delivered" | "retry" | "failed";
+
+export interface WebhookDeliveryAttempt {
+  attempt: number;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+  outcome: WebhookDeliveryAttemptOutcome;
+  responseStatus?: number;
+  responseBody?: string;
+  error?: string;
+}
+
 export interface WebhookDelivery {
   /** Persisted record schema version. Missing values are treated as version 1. */
   schemaVersion?: number;
@@ -47,6 +60,7 @@ export interface WebhookDelivery {
   deliveredAt?: number;
   responseStatus?: number;
   lastError?: string;
+  attemptLog?: WebhookDeliveryAttempt[];
   traceContext?: TraceContext;
   event: WebhookEvent;
 }
@@ -73,6 +87,7 @@ export interface WebhookHttpResponse {
   status: number;
   ok: boolean;
   headers: { get(name: string): string | null };
+  text?: () => Promise<string>;
 }
 
 export interface WebhookHttpRequest {
@@ -102,6 +117,7 @@ export interface WebhookTransportResult {
   ok: boolean;
   retryable?: boolean;
   statusCode?: number;
+  responseBody?: string;
   error?: string;
   retryDelayMs?: number;
   metadata?: Record<string, string>;
