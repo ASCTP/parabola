@@ -1,5 +1,8 @@
 import { randomUUID } from "node:crypto";
-import type { TransferPhase } from "../kernel/state.js";
+import {
+  isAcceptedTransition,
+  type TransferPhase,
+} from "../kernel/state.js";
 import type {
   TransferRecord,
   TransferStore,
@@ -118,6 +121,24 @@ export function appendTimelineEntry(
   }
 
   return entry;
+}
+
+/**
+ * Appends an entry only when the state machine accepts the `from` to `to`
+ * edge. Self-transitions and edges the machine does not define are skipped,
+ * so the timeline never records a phase change that could not have occurred.
+ */
+export function appendTransitionEntry(
+  record: TransferRecord,
+  options: AppendTimelineOptions & { from: TransferPhase },
+): TransferTimelineEntry | undefined {
+  if (
+    options.from === options.to ||
+    !isAcceptedTransition(options.from, options.to)
+  ) {
+    return undefined;
+  }
+  return appendTimelineEntry(record, options);
 }
 
 export function compactTimeline(

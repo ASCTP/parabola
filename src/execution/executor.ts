@@ -25,7 +25,7 @@ import {
 } from "./errors.js";
 import { validateTransferMetadataAndTags } from "./metadata.js";
 import { resultFromRecord } from "./record.js";
-import { appendTimelineEntry } from "./timeline.js";
+import { appendTimelineEntry, appendTransitionEntry } from "./timeline.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
 
@@ -136,7 +136,7 @@ function applyProgress(
   }
   const now = Date.now();
   record.updatedAt = now;
-  appendTimelineEntry(record, {
+  appendTransitionEntry(record, {
     from: previousPhase,
     to: progress.phase,
     timestamp: now,
@@ -243,7 +243,7 @@ async function resumeTransfer(
     record.phase = "recoverable";
     record.error = message;
     record.updatedAt = now;
-    appendTimelineEntry(record, {
+    appendTransitionEntry(record, {
       from: previousPhase,
       to: "recoverable",
       timestamp: now,
@@ -277,7 +277,7 @@ async function resumeTransfer(
   delete record.error;
   record.updatedAt = completedAt;
   if (previousPhase !== "minted") {
-    appendTimelineEntry(record, {
+    appendTransitionEntry(record, {
       from: previousPhase,
       to: "minted",
       timestamp: completedAt,
@@ -427,7 +427,7 @@ export async function executeTransfer(
     const burnStartedAt = Date.now();
     record.phase = "burning";
     record.updatedAt = burnStartedAt;
-    appendTimelineEntry(record, {
+    appendTransitionEntry(record, {
       from: "planned",
       to: "burning",
       timestamp: burnStartedAt,
@@ -460,7 +460,7 @@ export async function executeTransfer(
           record.attestationHash = err.attestationHash;
         }
         record.error = err.message;
-        appendTimelineEntry(record, {
+        appendTransitionEntry(record, {
           from: previousPhase,
           to: "recoverable",
           timestamp: failedAt,
@@ -475,7 +475,7 @@ export async function executeTransfer(
         const message = err instanceof Error ? err.message : String(err);
         record.phase = "failed";
         record.error = message;
-        appendTimelineEntry(record, {
+        appendTransitionEntry(record, {
           from: previousPhase,
           to: "failed",
           timestamp: failedAt,
@@ -502,7 +502,7 @@ export async function executeTransfer(
     record.updatedAt = finishedAt;
     delete record.error;
     if (previousPhase !== targetPhase) {
-      appendTimelineEntry(record, {
+      appendTransitionEntry(record, {
         from: previousPhase,
         to: targetPhase,
         timestamp: finishedAt,

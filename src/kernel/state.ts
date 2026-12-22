@@ -70,3 +70,10 @@ export function transition(
   }
   return next;
 }
+
+export function isAcceptedTransition(
+  from: TransferPhase,
+  to: TransferPhase,
+): boolean {
+  return Object.values(TRANSITIONS[from]).includes(to);
+}

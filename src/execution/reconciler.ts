@@ -13,7 +13,7 @@ import {
   TransferPersistenceError,
 } from "./errors.js";
 import { resultFromRecord } from "./record.js";
-import { appendTimelineEntry } from "./timeline.js";
+import { appendTransitionEntry } from "./timeline.js";
 
 const DEFAULT_LEASE_MS = 60_000;
 
@@ -166,7 +166,7 @@ function reconcileRecord(
       record.updatedAt = now;
       delete record.result;
       record.result = resultFromRecord(record);
-      appendTimelineEntry(record, {
+      appendTransitionEntry(record, {
         from: previousPhase,
         to: record.phase,
         timestamp: now,
@@ -206,7 +206,7 @@ function reconcileRecord(
     record.updatedAt = now;
     delete record.result;
     record.result = resultFromRecord(record);
-    appendTimelineEntry(record, {
+    appendTransitionEntry(record, {
       from: previousPhase,
       to: record.phase,
       timestamp: now,

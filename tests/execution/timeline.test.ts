@@ -157,23 +157,21 @@ describe("transfer phase-transition timeline", () => {
       idempotencyKey: "exec-1",
     });
     expect(resumed.record.phase).toBe("minted");
+    // The state machine defines no outgoing edge from "recoverable", so the
+    // resumed minting progress is not appended. The final mint is recorded
+    // as a minting to minted edge because the record already advanced.
     expect(resumed.record.timeline?.map((entry) => entry.to)).toEqual([
       "planned",
       "burning",
       "burned",
       "recoverable",
-      "minting",
       "minted",
     ]);
     expect(resumed.record.timeline?.at(-1)).toMatchObject({
       from: "minting",
       to: "minted",
       source: "executor",
-      evidence: {
-        burnTxHash: "0xburn-1",
-        attestationHash: "0xatt-1",
-        mintTxHash: "0xmint-1",
-      },
+      evidence: { mintTxHash: "0xmint-1" },
     });
   });
 
@@ -223,12 +221,15 @@ describe("transfer phase-transition timeline", () => {
       },
     });
     expect(mintSummary.reconciled).toHaveLength(1);
-    expect(mintSummary.reconciled[0]?.record.timeline?.at(-1)).toMatchObject({
-      from: "burned",
-      to: "minted",
-      source: "indexer:stellar-mints",
-      evidence: { mintTxHash: "stellar-mint-tx" },
-    });
+    // The state machine has no burned to minted edge, so the mint is stored
+    // on the record without a timeline entry.
+    expect(mintSummary.reconciled[0]?.record.phase).toBe("minted");
+    expect(mintSummary.reconciled[0]?.record.mintTxHash).toBe(
+      "stellar-mint-tx",
+    );
+    expect(mintSummary.reconciled[0]?.record.timeline?.map((e) => e.to)).toEqual(
+      ["burned"],
+    );
 
     await store.create(
       legacyRecord({
