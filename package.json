@@ -80,6 +80,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:helm": "node scripts/check-helm-chart.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint",
     "format": "biome format --write",
