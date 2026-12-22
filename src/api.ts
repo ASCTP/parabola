@@ -66,6 +66,13 @@ import {
   type SettlementMetrics,
 } from "./observability.js";
 import {
+  checkEventLoopLiveness,
+  createReadinessProbeRunner,
+  createStoreReadinessCheck,
+  type ReadinessCheck,
+  type ReadinessProbeRunner,
+} from "./probes.js";
+import {
   type AuthOptions,
   BearerAuthGuard,
   clientAddressFor,
@@ -127,6 +134,12 @@ export interface ApiServerOptions {
   logger?: SettlementLogger;
   errorReporter?: ErrorReporter;
   onRequest?: (event: ApiRequestEvent) => void;
+  /** Additional readiness checks run by `GET /readyz` alongside the default store check. */
+  readinessChecks?: readonly ReadinessCheck[];
+  /** Cache TTL in milliseconds for `GET /readyz` results. Default 2000. */
+  readinessCacheTtlMs?: number;
+  /** Default per-check timeout in milliseconds for `GET /readyz`. Default 2000. */
+  readinessTimeoutMs?: number;
 }
 
 export interface ApiAddress {
@@ -195,6 +208,8 @@ function methodNotAllowed(response: ServerResponse): void {
 function routeFor(path: string): string {
   if (
     path === "/health" ||
+    path === "/livez" ||
+    path === "/readyz" ||
     path === "/metrics" ||
     path === "/transfers" ||
     path === "/inbox" ||
@@ -309,6 +324,7 @@ async function handle(
   response: ServerResponse,
   options: ApiServerOptions,
   runtime: ApiRuntime,
+  readiness: ReadinessProbeRunner,
   authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
   const url = new URL(
@@ -356,6 +372,26 @@ async function handle(
       "x-content-type-options": "nosniff",
     });
     response.end(html);
+    return;
+  }
+
+  if (path === "/livez") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    await checkEventLoopLiveness();
+    sendJson(response, 200, { status: "ok" });
+    return;
+  }
+
+  if (path === "/readyz") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const report = await readiness.run();
+    sendJson(response, report.status === "ok" ? 200 : 503, report);
     return;
   }
 
@@ -639,6 +675,23 @@ async function handle(
 }
 
 export {
+  checkEventLoopLiveness,
+  createIndexerFreshnessCheck,
+  createIrisReadinessCheck,
+  createReadinessProbeRunner,
+  createRpcReadinessCheck,
+  createStoreReadinessCheck,
+  DEFAULT_PROBE_CACHE_TTL_MS,
+  DEFAULT_PROBE_TIMEOUT_MS,
+  type ReadinessCheck,
+  type ReadinessCheckOutcome,
+  type ReadinessCheckResult,
+  type ReadinessProbeOptions,
+  type ReadinessProbeRunner,
+  type ReadinessReport,
+} from "./probes.js";
+
+export {
   DEFAULT_INDEXER_THRESHOLDS,
   getIndexerStatus,
   type GetIndexerStatusOptions,
@@ -658,7 +711,6 @@ export {
   type AuthCheckResult,
   type AuthOptions,
 } from "./auth.js";
-
 export {
   createStoreServer,
   type StoreAddress,
@@ -679,6 +731,15 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     });
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const readiness = createReadinessProbeRunner({
+    checks: [
+      createStoreReadinessCheck(options.store),
+      ...(options.readinessChecks ?? []),
+    ],
+    cacheTtlMs: options.readinessCacheTtlMs,
+    defaultTimeoutMs: options.readinessTimeoutMs,
+    metrics: options.metrics,
+  });
 
   const server = createServer((request, response) => {
     const startedAt = Date.now();
@@ -705,7 +766,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, runtime, authGuard).then(
+    void handle(request, response, options, runtime, readiness, authGuard).then(
       observe,
       (error) => {
         const traceHeader =

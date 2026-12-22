@@ -187,6 +187,21 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     labels: ["method", "route", "status"],
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.storeRequestDurationMs,
   },
+  parabola_probe_check_ok: {
+    name: "parabola_probe_check_ok",
+    kind: "gauge",
+    unit: "1",
+    description:
+      "Whether a readiness dependency check passed (1) or failed (0).",
+    labels: ["check", "required"],
+  },
+  parabola_probe_check_duration_ms: {
+    name: "parabola_probe_check_duration_ms",
+    kind: "gauge",
+    unit: "ms",
+    description: "Duration of the latest readiness dependency check run.",
+    labels: ["check", "required"],
+  },
   parabola_indexer_task_total: {
     name: "parabola_indexer_task_total",
     kind: "counter",
