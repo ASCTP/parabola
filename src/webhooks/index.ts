@@ -40,6 +40,7 @@ export {
   WebhookEndpointNotFoundError,
 } from "./errors.js";
 export {
+  assertKafkaTopicName,
   assertSqsQueueUrl,
   assertWebhookEndpoint,
   assertWebhookEndpoints,
@@ -65,6 +66,18 @@ export type {
   SqsSendMessageOutput,
   SqsWebhookTransportOptions,
 } from "./sqs-transport.js";
+export {
+  classifyKafkaError,
+  extractKafkaTransferKey,
+  KafkaWebhookTransport,
+} from "./kafka-transport.js";
+export type {
+  KafkaErrorClassification,
+  KafkaProducerLike,
+  KafkaProducerRecord,
+  KafkaRecordMessage,
+  KafkaWebhookTransportOptions,
+} from "./kafka-transport.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
 export type { WebhookEndpointManagerOptions } from "./endpoint-manager.js";
 export { MemoryWebhookEndpointStore } from "./endpoint-memory-store.js";
