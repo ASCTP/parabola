@@ -18,6 +18,7 @@ export interface WebhookEndpoint {
   transport?: string;
   events?: readonly string[];
   enabled?: boolean;
+  topic?: string;
   queueUrl?: string;
   signingKeyId?: string;
 }
