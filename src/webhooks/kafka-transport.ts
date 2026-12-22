@@ -132,8 +132,32 @@ export function classifyKafkaError(error: unknown): KafkaErrorClassification {
   return { retryable: true, reason: message };
 }
 
+const KAFKA_URL_PROTOCOLS = new Set(["kafka:", "kafka+ssl:"]);
+
+function validateKafkaDestination(
+  destination: string,
+  endpointId?: string,
+): void {
+  let url: URL;
+  try {
+    url = new URL(destination);
+  } catch {
+    throw new WebhookConfigurationError(
+      "Webhook endpoint url must be a valid URL",
+      endpointId,
+    );
+  }
+  if (!KAFKA_URL_PROTOCOLS.has(url.protocol)) {
+    throw new WebhookConfigurationError(
+      "Kafka webhook endpoint url must use kafka or kafka+ssl",
+      endpointId,
+    );
+  }
+}
+
 export class KafkaWebhookTransport implements WebhookTransport {
   readonly name = "kafka";
+  readonly validateDestination = validateKafkaDestination;
   private readonly producer: KafkaProducerLike;
   private readonly defaultTopic?: string;
   private readonly defaultKeyId?: string;

@@ -30,6 +30,7 @@ function makeEndpoint(
     id: "kafka_settlements",
     url: "kafka://broker-1.internal:9092",
     secret: SECRET,
+    transport: "kafka",
     topic: "parabola.settlements.v1",
     signingKeyId: "kid_2026_12",
     ...overrides,
@@ -239,15 +240,33 @@ describe("KafkaWebhookTransport", () => {
       WebhookConfigurationError,
     );
 
-    expect(() => assertWebhookEndpoint(makeEndpoint())).not.toThrow();
-    expect(() =>
-      assertWebhookEndpoint(makeEndpoint({ topic: "invalid topic!" })),
-    ).toThrow(WebhookConfigurationError);
-    expect(() =>
-      assertWebhookEndpoint(makeEndpoint({ url: "ftp://broker:21" })),
-    ).toThrow(WebhookConfigurationError);
-
     const { producer } = createFakeProducer();
+    const transports = { kafka: new KafkaWebhookTransport({ producer }) };
+    expect(() =>
+      assertWebhookEndpoint(makeEndpoint(), { transports }),
+    ).not.toThrow();
+    expect(() =>
+      assertWebhookEndpoint(makeEndpoint({ url: "kafka+ssl://broker:9093" }), {
+        transports,
+      }),
+    ).not.toThrow();
+    expect(() =>
+      assertWebhookEndpoint(makeEndpoint({ topic: "invalid topic!" }), {
+        transports,
+      }),
+    ).toThrow(WebhookConfigurationError);
+    expect(() =>
+      assertWebhookEndpoint(makeEndpoint({ url: "ftp://broker:21" }), {
+        transports,
+      }),
+    ).toThrow(WebhookConfigurationError);
+    expect(() => assertWebhookEndpoint(makeEndpoint())).toThrow(
+      WebhookConfigurationError,
+    );
+    expect(() =>
+      assertWebhookEndpoint(makeEndpoint(), { transports: {} }),
+    ).toThrow("Webhook transport kafka is not registered");
+
     expect(
       () => new KafkaWebhookTransport({ producer, defaultTopic: "bad topic" }),
     ).toThrow(WebhookConfigurationError);

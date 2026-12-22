@@ -36,6 +36,73 @@ describe("transfer state machine", () => {
     );
   });
 
+  it("marks a burn submission timeout recoverable", () => {
+    expect(transition("burning", { type: "RECOVERY_REQUIRED" })).toBe(
+      "recoverable",
+    );
+    expect(() => transition("planned", { type: "RECOVERY_REQUIRED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
+  it("resumes a recoverable transfer by re-attesting the burn", () => {
+    expect(transition("recoverable", { type: "ATTESTATION_STARTED" })).toBe(
+      "attesting",
+    );
+    expect(transition("recoverable", { type: "MINT_CONFIRMED" })).toBe(
+      "minted",
+    );
+    expect(() => transition("recoverable", { type: "MINT_STARTED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+    expect(() => transition("pending", { type: "RECOVERY_REQUIRED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
+  it("accepts observed burn evidence for a planned transfer", () => {
+    expect(transition("planned", { type: "BURN_CONFIRMED" })).toBe("burned");
+    expect(transition("planned", { type: "MINT_CONFIRMED" })).toBe("minted");
+    expect(() => transition("planned", { type: "MINT_STARTED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
+  it("accepts mint evidence for a burning transfer", () => {
+    expect(transition("burning", { type: "MINT_CONFIRMED" })).toBe("minted");
+    expect(() => transition("burning", { type: "MINT_STARTED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
+  it("accepts mint evidence for a burned transfer", () => {
+    expect(transition("burned", { type: "MINT_CONFIRMED" })).toBe("minted");
+    expect(() => transition("burned", { type: "MINT_STARTED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
+  it("accepts mint evidence for an attesting transfer", () => {
+    expect(transition("attesting", { type: "MINT_CONFIRMED" })).toBe("minted");
+    expect(() => transition("attesting", { type: "MINT_STARTED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
+  it("accepts mint evidence for an attested transfer", () => {
+    expect(transition("attested", { type: "MINT_CONFIRMED" })).toBe("minted");
+    expect(() => transition("attested", { type: "BURN_STARTED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
+  it("completes a pending transfer once mint evidence is observed", () => {
+    expect(transition("pending", { type: "MINT_CONFIRMED" })).toBe("minted");
+    expect(() => transition("pending", { type: "MINT_STARTED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
   it("marks a pre-burn failure failed", () => {
     expect(transition("planned", { type: "BURN_FAILED" })).toBe("failed");
     expect(transition("burning", { type: "BURN_FAILED" })).toBe("failed");

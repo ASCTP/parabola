@@ -228,4 +228,25 @@ describe("Arc burn indexer", () => {
       }),
     ).rejects.toBeInstanceOf(InvalidIndexerRangeError);
   });
+
+  it("appends a burning to burned timeline entry sourced from arc-burns", async () => {
+    getLogs.mockResolvedValue([log(BURN_HASH)]);
+    const store = new MemoryTransferStore();
+    await store.create(record());
+
+    await indexArcBurns(store, {
+      network: "mainnet",
+      fromBlock: 10n,
+      toBlock: 20n,
+    });
+
+    const stored = await store.get("order-1");
+    expect(stored?.timeline).toHaveLength(1);
+    expect(stored?.timeline?.[0]).toMatchObject({
+      from: "burning",
+      to: "burned",
+      source: "indexer:arc-burns",
+      evidence: { burnTxHash: BURN_HASH },
+    });
+  });
 });

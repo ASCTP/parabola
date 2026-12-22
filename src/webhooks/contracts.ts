@@ -1,4 +1,7 @@
 import type { TransferRecord } from "../execution/contracts.js";
+import type { SerializedInboxEvent } from "../indexer/inbox.js";
+import type { CompactTimelineEntry } from "../execution/timeline.js";
+import type { TraceContext } from "../observability.js";
 
 export type WebhookDeliveryStatus =
   | "pending"
@@ -7,12 +10,16 @@ export type WebhookDeliveryStatus =
   | "failed";
 
 export interface WebhookEndpoint {
+  /** Persisted record schema version. Missing values are treated as version 1. */
+  schemaVersion?: number;
   id: string;
   url: string;
   secret: string;
+  transport?: string;
   events?: readonly string[];
   enabled?: boolean;
   topic?: string;
+  queueUrl?: string;
   signingKeyId?: string;
 }
 
@@ -21,9 +28,12 @@ export interface WebhookEvent<T = unknown> {
   type: string;
   createdAt: number;
   data: T;
+  traceContext?: TraceContext;
 }
 
 export interface WebhookDelivery {
+  /** Persisted record schema version. Missing values are treated as version 1. */
+  schemaVersion?: number;
   id: string;
   eventId: string;
   endpointId: string;
@@ -37,6 +47,7 @@ export interface WebhookDelivery {
   deliveredAt?: number;
   responseStatus?: number;
   lastError?: string;
+  traceContext?: TraceContext;
   event: WebhookEvent;
 }
 
@@ -92,13 +103,24 @@ export interface WebhookTransportResult {
   retryable?: boolean;
   statusCode?: number;
   error?: string;
+  retryDelayMs?: number;
   metadata?: Record<string, string>;
 }
 
+export type WebhookDestinationValidator = (
+  destination: string,
+  endpointId?: string,
+) => void;
+
 export interface WebhookTransport {
   readonly name: string;
+  validateDestination?: WebhookDestinationValidator;
   send(message: WebhookTransportMessage): Promise<WebhookTransportResult>;
 }
+
+export type WebhookTransportRegistry = Readonly<
+  Record<string, WebhookTransport>
+>;
 
 export type TransferWebhookEventType =
   | "transfer.updated"
@@ -107,6 +129,26 @@ export type TransferWebhookEventType =
   | "transfer.recoverable"
   | "transfer.failed";
 
-export interface TransferWebhookEvent extends WebhookEvent<TransferRecord> {
+export type TransferWebhookData = Omit<
+  TransferRecord,
+  | "timeline"
+  | "timelineTruncated"
+  | "timelineOmittedCount"
+  | "timelineTruncationNote"
+> & {
+  timeline?: CompactTimelineEntry[];
+  timelineTruncated?: boolean;
+  timelineOmittedCount?: number;
+  timelineTruncationNote?: string;
+};
+
+export interface TransferWebhookEvent
+  extends WebhookEvent<TransferWebhookData> {
   type: TransferWebhookEventType;
+}
+
+export type InboxWebhookEventType = "inbox.event.recorded";
+
+export interface InboxWebhookEvent extends WebhookEvent<SerializedInboxEvent> {
+  type: InboxWebhookEventType;
 }
