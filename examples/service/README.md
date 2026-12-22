@@ -85,14 +85,14 @@ a request whose `network` differs from `PARABOLA_NETWORK` (defaults to `testnet`
 
 See `.env.example`. Important values:
 
-- `DATABASE_URL` — when set, uses PostgreSQL stores and requires `PARABOLA_JWT_KEYS`; when
+- `DATABASE_URL`: when set, uses PostgreSQL stores and requires `PARABOLA_JWT_KEYS`; when
   omitted, runs the simulated network with file stores and an ephemeral JWT key.
-- `PARABOLA_JWT_KEYS` — JWKS object `{"keys":[...]}` or JSON array of JWKs.
-- `PARABOLA_JWT_ISSUER`, `PARABOLA_JWT_AUDIENCE` — optional expected claims.
-- `ARC_PRIVATE_KEY`, `STELLAR_SECRET_KEY` — signer secrets read through `EnvSecretProvider`.
-- `PARABOLA_WEBHOOK_URL`, `PARABOLA_WEBHOOK_SECRET` — optional default endpoint seeded through
+- `PARABOLA_JWT_KEYS`: JWKS object `{"keys":[...]}` or JSON array of JWKs.
+- `PARABOLA_JWT_ISSUER`, `PARABOLA_JWT_AUDIENCE`: optional expected claims.
+- `ARC_PRIVATE_KEY`, `STELLAR_SECRET_KEY`: signer secrets read through `EnvSecretProvider`.
+- `PARABOLA_WEBHOOK_URL`, `PARABOLA_WEBHOOK_SECRET`: optional default endpoint seeded through
   `WebhookEndpointManager` on startup.
-- `PARABOLA_NETWORK` — `testnet` (default) or explicit `mainnet`.
+- `PARABOLA_NETWORK`: `testnet` (default) or explicit `mainnet`.
 - `PARABOLA_HOST`, `PARABOLA_PORT`, `PARABOLA_DATA_DIR`, indexer stream settings.
 
 ## Dependencies on other issues (status on this baseline)
@@ -101,18 +101,18 @@ The referenced foundational issues were not present on this repository baseline,
 example ships minimal, clearly scoped structural equivalents inside `examples/service` rather
 than failing or modifying the core library:
 
-- **#83 PostgreSQL transfer store with row-level leases** — not present in `src/`; implemented
+- **#83 PostgreSQL transfer store with row-level leases**; not present in `src/`; implemented
   as `PostgresTransferStore` and `PostgresIndexerCursorStore` here, on the core `TransferStore`
   and `IndexerCursorStore` contracts. The dependency-free `PgWireClient` is intentionally
   minimal (single connection, no TLS/pooling); use a pooled PostgreSQL driver adapter in
   `SqlClient` for production scale.
-- **#107 JWT bearer authentication with key sets and scopes** — the core HTTP API only supports
+- **#107 JWT bearer authentication with key sets and scopes**; the core HTTP API only supports
   a single static bearer token. The example adds `JwtVerifier` with key sets, claim validation,
   and scopes around its application routes in `src/auth.ts`.
-- **#120 Prometheus text exposition and metrics routes** — core ships `SettlementMetrics` and
+- **#120 Prometheus text exposition and metrics routes**; core ships `SettlementMetrics` and
   `PARABOLA_METRIC_DEFINITIONS`, not a Prometheus text exporter or route. `PrometheusMetrics`
   and `GET /metrics` in the example provide that exposition.
-- **Grafana dashboards** — no dashboard JSON was shipped in the repository, so
+- **Grafana dashboards**; no dashboard JSON was shipped in the repository, so
   `observability/grafana/dashboards/parabola.json` ships one built from the metric definitions
   for the compose stack.
 

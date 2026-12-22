@@ -107,6 +107,18 @@ importers:
         specifier: ^5.6.0
         version: 5.9.3
 
+  packages/create-parabola-app:
+    devDependencies:
+      '@types/node':
+        specifier: ^26.1.1
+        version: 26.1.1
+      tsup:
+        specifier: ^8.3.0
+        version: 8.5.1(postcss@8.5.33)(typescript@5.9.3)(yaml@2.9.1)
+      typescript:
+        specifier: ^5.6.0
+        version: 5.9.3
+
   website:
     dependencies:
       gsap:

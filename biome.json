@@ -6,6 +6,7 @@
       "tests/**",
       "examples/service/src/**",
       "scripts/**",
+      "packages/**/*.ts",
       "*.ts",
       "*.mjs"
     ]
