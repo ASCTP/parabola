@@ -33,6 +33,7 @@ const TRANSITIONS: Record<
     BURN_STARTED: "burning",
     BURN_CONFIRMED: "burned",
     BURN_FAILED: "failed",
+    MINT_CONFIRMED: "minted",
   },
   burning: {
     BURN_CONFIRMED: "burned",

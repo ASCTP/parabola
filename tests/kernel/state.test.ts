@@ -59,7 +59,8 @@ describe("transfer state machine", () => {
 
   it("accepts observed burn evidence for a planned transfer", () => {
     expect(transition("planned", { type: "BURN_CONFIRMED" })).toBe("burned");
-    expect(() => transition("planned", { type: "MINT_CONFIRMED" })).toThrow(
+    expect(transition("planned", { type: "MINT_CONFIRMED" })).toBe("minted");
+    expect(() => transition("planned", { type: "MINT_STARTED" })).toThrow(
       InvalidStateTransitionError,
     );
   });
