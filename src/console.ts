@@ -62,9 +62,24 @@ export function renderOperatorConsoleHtml(): string {
         !q || JSON.stringify(t).toLowerCase().includes(q)
       );
       status.textContent = rows.length + " transfer(s)";
-      document.getElementById("transfers-body").innerHTML = rows.map((t) =>
-        "<tr><td>" + t.idempotencyKey + "</td><td>" + t.from + " -> " + t.to + "</td><td>" + t.amount + "</td><td>" + t.phase + "</td><td>" + (t.burnTxHash || "-") + "</td><td>" + (t.mintTxHash || "-") + "</td></tr>"
-      ).join("");
+      const body = document.getElementById("transfers-body");
+      body.replaceChildren(...rows.map((t) => {
+        const tr = document.createElement("tr");
+        const cells = [
+          t.idempotencyKey,
+          t.from + " -> " + t.to,
+          t.amount,
+          t.phase,
+          t.burnTxHash || "-",
+          t.mintTxHash || "-",
+        ];
+        for (const value of cells) {
+          const td = document.createElement("td");
+          td.textContent = String(value);
+          tr.appendChild(td);
+        }
+        return tr;
+      }));
     }
     document.getElementById("auth-form").addEventListener("submit", (e) => {
       e.preventDefault();
