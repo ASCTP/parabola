@@ -31,8 +31,8 @@ jobs:
       - name: Start the compose file
         env:
           PARABOLA_IMAGE: parabola:ci
-          PARABOLA_API_TOKEN: ci-api
-          PARABOLA_STORE_TOKEN: ci-store
+          PARABOLA_API_TOKEN: ci-api-token-0123456789abcdef0123456789
+          PARABOLA_STORE_TOKEN: ci-store-token-0123456789abcdef0123456789
           PARABOLA_ARC_START_BLOCK: "1"
           PARABOLA_STELLAR_START_LEDGER: "1"
         run: |

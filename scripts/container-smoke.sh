@@ -35,8 +35,8 @@ start() {
     "$image" "$role" "$@" >/dev/null
 }
 
-start store --host 0.0.0.0 --token smoke
-start serve --host 0.0.0.0 --token smoke
+start store --host 0.0.0.0 --token smoke-token-0123456789abcdef0123456789
+start serve --host 0.0.0.0 --token smoke-token-0123456789abcdef0123456789
 # The worker keeps running when a task fails, so this needs no live chain.
 start sync --watch --network testnet --stellar-start-ledger 1
 
