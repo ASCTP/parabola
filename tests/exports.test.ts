@@ -51,6 +51,7 @@ describe("package subpath exports", () => {
 
   it("exposes the API and store server surface", () => {
     expect(api.createApiServer).toBeTypeOf("function");
+    expect(api.createApiOpenApiDocument).toBeTypeOf("function");
     expect(api.createStoreServer).toBeTypeOf("function");
     expect(api.getIndexerStatus).toBeTypeOf("function");
     expect(api.BearerAuthGuard).toBeTypeOf("function");
