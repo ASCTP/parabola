@@ -1,4 +1,6 @@
 export type {
+  InboxWebhookEvent,
+  InboxWebhookEventType,
   TransferWebhookEvent,
   TransferWebhookEventType,
   WebhookDelivery,
@@ -12,9 +14,8 @@ export type {
   WebhookHttpRequest,
   WebhookHttpResponse,
   WebhookTransport,
-  WebhookTransportOutcome,
+  WebhookTransportMessage,
   WebhookTransportRegistry,
-  WebhookTransportRequest,
   WebhookTransportResult,
 } from "./contracts.js";
 export {
@@ -26,6 +27,12 @@ export {
   WebhookEndpointNotFoundError,
 } from "./errors.js";
 export {
+  assertSqsQueueUrl,
+  assertWebhookEndpoint,
+  assertWebhookEndpoints,
+} from "./endpoint-validation.js";
+export type { AssertWebhookEndpointOptions } from "./endpoint-validation.js";
+export {
   assertHttpWebhookDestination,
   DEFAULT_WEBHOOK_TRANSPORT,
   defaultWebhookTransports,
@@ -33,10 +40,18 @@ export {
 } from "./http-transport.js";
 export type { HttpWebhookTransportOptions } from "./http-transport.js";
 export {
-  assertWebhookEndpoint,
-  assertWebhookEndpoints,
-} from "./endpoint-validation.js";
-export type { WebhookEndpointValidationOptions } from "./endpoint-validation.js";
+  classifySqsError,
+  isFifoQueueUrl,
+  SqsWebhookTransport,
+} from "./sqs-transport.js";
+export type {
+  SqsClientLike,
+  SqsErrorClassification,
+  SqsMessageAttributeValue,
+  SqsSendMessageInput,
+  SqsSendMessageOutput,
+  SqsWebhookTransportOptions,
+} from "./sqs-transport.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
 export type { WebhookEndpointManagerOptions } from "./endpoint-manager.js";
 export { MemoryWebhookEndpointStore } from "./endpoint-memory-store.js";
@@ -54,12 +69,14 @@ export type {
 } from "./signature.js";
 export { transferWebhookEvent } from "./transfer-event.js";
 export type { TransferWebhookEventOptions } from "./transfer-event.js";
+export { inboxWebhookEvent } from "./inbox-event.js";
+export type { InboxWebhookEventOptions } from "./inbox-event.js";
 export {
   WebhookDispatcher,
   webhookDeliveryId,
 } from "./dispatcher.js";
 export type {
   WebhookDeliveryResult,
-  WebhookDispatcherOptions,
   WebhookDispatchResult,
+  WebhookDispatcherOptions,
 } from "./dispatcher.js";

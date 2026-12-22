@@ -1,4 +1,5 @@
 import type { TransferRecord } from "../execution/contracts.js";
+import type { SerializedInboxEvent } from "../indexer/inbox.js";
 
 export type WebhookDeliveryStatus =
   | "pending"
@@ -7,12 +8,16 @@ export type WebhookDeliveryStatus =
   | "failed";
 
 export interface WebhookEndpoint {
+  /** Persisted record schema version. Missing values are treated as version 1. */
+  schemaVersion?: number;
   id: string;
   url: string;
   secret: string;
   transport?: string;
   events?: readonly string[];
   enabled?: boolean;
+  queueUrl?: string;
+  signingKeyId?: string;
 }
 
 export interface WebhookEvent<T = unknown> {
@@ -23,6 +28,8 @@ export interface WebhookEvent<T = unknown> {
 }
 
 export interface WebhookDelivery {
+  /** Persisted record schema version. Missing values are treated as version 1. */
+  schemaVersion?: number;
   id: string;
   eventId: string;
   endpointId: string;
@@ -75,27 +82,24 @@ export type WebhookFetch = (
   request: WebhookHttpRequest,
 ) => Promise<WebhookHttpResponse>;
 
-export interface WebhookTransportRequest {
-  endpoint: WebhookEndpoint;
+export interface WebhookTransportMessage {
   delivery: WebhookDelivery;
-  attempt: number;
+  endpoint: WebhookEndpoint;
+  payload: string;
   timestamp: number;
   signature: string;
+  keyId?: string;
   headers: Record<string, string>;
-  body: string;
+  signal?: AbortSignal;
 }
 
-export type WebhookTransportOutcome =
-  | "delivered"
-  | "retryable_failure"
-  | "terminal_failure"
-  | "rate_limited";
-
 export interface WebhookTransportResult {
-  outcome: WebhookTransportOutcome;
-  responseStatus?: number;
+  ok: boolean;
+  retryable?: boolean;
+  statusCode?: number;
   error?: string;
   retryDelayMs?: number;
+  metadata?: Record<string, string>;
 }
 
 export type WebhookDestinationValidator = (
@@ -106,7 +110,7 @@ export type WebhookDestinationValidator = (
 export interface WebhookTransport {
   readonly name: string;
   validateDestination?: WebhookDestinationValidator;
-  deliver(request: WebhookTransportRequest): Promise<WebhookTransportResult>;
+  send(message: WebhookTransportMessage): Promise<WebhookTransportResult>;
 }
 
 export type WebhookTransportRegistry = Readonly<
@@ -122,4 +126,10 @@ export type TransferWebhookEventType =
 
 export interface TransferWebhookEvent extends WebhookEvent<TransferRecord> {
   type: TransferWebhookEventType;
+}
+
+export type InboxWebhookEventType = "inbox.event.recorded";
+
+export interface InboxWebhookEvent extends WebhookEvent<SerializedInboxEvent> {
+  type: InboxWebhookEventType;
 }

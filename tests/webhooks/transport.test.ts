@@ -4,7 +4,7 @@ import type {
   WebhookEvent,
   WebhookHttpResponse,
   WebhookTransport,
-  WebhookTransportRequest,
+  WebhookTransportMessage,
   WebhookTransportResult,
 } from "../../src/webhooks/contracts.js";
 import {
@@ -53,7 +53,7 @@ function sampleEvent(overrides: Partial<WebhookEvent> = {}): WebhookEvent {
 
 class FakeQueueTransport implements WebhookTransport {
   readonly name = "queue";
-  readonly requests: WebhookTransportRequest[] = [];
+  readonly messages: WebhookTransportMessage[] = [];
   private readonly outcomes: Array<WebhookTransportResult | Error>;
 
   constructor(...outcomes: Array<WebhookTransportResult | Error>) {
@@ -69,10 +69,10 @@ class FakeQueueTransport implements WebhookTransport {
     }
   }
 
-  async deliver(
-    request: WebhookTransportRequest,
+  async send(
+    message: WebhookTransportMessage,
   ): Promise<WebhookTransportResult> {
-    this.requests.push(request);
+    this.messages.push(message);
     const next = this.outcomes.shift();
     if (!next) {
       throw new Error("No fake transport outcome configured");
@@ -85,13 +85,18 @@ class FakeQueueTransport implements WebhookTransport {
 }
 
 describe("webhook transport contract", () => {
-  it("handles delivered, retryable_failure, rate_limited, and terminal_failure outcomes", async () => {
+  it("handles ok, retryable, retryDelayMs, and terminal send() outcomes", async () => {
     const store = new MemoryWebhookDeliveryStore();
     const transport = new FakeQueueTransport(
-      { outcome: "retryable_failure", error: "broker unavailable" },
-      { outcome: "rate_limited", retryDelayMs: 2_500, error: "quota exceeded" },
-      { outcome: "delivered" },
-      { outcome: "terminal_failure", error: "topic deleted" },
+      { ok: false, retryable: true, error: "broker unavailable" },
+      {
+        ok: false,
+        retryable: true,
+        retryDelayMs: 2_500,
+        error: "quota exceeded",
+      },
+      { ok: true },
+      { ok: false, retryable: false, error: "topic deleted" },
     );
     const dispatcher = new WebhookDispatcher({
       endpoints: [queueEndpoint()],
@@ -140,8 +145,8 @@ describe("webhook transport contract", () => {
     expect(
       verifyWebhookSignature({
         secret: SECRET,
-        header: transport.requests[2]?.headers["x-parabola-signature"],
-        body: transport.requests[2]?.body ?? "",
+        header: transport.messages[2]?.headers["x-parabola-signature"],
+        body: transport.messages[2]?.payload ?? "",
         now: 1_700_000_000,
       }),
     ).toBe(true);
@@ -161,7 +166,7 @@ describe("webhook transport contract", () => {
   it("handles default error messages, attempt exhaustion, and thrown transport errors", async () => {
     const store = new MemoryWebhookDeliveryStore();
     const transport = new FakeQueueTransport(
-      { outcome: "rate_limited" },
+      { ok: false, retryable: true },
       new Error("connection reset"),
     );
     const dispatcher = new WebhookDispatcher({
@@ -179,7 +184,7 @@ describe("webhook transport contract", () => {
     expect(first.deliveries[0]).toMatchObject({
       status: "pending",
       attempts: 1,
-      error: "Webhook delivery rate limited",
+      error: "Transport queue failed",
     });
 
     const second = await dispatcher.dispatchDue(NOW + 100);
@@ -191,10 +196,10 @@ describe("webhook transport contract", () => {
   });
 
   it("validates destinations through each transport in dispatcher and endpoint manager", async () => {
-    const queue = new FakeQueueTransport({ outcome: "delivered" });
+    const queue = new FakeQueueTransport({ ok: true });
     const minimalTransport: WebhookTransport = {
       name: "stream",
-      deliver: async () => ({ outcome: "delivered" }),
+      send: async () => ({ ok: true }),
     };
     const transports = {
       ...defaultWebhookTransports(),
@@ -264,7 +269,7 @@ describe("webhook transport contract", () => {
   });
 
   it("treats http as registered by default when a manager or validator registry only specifies custom transports", async () => {
-    const queue = new FakeQueueTransport({ outcome: "delivered" });
+    const queue = new FakeQueueTransport({ ok: true });
     const manager = new WebhookEndpointManager(
       new MemoryWebhookEndpointStore(),
       { transports: { queue } },
@@ -328,6 +333,11 @@ describe("webhook transport contract", () => {
             name.toLowerCase() === "retry-after" ? "not-a-date" : null,
         },
       },
+      {
+        status: 400,
+        ok: false,
+        headers: { get: () => null },
+      },
       "non-error rejection",
     ];
 
@@ -355,40 +365,46 @@ describe("webhook transport contract", () => {
       updatedAt: NOW,
       event: sampleEvent(),
     };
-    const req: WebhookTransportRequest = {
+    const msg: WebhookTransportMessage = {
       endpoint: {
         id: "ep",
         url: "https://example.com/hook",
         secret: SECRET,
       },
       delivery: dummyDelivery,
-      attempt: 1,
       timestamp: 1_700_000_000,
       signature: "t=1700000000,v1=deadbeef",
       headers: {},
-      body: "{}",
+      payload: "{}",
     };
 
-    const rateLimited = await httpTransport.deliver(req);
+    const rateLimited = await httpTransport.send(msg);
     expect(rateLimited).toEqual({
-      outcome: "rate_limited",
-      responseStatus: 429,
+      ok: false,
+      retryable: true,
+      statusCode: 429,
       error: "HTTP 429",
       retryDelayMs: 4_000,
     });
 
-    const timeoutStatus = await httpTransport.deliver(req);
+    const timeoutStatus = await httpTransport.send(msg);
     expect(timeoutStatus).toEqual({
-      outcome: "retryable_failure",
-      responseStatus: 408,
+      ok: false,
+      retryable: true,
+      statusCode: 408,
       error: "HTTP 408",
       retryDelayMs: undefined,
     });
 
-    const thrownString = await httpTransport.deliver(req);
-    expect(thrownString).toEqual({
-      outcome: "retryable_failure",
-      error: "non-error rejection",
+    const badRequest = await httpTransport.send(msg);
+    expect(badRequest).toEqual({
+      ok: false,
+      retryable: false,
+      statusCode: 400,
+      error: "HTTP 400",
+      retryDelayMs: undefined,
     });
+
+    await expect(httpTransport.send(msg)).rejects.toBe("non-error rejection");
   });
 });

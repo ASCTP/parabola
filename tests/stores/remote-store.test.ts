@@ -23,6 +23,7 @@ function record(
   overrides: Partial<TransferRecord> = {},
 ): TransferRecord {
   return {
+    schemaVersion: 2,
     idempotencyKey,
     phase: "planned",
     from: "arc",
@@ -41,6 +42,7 @@ function cursor(
   overrides: Partial<IndexerCursor> = {},
 ): IndexerCursor {
   return {
+    schemaVersion: 1,
     stream,
     blockNumber: 42n,
     blockHash: `0x${"11".repeat(32)}`,
@@ -156,11 +158,13 @@ describe("remote transfer store", () => {
   });
 
   it("requires a bearer token when configured", async () => {
-    const { url } = await start({ token: "secret" });
+    const { url } = await start({
+      token: "test-store-bearer-token-at-least-32-chars",
+    });
     const anonymous = new RemoteTransferStore({ url });
     const authenticated = new RemoteTransferStore({
       url,
-      token: "secret",
+      token: "test-store-bearer-token-at-least-32-chars",
     });
 
     await expect(anonymous.get("order-1")).rejects.toMatchObject({
@@ -204,6 +208,38 @@ describe("remote transfer store", () => {
       body: "{}",
     });
     expect(wrongType.status).toBe(415);
+  });
+
+  it("filters records across the store server", async () => {
+    const { url } = await start();
+    const store = new RemoteTransferStore({ url });
+    await store.create(
+      record("order-1", {
+        metadata: { order_id: "order-123", customer: "acme" },
+        tags: ["payroll", "eu-west"],
+      }),
+    );
+    await store.create(
+      record("order-2", {
+        metadata: { order_id: "order-456" },
+        tags: ["payroll"],
+      }),
+    );
+    await store.create(record("order-3"));
+
+    await expect(
+      store.list({ metadata: { customer: "acme" } }),
+    ).resolves.toMatchObject([{ idempotencyKey: "order-1" }]);
+    await expect(
+      store.list({ tags: ["payroll", "eu-west"] }),
+    ).resolves.toMatchObject([{ idempotencyKey: "order-1" }]);
+    await expect(store.list({ search: "ORDER-456" })).resolves.toMatchObject([
+      { idempotencyKey: "order-2" },
+    ]);
+    await expect(store.list({ search: "eu-west" })).resolves.toMatchObject([
+      { idempotencyKey: "order-1" },
+    ]);
+    await expect(store.list()).resolves.toHaveLength(3);
   });
 
   it("records request metrics", async () => {
@@ -272,7 +308,9 @@ describe("remote indexer cursor store", () => {
 
 describe("store server routes", () => {
   it("serves health without authentication", async () => {
-    const { url } = await start({ token: "secret" });
+    const { url } = await start({
+      token: "test-store-bearer-token-at-least-32-chars",
+    });
     const response = await fetch(`${url}/health`);
 
     expect(response.status).toBe(200);

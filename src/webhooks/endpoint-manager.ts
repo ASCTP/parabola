@@ -27,9 +27,9 @@ function resolveManagerTransports(
   }
   const registry: Record<string, WebhookTransport> = defaultWebhookTransports();
   for (const [key, transport] of Object.entries(transports)) {
-    if (key.trim() === "" || typeof transport?.deliver !== "function") {
+    if (key.trim() === "" || typeof transport?.send !== "function") {
       throw new WebhookConfigurationError(
-        `Webhook transport ${key || "<empty>"} must provide a deliver function`,
+        `Webhook transport ${key || "<empty>"} must provide a send function`,
       );
     }
     registry[key] = transport;

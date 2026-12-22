@@ -1,3 +1,7 @@
+import {
+  type ErrorReporter,
+  reportUnexpectedError,
+} from "../error-reporting.js";
 import type { SettlementLogger, SettlementMetrics } from "../observability.js";
 import type {
   WebhookDelivery,
@@ -9,7 +13,6 @@ import type {
   WebhookFetch,
   WebhookTransport,
   WebhookTransportRegistry,
-  WebhookTransportResult,
 } from "./contracts.js";
 import {
   assertWebhookEndpoint,
@@ -23,7 +26,7 @@ import {
 } from "./errors.js";
 import {
   DEFAULT_WEBHOOK_TRANSPORT,
-  HttpWebhookTransport,
+  defaultWebhookTransports,
 } from "./http-transport.js";
 import { signWebhookPayload } from "./signature.js";
 
@@ -38,8 +41,8 @@ export interface WebhookDispatcherOptions {
   endpoints?: readonly WebhookEndpoint[];
   endpointStore?: WebhookEndpointStore;
   store: WebhookDeliveryStore;
-  http?: WebhookFetch;
   transports?: WebhookTransportRegistry;
+  http?: WebhookFetch;
   timeoutMs?: number;
   maxAttempts?: number;
   baseDelayMs?: number;
@@ -47,6 +50,7 @@ export interface WebhookDispatcherOptions {
   batchSize?: number;
   metrics?: SettlementMetrics;
   logger?: SettlementLogger;
+  errorReporter?: ErrorReporter;
   now?: () => number;
   userAgent?: string;
 }
@@ -79,23 +83,21 @@ function cloneEvent(event: WebhookEvent): WebhookEvent {
   return { ...event, data: structuredClone(event.data) };
 }
 
-function buildTransportRegistry(
+function resolveTransports(
   options: WebhookDispatcherOptions,
   timeoutMs: number,
   now: () => number,
-): Record<string, WebhookTransport> {
-  const registry: Record<string, WebhookTransport> = {
-    [DEFAULT_WEBHOOK_TRANSPORT]: new HttpWebhookTransport({
-      http: options.http,
-      timeoutMs,
-      now,
-    }),
-  };
+): WebhookTransportRegistry {
+  const registry: Record<string, WebhookTransport> = defaultWebhookTransports({
+    http: options.http ?? (fetch as WebhookFetch),
+    timeoutMs,
+    now,
+  });
   if (options.transports) {
     for (const [key, transport] of Object.entries(options.transports)) {
-      if (key.trim() === "" || typeof transport?.deliver !== "function") {
+      if (key.trim() === "" || typeof transport?.send !== "function") {
         throw new WebhookConfigurationError(
-          `Webhook transport ${key || "<empty>"} must provide a deliver function`,
+          `Webhook transport ${key || "<empty>"} must provide a send function`,
         );
       }
       registry[key] = transport;
@@ -133,7 +135,7 @@ export class WebhookDispatcher {
   private readonly endpoints: Map<string, WebhookEndpoint> | undefined;
   private readonly endpointStore: WebhookEndpointStore | undefined;
   private readonly store: WebhookDeliveryStore;
-  private readonly transports: Record<string, WebhookTransport>;
+  private readonly transports: WebhookTransportRegistry;
   private readonly timeoutMs: number;
   private readonly maxAttempts: number;
   private readonly baseDelayMs: number;
@@ -141,6 +143,7 @@ export class WebhookDispatcher {
   private readonly batchSize: number;
   private readonly metrics?: SettlementMetrics;
   private readonly logger?: SettlementLogger;
+  private readonly errorReporter?: ErrorReporter;
   private readonly now: () => number;
   private readonly userAgent: string;
   private inFlight: Promise<WebhookDispatchResult> | undefined;
@@ -154,6 +157,7 @@ export class WebhookDispatcher {
         "Provide either endpoints or endpointStore",
       );
     }
+    this.store = options.store;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
     this.baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
@@ -161,6 +165,7 @@ export class WebhookDispatcher {
     this.batchSize = options.batchSize ?? DEFAULT_BATCH_SIZE;
     this.metrics = options.metrics;
     this.logger = options.logger;
+    this.errorReporter = options.errorReporter;
     this.now = options.now ?? Date.now;
     this.userAgent = options.userAgent ?? DEFAULT_USER_AGENT;
 
@@ -170,13 +175,12 @@ export class WebhookDispatcher {
     assertPositiveInteger("maxDelayMs", this.maxDelayMs);
     assertPositiveInteger("batchSize", this.batchSize);
 
-    this.transports = buildTransportRegistry(options, this.timeoutMs, this.now);
+    this.transports = resolveTransports(options, this.timeoutMs, this.now);
     this.endpoints =
       options.endpoints === undefined
         ? undefined
         : endpointMap(options.endpoints, this.transports);
     this.endpointStore = options.endpointStore;
-    this.store = options.store;
   }
 
   listEndpoints(): Promise<WebhookEndpoint[]> {
@@ -293,7 +297,7 @@ export class WebhookDispatcher {
         timestamp: now,
         fields: {
           deliveryId: delivery.id,
-          eventId: event.id,
+          eventId: delivery.eventId,
           eventType: event.type,
           endpointId: endpoint.id,
         },
@@ -352,7 +356,9 @@ export class WebhookDispatcher {
     }
 
     const transportName = endpoint.transport ?? DEFAULT_WEBHOOK_TRANSPORT;
-    const transport = this.transports[transportName];
+    const transport = Object.hasOwn(this.transports, transportName)
+      ? this.transports[transportName]
+      : undefined;
     if (!transport) {
       delivery.status = "failed";
       delivery.attempts += 1;
@@ -368,11 +374,11 @@ export class WebhookDispatcher {
     delivery.status = "delivering";
     delivery.attempts = attempt;
 
-    const body = JSON.stringify(delivery.event, (_key, value) =>
+    const payload = JSON.stringify(delivery.event, (_key, value) =>
       typeof value === "bigint" ? value.toString() : value,
     );
     const timestamp = Math.floor(startedAt / 1_000);
-    const signature = signWebhookPayload(endpoint.secret, timestamp, body);
+    const signature = signWebhookPayload(endpoint.secret, timestamp, payload);
     const headers: Record<string, string> = {
       "content-type": "application/json",
       "user-agent": this.userAgent,
@@ -384,87 +390,84 @@ export class WebhookDispatcher {
       "x-parabola-signature": signature,
     };
 
-    let result: WebhookTransportResult;
     try {
-      result = await transport.deliver({
-        endpoint,
+      const result = await transport.send({
         delivery,
-        attempt,
+        endpoint,
+        payload,
         timestamp,
         signature,
+        keyId: endpoint.signingKeyId,
         headers,
-        body,
+        signal: AbortSignal.timeout(this.timeoutMs),
       });
+      const finishedAt = this.now();
+      const duration = finishedAt - startedAt;
+
+      if (result.ok) {
+        delivery.status = "delivered";
+        if (result.statusCode !== undefined) {
+          delivery.responseStatus = result.statusCode;
+        }
+        delivery.deliveredAt = finishedAt;
+        delivery.updatedAt = finishedAt;
+        delete delivery.lastError;
+        await this.store.put(delivery);
+        this.recordOutcome(delivery, "delivered", duration);
+        return this.resultFor(delivery);
+      }
+
+      if (result.statusCode !== undefined) {
+        delivery.responseStatus = result.statusCode;
+      }
+      delivery.lastError = result.error ?? `Transport ${transportName} failed`;
+      const retry = result.retryable === true && attempt < delivery.maxAttempts;
+      if (retry) {
+        delivery.status = "pending";
+        delivery.nextAttemptAt =
+          finishedAt + this.retryDelay(attempt, result.retryDelayMs);
+      } else {
+        delivery.status = "failed";
+      }
+      delivery.updatedAt = finishedAt;
+      await this.store.put(delivery);
+      this.recordOutcome(delivery, retry ? "retry" : "failed", duration);
+      return this.resultFor(delivery);
     } catch (err) {
-      result = {
-        outcome: "retryable_failure",
-        error: err instanceof Error ? err.message : String(err),
-      };
-    }
-
-    const finishedAt = this.now();
-    const duration = finishedAt - startedAt;
-    return this.applyTransportResult(
-      delivery,
-      attempt,
-      result,
-      finishedAt,
-      duration,
-    );
-  }
-
-  private async applyTransportResult(
-    delivery: WebhookDelivery,
-    attempt: number,
-    result: WebhookTransportResult,
-    finishedAt: number,
-    duration: number,
-  ): Promise<WebhookDeliveryResult> {
-    if (result.responseStatus !== undefined) {
-      delivery.responseStatus = result.responseStatus;
-    }
-
-    if (result.outcome === "delivered") {
-      delivery.status = "delivered";
-      delivery.deliveredAt = finishedAt;
-      delivery.updatedAt = finishedAt;
-      delete delivery.lastError;
-      await this.store.put(delivery);
-      this.recordOutcome(delivery, "delivered", duration);
-      return this.resultFor(delivery);
-    }
-
-    if (result.outcome === "terminal_failure") {
-      delivery.status = "failed";
-      delivery.lastError = result.error ?? "Webhook delivery failed";
-      delivery.updatedAt = finishedAt;
-      await this.store.put(delivery);
-      this.recordOutcome(delivery, "failed", duration);
-      return this.resultFor(delivery);
-    }
-
-    delivery.lastError =
-      result.error ??
-      (result.outcome === "rate_limited"
-        ? "Webhook delivery rate limited"
-        : "Webhook delivery failed");
-    const retry = attempt < delivery.maxAttempts;
-    if (retry) {
-      const hintDelay =
-        result.retryDelayMs !== undefined &&
-        Number.isFinite(result.retryDelayMs) &&
-        result.retryDelayMs >= 0
-          ? result.retryDelayMs
+      const finishedAt = this.now();
+      const duration = finishedAt - startedAt;
+      const message = err instanceof Error ? err.message : String(err);
+      const eventData =
+        delivery.event.data !== null && typeof delivery.event.data === "object"
+          ? (delivery.event.data as Record<string, unknown>)
           : undefined;
-      delivery.status = "pending";
-      delivery.nextAttemptAt = finishedAt + this.retryDelay(attempt, hintDelay);
-    } else {
-      delivery.status = "failed";
+      reportUnexpectedError(this.errorReporter, err, {
+        component: "webhook-dispatcher",
+        phase: "deliver",
+        transferKey:
+          typeof eventData?.idempotencyKey === "string"
+            ? eventData.idempotencyKey
+            : undefined,
+        extra: {
+          deliveryId: delivery.id,
+          endpointId: delivery.endpointId,
+          eventId: delivery.event.id,
+          attempt,
+        },
+      });
+      delivery.lastError = message;
+      const retry = attempt < delivery.maxAttempts;
+      if (retry) {
+        delivery.status = "pending";
+        delivery.nextAttemptAt = finishedAt + this.retryDelay(attempt);
+      } else {
+        delivery.status = "failed";
+      }
+      delivery.updatedAt = finishedAt;
+      await this.store.put(delivery);
+      this.recordOutcome(delivery, retry ? "retry" : "failed", duration);
+      return this.resultFor(delivery);
     }
-    delivery.updatedAt = finishedAt;
-    await this.store.put(delivery);
-    this.recordOutcome(delivery, retry ? "retry" : "failed", duration);
-    return this.resultFor(delivery);
   }
 
   private retryDelay(attempt: number, retryAfter?: number): number {

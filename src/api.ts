@@ -4,7 +4,13 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { CONSOLE_CSP_HEADER, renderOperatorConsoleHtml } from "./console.js";
+import {
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
+import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
@@ -19,6 +25,7 @@ import {
 } from "./http-json.js";
 import {
   InvalidIdempotencyKeyError,
+  InvalidTransferMetadataError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,
@@ -26,13 +33,59 @@ import {
 } from "./execution/errors.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
+  InboxEventMismatchError,
+  InboxEventNotFoundError,
   IndexerCursorError,
+  InvalidInboxEventError,
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
-import type { SettlementMetrics } from "./observability.js";
+export {
+  API_ROUTES,
+  buildApiOpenApiDocument,
+  generateClientExample,
+  generateCurlExample,
+  renderApiExplorerHtml,
+  type OpenApiDocument,
+  type OpenApiRouteSpec,
+} from "./api-explorer.js";
+import {
+  attachInboxEvent,
+  serializeInboxEvent,
+  type EventInboxStore,
+} from "./indexer/inbox.js";
+import {
+  getIndexerStatus,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+} from "./indexer/status.js";
+import {
+  PROMETHEUS_CONTENT_TYPE,
+  renderMetricsForScrape,
+  type SettlementLogger,
+  type SettlementMetrics,
+} from "./observability.js";
+import {
+  checkEventLoopLiveness,
+  createReadinessProbeRunner,
+  createStoreReadinessCheck,
+  type ReadinessCheck,
+  type ReadinessProbeRunner,
+} from "./probes.js";
+import {
+  type AuthOptions,
+  BearerAuthGuard,
+  clientAddressFor,
+  sendAuthFailure,
+} from "./auth.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
-import type { Network } from "./types.js";
+import type {
+  ChainId,
+  Network,
+  SimulateTransferParams,
+  TransferSpeed,
+} from "./types.js";
+import type { InboxWebhookEvent } from "./webhooks/contracts.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -48,7 +101,8 @@ export type ApiRuntime = Pick<
   | "syncArcMints"
   | "syncStellarBurns"
   | "syncStellarMints"
->;
+> &
+  Partial<Pick<SettlementRuntime, "simulateTransfer">>;
 
 export interface ApiRequestEvent {
   method: string;
@@ -60,13 +114,32 @@ export interface ApiRequestEvent {
 export interface ApiServerOptions {
   store: TransferStore;
   cursorStore: IndexerCursorStore;
+  inboxStore?: EventInboxStore;
+  onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
   runtime?: ApiRuntime;
   host?: string;
   port?: number;
   token?: string;
+  /** Enable the read-only operator console at `/console`. Default: false. */
+  console?: boolean;
+  auth?: AuthOptions;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  /** Optional indexer streams checked on `GET /health` for lag/freshness degradation. */
+  indexerStreams?: readonly IndexerStreamConfig[];
+  /** Lag and freshness thresholds used when evaluating `indexerStreams` on `GET /health`. */
+  indexerThresholds?: IndexerLagThresholds;
+  /** When true, `GET /metrics` bypasses bearer token authentication for scrapers. Defaults to false. */
+  metricsPublic?: boolean;
+  logger?: SettlementLogger;
+  errorReporter?: ErrorReporter;
   onRequest?: (event: ApiRequestEvent) => void;
+  /** Additional readiness checks run by `GET /readyz` alongside the default store check. */
+  readinessChecks?: readonly ReadinessCheck[];
+  /** Cache TTL in milliseconds for `GET /readyz` results. Default 2000. */
+  readinessCacheTtlMs?: number;
+  /** Default per-check timeout in milliseconds for `GET /readyz`. Default 2000. */
+  readinessTimeoutMs?: number;
 }
 
 export interface ApiAddress {
@@ -85,7 +158,10 @@ function statusFor(error: unknown): number {
   if (error instanceof HttpRequestError) {
     return error.status;
   }
-  if (error instanceof TransferNotFoundError) {
+  if (
+    error instanceof TransferNotFoundError ||
+    error instanceof InboxEventNotFoundError
+  ) {
     return 404;
   }
   if (
@@ -98,8 +174,11 @@ function statusFor(error: unknown): number {
   if (
     error instanceof TransferEvidenceError ||
     error instanceof InvalidIdempotencyKeyError ||
+    error instanceof InvalidTransferMetadataError ||
     error instanceof InvalidIndexerRangeError ||
     error instanceof InvalidLedgerRangeError ||
+    error instanceof InvalidInboxEventError ||
+    error instanceof InboxEventMismatchError ||
     error instanceof RangeError
   ) {
     return 400;
@@ -127,7 +206,15 @@ function methodNotAllowed(response: ServerResponse): void {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (
+    path === "/health" ||
+    path === "/livez" ||
+    path === "/readyz" ||
+    path === "/metrics" ||
+    path === "/transfers" ||
+    path === "/inbox" ||
+    path === "/simulate"
+  ) {
     return path;
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
@@ -136,6 +223,12 @@ function routeFor(path: string): string {
   if (/^\/transfers\/[^/]+\/reconcile$/.test(path)) {
     return "/transfers/:idempotencyKey/reconcile";
   }
+  if (/^\/inbox\/[^/]+$/.test(path)) {
+    return "/inbox/:eventId";
+  }
+  if (/^\/inbox\/[^/]+\/attach$/.test(path)) {
+    return "/inbox/:eventId/attach";
+  }
   if (/^\/index\/(arc|stellar)\/(burns|mints)$/.test(path)) {
     return "/index/:chain/:kind";
   }
@@ -143,6 +236,76 @@ function routeFor(path: string): string {
     return "/sync/:chain/:kind";
   }
   return "unknown";
+}
+
+function requiredQueryString(params: URLSearchParams, name: string): string {
+  const value = params.get(name);
+  if (value === null || value.trim() === "") {
+    throw new HttpRequestError(400, `${name} is required`);
+  }
+  return value;
+}
+
+function optionalQueryString(
+  params: URLSearchParams,
+  name: string,
+): string | undefined {
+  const value = params.get(name);
+  if (value === null || value.trim() === "") {
+    return undefined;
+  }
+  return value;
+}
+
+function parseSimulateQuery(params: URLSearchParams): SimulateTransferParams {
+  const from = requiredQueryString(params, "from") as ChainId;
+  const to = requiredQueryString(params, "to") as ChainId;
+  const amount = requiredQueryString(params, "amount");
+  const recipient = requiredQueryString(params, "recipient");
+
+  const speedRaw = optionalQueryString(params, "speed") ?? "standard";
+  if (speedRaw !== "standard" && speedRaw !== "fast") {
+    throw new HttpRequestError(400, "speed must be standard or fast");
+  }
+  const speed: TransferSpeed = speedRaw;
+
+  const networkRaw = optionalQueryString(params, "network") ?? "mainnet";
+  if (networkRaw !== "mainnet" && networkRaw !== "testnet") {
+    throw new HttpRequestError(400, "network must be mainnet or testnet");
+  }
+  const network: Network = networkRaw;
+
+  const maxWaitRaw = optionalQueryString(params, "maxWait");
+  let maxWait: number | undefined;
+  if (maxWaitRaw !== undefined) {
+    if (!/^\d+$/.test(maxWaitRaw)) {
+      throw new HttpRequestError(400, "maxWait must be a non-negative integer");
+    }
+    const parsed = Number(maxWaitRaw);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new HttpRequestError(400, "maxWait must be a non-negative integer");
+    }
+    maxWait = parsed;
+  }
+
+  const maxFee = optionalQueryString(params, "maxFee");
+  const sourceAddress = optionalQueryString(params, "sourceAddress");
+
+  const options =
+    maxFee !== undefined || maxWait !== undefined
+      ? { maxFee, maxWait }
+      : undefined;
+
+  return {
+    from,
+    to,
+    amount,
+    recipient,
+    speed,
+    network,
+    sourceAddress,
+    options,
+  };
 }
 
 function requestPath(request: IncomingMessage): string {
@@ -161,6 +324,8 @@ async function handle(
   response: ServerResponse,
   options: ApiServerOptions,
   runtime: ApiRuntime,
+  readiness: ReadinessProbeRunner,
+  authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
   const url = new URL(
     request.url ?? "/",
@@ -173,16 +338,125 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
+    if (options.indexerStreams && options.indexerStreams.length > 0) {
+      const indexer = await getIndexerStatus({
+        cursorStore: options.cursorStore,
+        streams: options.indexerStreams,
+        thresholds: options.indexerThresholds,
+      });
+      sendJson(response, 200, {
+        status: indexer.status,
+        ...(indexer.reasons.length > 0 ? { reasons: indexer.reasons } : {}),
+        indexer,
+      });
+      return;
+    }
     sendJson(response, 200, { status: "ok" });
     return;
   }
 
-  if (
-    options.token !== undefined &&
-    request.headers.authorization !== `Bearer ${options.token}`
-  ) {
-    sendJson(response, 401, { error: "Unauthorized" });
+  if (path === "/console" || path === "/console/") {
+    if (!options.console) {
+      sendJson(response, 404, { error: "Not found" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const html = renderOperatorConsoleHtml();
+    response.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "content-length": Buffer.byteLength(html),
+      "content-security-policy": CONSOLE_CSP_HEADER,
+      "x-content-type-options": "nosniff",
+    });
+    response.end(html);
     return;
+  }
+
+  if (path === "/livez") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    await checkEventLoopLiveness();
+    sendJson(response, 200, { status: "ok" });
+    return;
+  }
+
+  if (path === "/readyz") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const report = await readiness.run();
+    sendJson(response, report.status === "ok" ? 200 : 503, report);
+    return;
+  }
+
+  if (path === "/metrics" && options.metricsPublic === true) {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
+  }
+
+  if (authGuard !== undefined) {
+    const auth = await authGuard.verify(
+      clientAddressFor(request),
+      request.headers.authorization,
+    );
+    if (!auth.ok) {
+      sendAuthFailure(response, auth);
+      return;
+    }
+  }
+
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
+  }
+
+  if (path === "/simulate") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const simulateParams = parseSimulateQuery(url.searchParams);
+    const simulate =
+      runtime.simulateTransfer ??
+      createSettlementRuntime(options.store).simulateTransfer;
+    const report = await simulate(simulateParams);
+    sendJson(response, 200, report);
+    return;
+  }
+
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
   }
 
   if (path === "/transfers") {
@@ -190,7 +464,19 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
-    sendJson(response, 200, { transfers: await options.store.list() });
+    const parsed = parseTransferRequest(url.searchParams);
+    if (parsed.hasQuery) {
+      const page = await queryTransferStore(
+        options.store,
+        parsed.filter,
+        parsed.page,
+      );
+      sendJson(response, 200, page);
+      return;
+    }
+    sendJson(response, 200, {
+      transfers: await options.store.list(parsed.list),
+    });
     return;
   }
 
@@ -249,6 +535,8 @@ async function handle(
         fromBlock: requiredBigInt(body, "fromBlock"),
         toBlock: requiredBigInt(body, "toBlock"),
         rpcUrl: optionalString(body, "rpcUrl"),
+        inboxStore: options.inboxStore,
+        onInboxEvent: options.onInboxEvent,
       };
       const summary =
         kind === "burns"
@@ -263,6 +551,8 @@ async function handle(
       startLedger: requiredNumber(body, "startLedger"),
       endLedger: requiredNumber(body, "endLedger"),
       rpcUrl: optionalString(body, "rpcUrl"),
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
     };
     const summary =
       kind === "burns"
@@ -293,6 +583,8 @@ async function handle(
         rpcUrl: optionalString(body, "rpcUrl"),
         stream: optionalString(body, "stream"),
         cursorStore: options.cursorStore,
+        inboxStore: options.inboxStore,
+        onInboxEvent: options.onInboxEvent,
       };
       const result =
         kind === "burns"
@@ -308,6 +600,8 @@ async function handle(
       rpcUrl: optionalString(body, "rpcUrl"),
       stream: optionalString(body, "stream"),
       cursorStore: options.cursorStore,
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
     };
     const result =
       kind === "burns"
@@ -317,9 +611,115 @@ async function handle(
     return;
   }
 
+  if (path === "/inbox") {
+    if (!options.inboxStore) {
+      sendJson(response, 501, { error: "Event inbox store is not configured" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const events = await options.inboxStore.list();
+    sendJson(response, 200, {
+      events: events.map((entry) => serializeInboxEvent(entry)),
+    });
+    return;
+  }
+
+  const inboxAttachMatch = /^\/inbox\/([^/]+)\/attach$/.exec(path);
+  if (inboxAttachMatch) {
+    if (!options.inboxStore) {
+      sendJson(response, 501, { error: "Event inbox store is not configured" });
+      return;
+    }
+    if (request.method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    if (options.token === undefined) {
+      sendJson(response, 403, {
+        error: "Inbox attach requires bearer token authentication",
+      });
+      return;
+    }
+    const eventId = decodeURIComponent(inboxAttachMatch[1] as string);
+    const body = requireObject(
+      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
+    );
+    const idempotencyKey = requiredString(body, "idempotencyKey");
+    const attached = await attachInboxEvent({
+      store: options.store,
+      inboxStore: options.inboxStore,
+      eventId,
+      idempotencyKey,
+    });
+    sendJson(response, 200, {
+      event: serializeInboxEvent(attached.event),
+      outcome: attached.outcome,
+    });
+    return;
+  }
+
+  const inboxMatch = /^\/inbox\/([^/]+)$/.exec(path);
+  if (inboxMatch) {
+    if (!options.inboxStore) {
+      sendJson(response, 501, { error: "Event inbox store is not configured" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const eventId = decodeURIComponent(inboxMatch[1] as string);
+    const entry = await options.inboxStore.get(eventId);
+    if (!entry) {
+      throw new InboxEventNotFoundError(eventId);
+    }
+    sendJson(response, 200, { event: serializeInboxEvent(entry) });
+    return;
+  }
+
   sendJson(response, 404, { error: "Not found" });
 }
 
+export {
+  checkEventLoopLiveness,
+  createIndexerFreshnessCheck,
+  createIrisReadinessCheck,
+  createReadinessProbeRunner,
+  createRpcReadinessCheck,
+  createStoreReadinessCheck,
+  DEFAULT_PROBE_CACHE_TTL_MS,
+  DEFAULT_PROBE_TIMEOUT_MS,
+  type ReadinessCheck,
+  type ReadinessCheckOutcome,
+  type ReadinessCheckResult,
+  type ReadinessProbeOptions,
+  type ReadinessProbeRunner,
+  type ReadinessReport,
+} from "./probes.js";
+
+export {
+  DEFAULT_INDEXER_THRESHOLDS,
+  getIndexerStatus,
+  type GetIndexerStatusOptions,
+  type IndexerHealthStatus,
+  type IndexerKind,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+  type IndexerStreamStatus,
+} from "./indexer/status.js";
+export {
+  BearerAuthGuard,
+  compareTokens,
+  DEFAULT_AUTH_OPTIONS,
+  DEFAULT_MIN_TOKEN_LENGTH,
+  generateAuthToken,
+  validateAuthToken,
+  type AuthCheckResult,
+  type AuthOptions,
+} from "./auth.js";
 export {
   createStoreServer,
   type StoreAddress,
@@ -329,9 +729,26 @@ export {
 } from "./store-server.js";
 
 export function createApiServer(options: ApiServerOptions): ApiServer {
-  const runtime = options.runtime ?? createSettlementRuntime(options.store);
+  const authGuard =
+    options.token !== undefined
+      ? new BearerAuthGuard(options.token, options.auth, options.logger)
+      : undefined;
+  const runtime =
+    options.runtime ??
+    createSettlementRuntime(options.store, {
+      errorReporter: options.errorReporter,
+    });
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const readiness = createReadinessProbeRunner({
+    checks: [
+      createStoreReadinessCheck(options.store),
+      ...(options.readinessChecks ?? []),
+    ],
+    cacheTtlMs: options.readinessCacheTtlMs,
+    defaultTimeoutMs: options.readinessTimeoutMs,
+    metrics: options.metrics,
+  });
 
   const server = createServer((request, response) => {
     const startedAt = Date.now();
@@ -358,15 +775,33 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, runtime).then(observe, (error) => {
-      if (response.headersSent) {
-        response.destroy();
+    void handle(request, response, options, runtime, readiness, authGuard).then(
+      observe,
+      (error) => {
+        const traceHeader =
+          request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+        const traceId = Array.isArray(traceHeader)
+          ? traceHeader[0]
+          : traceHeader;
+        reportUnexpectedError(options.errorReporter, error, {
+          component: "api",
+          phase: route,
+          traceId,
+          extra: { method, route },
+        });
+        if (response.headersSent) {
+          response.destroy();
+          observe();
+          return;
+        }
+        const body =
+          error instanceof InboxEventMismatchError
+            ? { error: messageFor(error), differences: error.differences }
+            : { error: messageFor(error) };
+        sendJson(response, statusFor(error), body);
         observe();
-        return;
-      }
-      sendJson(response, statusFor(error), { error: messageFor(error) });
-      observe();
-    });
+      },
+    );
   });
 
   return {

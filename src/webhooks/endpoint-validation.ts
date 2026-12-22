@@ -5,13 +5,41 @@ import {
   DEFAULT_WEBHOOK_TRANSPORT,
 } from "./http-transport.js";
 
-export interface WebhookEndpointValidationOptions {
+const SQS_HOST_PATTERN =
+  /^sqs\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com(?:\.cn)?$/i;
+const SQS_PATH_PATTERN = /^\/\d{12}\/[a-zA-Z0-9_-]{1,80}(?:\.fifo)?$/;
+
+export interface AssertWebhookEndpointOptions {
   transports?: WebhookTransportRegistry;
+}
+
+export function assertSqsQueueUrl(queueUrl: string, endpointId?: string): void {
+  let parsed: URL;
+  try {
+    parsed = new URL(queueUrl);
+  } catch {
+    throw new WebhookConfigurationError(
+      `Invalid SQS queue URL: ${JSON.stringify(queueUrl)}`,
+      endpointId,
+    );
+  }
+  if (
+    parsed.protocol !== "https:" ||
+    !SQS_HOST_PATTERN.test(parsed.hostname) ||
+    !SQS_PATH_PATTERN.test(parsed.pathname) ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new WebhookConfigurationError(
+      `Invalid SQS queue URL: ${JSON.stringify(queueUrl)}`,
+      endpointId,
+    );
+  }
 }
 
 export function assertWebhookEndpoint(
   endpoint: WebhookEndpoint,
-  options: WebhookEndpointValidationOptions = {},
+  options: AssertWebhookEndpointOptions = {},
 ): void {
   if (endpoint.id.trim() === "") {
     throw new WebhookConfigurationError(
@@ -24,28 +52,22 @@ export function assertWebhookEndpoint(
       endpoint.id,
     );
   }
+  if (endpoint.queueUrl !== undefined) {
+    assertSqsQueueUrl(endpoint.queueUrl, endpoint.id);
+  }
+
   const transportName = endpoint.transport ?? DEFAULT_WEBHOOK_TRANSPORT;
-  if (transportName.trim() === "") {
+  if (typeof transportName !== "string" || transportName.trim() === "") {
     throw new WebhookConfigurationError(
       "Webhook endpoint transport must not be empty",
       endpoint.id,
     );
   }
 
-  if (options.transports) {
-    const transport = options.transports[transportName];
-    if (!transport) {
-      if (transportName === DEFAULT_WEBHOOK_TRANSPORT) {
-        assertHttpWebhookDestination(endpoint.url, endpoint.id);
-        return;
-      }
-      throw new WebhookConfigurationError(
-        `Webhook transport ${transportName} is not registered`,
-        endpoint.id,
-      );
-    }
-    if (transport.validateDestination) {
-      transport.validateDestination(endpoint.url, endpoint.id);
+  const transports = options.transports;
+  if (!transports) {
+    if (transportName === DEFAULT_WEBHOOK_TRANSPORT) {
+      assertHttpWebhookDestination(endpoint.url, endpoint.id);
     } else if (endpoint.url.trim() === "") {
       throw new WebhookConfigurationError(
         "Webhook endpoint url must not be empty",
@@ -55,12 +77,24 @@ export function assertWebhookEndpoint(
     return;
   }
 
-  if (transportName === DEFAULT_WEBHOOK_TRANSPORT) {
-    assertHttpWebhookDestination(endpoint.url, endpoint.id);
-    return;
+  const transport = Object.hasOwn(transports, transportName)
+    ? transports[transportName]
+    : undefined;
+
+  if (!transport) {
+    if (transportName === DEFAULT_WEBHOOK_TRANSPORT) {
+      assertHttpWebhookDestination(endpoint.url, endpoint.id);
+      return;
+    }
+    throw new WebhookConfigurationError(
+      `Webhook transport ${transportName} is not registered`,
+      endpoint.id,
+    );
   }
 
-  if (endpoint.url.trim() === "") {
+  if (transport.validateDestination) {
+    transport.validateDestination(endpoint.url, endpoint.id);
+  } else if (endpoint.url.trim() === "") {
     throw new WebhookConfigurationError(
       "Webhook endpoint url must not be empty",
       endpoint.id,
@@ -70,7 +104,7 @@ export function assertWebhookEndpoint(
 
 export function assertWebhookEndpoints(
   endpoints: readonly WebhookEndpoint[],
-  options: WebhookEndpointValidationOptions = {},
+  options: AssertWebhookEndpointOptions = {},
 ): void {
   const ids = new Set<string>();
   for (const endpoint of endpoints) {

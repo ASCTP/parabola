@@ -1,7 +1,7 @@
 import type {
   WebhookFetch,
   WebhookTransport,
-  WebhookTransportRequest,
+  WebhookTransportMessage,
   WebhookTransportResult,
 } from "./contracts.js";
 import { WebhookConfigurationError } from "./errors.js";
@@ -34,6 +34,10 @@ export function assertHttpWebhookDestination(
       endpointId,
     );
   }
+}
+
+function isRetryableStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500;
 }
 
 function retryAfterMs(
@@ -71,56 +75,34 @@ export class HttpWebhookTransport implements WebhookTransport {
     this.now = options.now ?? Date.now;
   }
 
-  async deliver(
-    request: WebhookTransportRequest,
+  async send(
+    message: WebhookTransportMessage,
   ): Promise<WebhookTransportResult> {
-    try {
-      const response = await this.http(request.endpoint.url, {
-        method: "POST",
-        headers: request.headers,
-        body: request.body,
-        signal: AbortSignal.timeout(this.timeoutMs),
-      });
+    const response = await this.http(message.endpoint.url, {
+      method: "POST",
+      headers: message.headers,
+      body: message.payload,
+      signal: message.signal ?? AbortSignal.timeout(this.timeoutMs),
+    });
 
-      if (response.ok) {
-        return {
-          outcome: "delivered",
-          responseStatus: response.status,
-        };
-      }
-
-      const retryDelayMs = retryAfterMs(response, this.now());
-      const error = `HTTP ${response.status}`;
-
-      if (response.status === 429) {
-        return {
-          outcome: "rate_limited",
-          responseStatus: response.status,
-          error,
-          retryDelayMs,
-        };
-      }
-
-      if (response.status === 408 || response.status >= 500) {
-        return {
-          outcome: "retryable_failure",
-          responseStatus: response.status,
-          error,
-          retryDelayMs,
-        };
-      }
-
+    if (response.ok) {
       return {
-        outcome: "terminal_failure",
-        responseStatus: response.status,
-        error,
-      };
-    } catch (err) {
-      return {
-        outcome: "retryable_failure",
-        error: err instanceof Error ? err.message : String(err),
+        ok: true,
+        statusCode: response.status,
       };
     }
+
+    const retryable = isRetryableStatus(response.status);
+    const retryDelayMs = retryable
+      ? retryAfterMs(response, this.now())
+      : undefined;
+    return {
+      ok: false,
+      retryable,
+      statusCode: response.status,
+      error: `HTTP ${response.status}`,
+      retryDelayMs,
+    };
   }
 }
 
