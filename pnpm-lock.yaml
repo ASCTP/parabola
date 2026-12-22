@@ -138,6 +138,15 @@ importers:
         specifier: ^5.6.0
         version: 5.9.3
 
+  packages/react:
+    dependencies:
+      '@asctp/parabola':
+        specifier: ^0.5.0
+        version: 0.5.0(typescript@5.9.3)
+      react:
+        specifier: ^18.0.0 || ^19.0.0
+        version: 18.3.1
+
   website:
     dependencies:
       gsap:
@@ -231,6 +240,11 @@ packages:
   '@algolia/requester-node-http@5.67.0':
     resolution: {integrity: sha512-L2/WJasQ+7ypioVOW8Y33cff+gtxiJaZEgzW8M4602qAUFwzIiuolzVv157mU1JToKMVLRzP9La3Kbb11xOqUg==}
     engines: {node: '>= 14.0.0'}
+
+  '@asctp/parabola@0.5.0':
+    resolution: {integrity: sha512-YaiEcrGV/uN35WvoZMmfJ0pE0fvErqH4mtd4fq+eaq7cXbuRq0XO1grefroX6V7CTGfQNM3xDmT5Qq62aTxeig==}
+    engines: {node: '>=20'}
+    hasBin: true
 
   '@babel/code-frame@7.29.7':
     resolution: {integrity: sha512-Aup7aUOfpbAUg2ROOJN6Iw5f9DMBlzu0mIkm/malLQFN/YQgO48wCj0Kxa3sEHJvPVFg7siR+qRInwXd2qhQKw==}
@@ -2200,6 +2214,18 @@ snapshots:
   '@algolia/requester-node-http@5.67.0':
     dependencies:
       '@algolia/client-common': 5.67.0
+
+  '@asctp/parabola@0.5.0(typescript@5.9.3)':
+    dependencies:
+      '@stellar/stellar-sdk': 17.4.0
+      viem: 2.55.2(typescript@5.9.3)
+    transitivePeerDependencies:
+      - bufferutil
+      - debug
+      - supports-color
+      - typescript
+      - utf-8-validate
+      - zod
 
   '@babel/code-frame@7.29.7':
     dependencies:
