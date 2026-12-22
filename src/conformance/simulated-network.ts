@@ -143,6 +143,15 @@ function hashHex(seed: string): `0x${string}` {
   return `0x${createHash("sha256").update(seed).digest("hex")}`;
 }
 
+/**
+ * Derives a simulated transaction hash in the format the chain RPC returns.
+ * Arc (EVM) hashes are 0x-prefixed; Stellar hashes are unprefixed 64-character hex.
+ */
+function transactionHashFor(chain: ChainId, seed: string): string {
+  const digest = createHash("sha256").update(seed).digest("hex");
+  return chain === "stellar" ? digest : `0x${digest}`;
+}
+
 export function createSimulatedNetwork(
   options: SimulatedNetworkOptions = {},
 ): SimulatedNetwork {
@@ -246,7 +255,8 @@ export function createSimulatedNetwork(
           : 0n;
         const finalityExecuted = isFast ? 1000 : 2000;
         const delayMs = isFast ? fastDelayMs : standardDelayMs;
-        const burnTxHash = hashHex(
+        const burnTxHash = transactionHashFor(
+          chain,
           `burn:${chain}:${request.network}:${nonce.toString()}:${currentTime}`,
         );
         const message = encodeSimulatedCctpMessage({
@@ -334,7 +344,8 @@ export function createSimulatedNetwork(
           balances[destChain].set(recipient, prev + netAmount);
         }
 
-        const mintTxHash = hashHex(
+        const mintTxHash = transactionHashFor(
+          destChain,
           `mint:${destChain}:${nonce.toString()}:${currentTime}`,
         );
 
