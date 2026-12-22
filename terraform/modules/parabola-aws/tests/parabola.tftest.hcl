@@ -30,7 +30,7 @@ mock_provider "aws" {
 }
 
 run "module_plan" {
-  command = plan
+  command = apply
 
   variables {
     image                   = "ghcr.io/asctp/parabola:0.5.0"
@@ -97,7 +97,7 @@ run "rejects_invalid_certificate" {
 }
 
 run "minimal_example_plans" {
-  command = plan
+  command = apply
 
   module {
     source = "../../examples/minimal"
@@ -126,7 +126,7 @@ run "minimal_example_plans" {
 }
 
 run "high_availability_example_plans" {
-  command = plan
+  command = apply
 
   module {
     source = "../../examples/high-availability"
