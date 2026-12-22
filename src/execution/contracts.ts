@@ -73,6 +73,15 @@ export type TransferClaim =
   | { status: "claimed"; record?: TransferRecord }
   | { status: "busy"; record?: TransferRecord };
 
+export interface TransferRecordChange {
+  readonly record: TransferRecord;
+  readonly previousPhase?: TransferPhase;
+}
+
+export type TransferChangeListener = (change: TransferRecordChange) => void;
+
+export type TransferChangeUnsubscribe = () => void;
+
 export interface TransferStore {
   get(idempotencyKey: string): Promise<TransferRecord | undefined>;
   list(query?: TransferListQuery): Promise<TransferRecord[]>;
@@ -99,4 +108,5 @@ export interface TransferStore {
     leaseMs: number,
   ): Promise<boolean>;
   release(idempotencyKey: string, owner: string): Promise<void>;
+  subscribe?(listener: TransferChangeListener): TransferChangeUnsubscribe;
 }

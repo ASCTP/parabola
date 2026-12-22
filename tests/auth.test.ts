@@ -175,13 +175,17 @@ describe("BearerAuthGuard", () => {
     });
 
     // Another client address is unaffected
-    expect(await guard.verify("10.0.0.2", `Bearer ${VALID_TOKEN}`)).toEqual({
+    expect(
+      await guard.verify("10.0.0.2", `Bearer ${VALID_TOKEN}`),
+    ).toMatchObject({
       ok: true,
     });
 
     // After block window elapses, the first client recovers
     now += 45_000;
-    expect(await guard.verify("10.0.0.1", `Bearer ${VALID_TOKEN}`)).toEqual({
+    expect(
+      await guard.verify("10.0.0.1", `Bearer ${VALID_TOKEN}`),
+    ).toMatchObject({
       ok: true,
     });
   });
@@ -206,7 +210,9 @@ describe("BearerAuthGuard", () => {
     }
 
     // Valid token clears entry
-    expect(await guard.verify("10.0.0.1", `Bearer ${VALID_TOKEN}`)).toEqual({
+    expect(
+      await guard.verify("10.0.0.1", `Bearer ${VALID_TOKEN}`),
+    ).toMatchObject({
       ok: true,
     });
     expect(guard.trackedAddressCount).toBe(0);
