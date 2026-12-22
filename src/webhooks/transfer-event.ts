@@ -1,9 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { TransferRecord } from "../execution/contracts.js";
-import {
-  assertTimelineLimit,
-  compactTimeline,
-} from "../execution/timeline.js";
+import { assertTimelineLimit, compactTimeline } from "../execution/timeline.js";
 import type {
   TransferWebhookData,
   TransferWebhookEvent,
