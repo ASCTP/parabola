@@ -294,4 +294,42 @@ describe("Arc mint indexer", () => {
       }),
     ).rejects.toBeInstanceOf(InvalidIndexerRangeError);
   });
+
+  it("appends a minting to minted timeline entry sourced from arc-mints", async () => {
+    getLogs.mockResolvedValue([log(MINT_HASH)]);
+    const store = new MemoryTransferStore();
+    await store.create(record({ phase: "minting" }));
+
+    await indexArcMints(store, {
+      network: "mainnet",
+      fromBlock: 10n,
+      toBlock: 20n,
+    });
+
+    const stored = await store.get("order-1");
+    expect(stored?.phase).toBe("minted");
+    expect(stored?.timeline).toHaveLength(1);
+    expect(stored?.timeline?.[0]).toMatchObject({
+      from: "minting",
+      to: "minted",
+      source: "indexer:arc-mints",
+      evidence: { mintTxHash: MINT_HASH },
+    });
+  });
+
+  it("does not append a burned to minted timeline entry", async () => {
+    getLogs.mockResolvedValue([log(MINT_HASH)]);
+    const store = new MemoryTransferStore();
+    await store.create(record());
+
+    await indexArcMints(store, {
+      network: "mainnet",
+      fromBlock: 10n,
+      toBlock: 20n,
+    });
+
+    const stored = await store.get("order-1");
+    expect(stored?.phase).toBe("minted");
+    expect(stored?.timeline ?? []).toEqual([]);
+  });
 });
