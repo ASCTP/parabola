@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs";
+import { builtinModules } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { brotliCompressSync, constants } from "node:zlib";
@@ -15,13 +16,29 @@ const packageJson = JSON.parse(readFileSync("package.json", "utf8"));
 const budgets = JSON.parse(readFileSync("bundle-budgets.json", "utf8"));
 const entrypoints = [
   { name: "root", source: "src/index.ts", subpath: "." },
-  { name: "execution", source: "src/execution/index.ts", subpath: "./execution" },
+  {
+    name: "execution",
+    source: "src/execution/index.ts",
+    subpath: "./execution",
+  },
   { name: "indexer", source: "src/indexer/index.ts", subpath: "./indexer" },
   { name: "runtime", source: "src/runtime.ts", subpath: "./runtime" },
   { name: "api", source: "src/api.ts", subpath: "./api" },
-  { name: "observability", source: "src/observability.ts", subpath: "./observability" },
-  { name: "conformance", source: "src/conformance/index.ts", subpath: "./conformance" },
-  { name: "providers", source: "src/providers/index.ts", subpath: "./providers" },
+  {
+    name: "observability",
+    source: "src/observability.ts",
+    subpath: "./observability",
+  },
+  {
+    name: "conformance",
+    source: "src/conformance/index.ts",
+    subpath: "./conformance",
+  },
+  {
+    name: "providers",
+    source: "src/providers/index.ts",
+    subpath: "./providers",
+  },
   { name: "webhooks", source: "src/webhooks/index.ts", subpath: "./webhooks" },
   { name: "cli", source: "src/cli-entry.ts", subpath: "bin.parabola" },
 ];
@@ -83,7 +100,9 @@ try {
     const budget = budgets[entrypoint.name];
 
     if (typeof budget !== "number") {
-      throw new Error(`Missing Brotli budget for entry point "${entrypoint.name}".`);
+      throw new Error(
+        `Missing Brotli budget for entry point "${entrypoint.name}".`,
+      );
     }
 
     results.push({
@@ -106,6 +125,19 @@ try {
   const browserBundle = join(browserOutputDirectory, "browser.js");
   if (!existsSync(browserBundle)) {
     throw new Error("Browser smoke bundle was not emitted.");
+  }
+
+  const nodeBuiltins = builtinModules
+    .map((name) => name.replace(/^node:/, ""))
+    .map((name) => name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+  const nodeImport = new RegExp(
+    `(?:require\\(|from\\s*|import\\()\\s*["'](?:node:)?(?:${nodeBuiltins.join("|")})(?:/[^"']*)?["']`,
+  );
+  const nodeMatch = readFileSync(browserBundle, "utf8").match(nodeImport);
+  if (nodeMatch) {
+    throw new Error(
+      `Browser smoke bundle imports a Node built-in: ${nodeMatch[0]}`,
+    );
   }
 } finally {
   rmSync(temporaryDirectory, { recursive: true, force: true });
