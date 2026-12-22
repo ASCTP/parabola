@@ -271,7 +271,7 @@ describe("parabola CLI", () => {
         transferStore: store,
         cursorStore: new FileIndexerCursorStore(cursorDirectory),
         port: 0,
-        token: "store-token",
+        token: "cli-test-bearer-token-at-least-32-chars",
       });
       const storeAddress = await storeServer.listen();
       try {
@@ -283,7 +283,7 @@ describe("parabola CLI", () => {
               "--store-url",
               storeAddress.url,
               "--store-token",
-              "store-token",
+              "cli-test-bearer-token-at-least-32-chars",
               "--json",
             ],
             listed.io,
@@ -299,7 +299,7 @@ describe("parabola CLI", () => {
             "--store-url",
             storeAddress.url,
             "--store-token",
-            "store-token",
+            "cli-test-bearer-token-at-least-32-chars",
             "--port",
             "0",
           ],
