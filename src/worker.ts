@@ -101,7 +101,9 @@ export interface IndexerWorkerOptions {
     SettlementRuntime,
     "syncArcBurns" | "syncArcMints" | "syncStellarBurns" | "syncStellarMints"
   > &
-    Partial<Pick<SettlementRuntime, "watchArcBurns" | "watchArcMints">>;
+    Partial<
+      Pick<SettlementRuntime, "watchArcBurns" | "watchArcMints" | "tracer">
+    >;
   cursorStore: IndexerCursorStore;
   inboxStore?: EventInboxStore;
   onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
@@ -116,6 +118,10 @@ export interface IndexerWorkerOptions {
   /** Optional clock override. Defaults to Date.now. */
   now?: () => number;
   errorReporter?: ErrorReporter;
+  /**
+   * Tracer for worker cycle and task spans. Defaults to `runtime.tracer`, so a
+   * tracer configured only on the runtime still produces indexer spans.
+   */
   tracer?: SettlementTracer;
   onCycle?: (cycle: WorkerCycleResult) => void;
   onError?: (error: unknown, task: IndexerTaskName) => void;
@@ -250,6 +256,12 @@ function buildWatchOptions(
   };
 }
 
+function resolveTracer(
+  options: IndexerWorkerOptions,
+): SettlementTracer | undefined {
+  return options.tracer ?? options.runtime.tracer;
+}
+
 function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
   const allTasks: Task[] = [];
   const pollTasks: Task[] = [];
@@ -277,7 +289,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
-            tracer: options.tracer,
+            tracer: resolveTracer(options),
             parentTraceContext,
           }),
       };
@@ -322,7 +334,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
-            tracer: options.tracer,
+            tracer: resolveTracer(options),
             parentTraceContext,
           }),
       };
@@ -367,7 +379,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
-            tracer: options.tracer,
+            tracer: resolveTracer(options),
             parentTraceContext,
           }),
       };
@@ -387,7 +399,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
-            tracer: options.tracer,
+            tracer: resolveTracer(options),
             parentTraceContext,
           }),
       };
@@ -527,7 +539,7 @@ export function createIndexerWorker(
 
   async function executeCycle(tasksToRun: Task[]): Promise<WorkerCycleResult> {
     return runInSpan(
-      options.tracer,
+      resolveTracer(options),
       "parabola.indexer.cycle",
       { "parabola.indexer.task_count": tasksToRun.length },
       undefined,
@@ -589,7 +601,7 @@ export function createIndexerWorker(
             state.inFlight = true;
             try {
               const result = await runInSpan(
-                options.tracer,
+                resolveTracer(options),
                 "parabola.indexer.task",
                 { "parabola.indexer.task": task.name },
                 cycleSpan.context,

@@ -963,6 +963,43 @@ describe("indexer and worker tracing", () => {
     );
     expect(failedTask?.errors).toContain("arc rpc down");
   });
+
+  it("keeps indexer and cycle spans when the tracer is set only on the runtime", async () => {
+    const tracer = new MemoryTracer();
+    const store = new MemoryTransferStore();
+    const cursorStore = new MemoryIndexerCursorStore();
+    const runtime = createSettlementRuntime(store, { tracer });
+    const worker = createIndexerWorker({
+      runtime: {
+        ...runtime,
+        syncArcBurns: (syncOptions) =>
+          runtime.syncArcBurns({
+            ...syncOptions,
+            reader: {
+              getBlockNumber: async () => 12n,
+              getBlock: async () => ({
+                hash: "0x1111111111111111111111111111111111111111111111111111111111111111",
+              }),
+            },
+          }),
+      },
+      cursorStore,
+      arc: {
+        network: "testnet",
+        startBlock: 10n,
+        confirmations: 0,
+        mints: false,
+      },
+    });
+
+    await worker.runOnce();
+
+    const spans = tracer.snapshot();
+    expect(spans.every((s) => s.ended)).toBe(true);
+    expect(spans.some((s) => s.name === "parabola.indexer.cycle")).toBe(true);
+    expect(spans.some((s) => s.name === "parabola.indexer.task")).toBe(true);
+    expect(spans.some((s) => s.name === "parabola.indexer.sync")).toBe(true);
+  });
 });
 
 describe("webhook W3C traceparent propagation and canary secret safety", () => {
