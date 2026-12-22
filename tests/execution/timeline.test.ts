@@ -269,15 +269,19 @@ describe("transfer phase-transition timeline", () => {
       },
     });
     expect(mintSummary.reconciled).toHaveLength(1);
-    // The state machine has no burned to minted edge, so the mint is stored
-    // on the record without a timeline entry.
     expect(mintSummary.reconciled[0]?.record.phase).toBe("minted");
     expect(mintSummary.reconciled[0]?.record.mintTxHash).toBe(
       "stellar-mint-tx",
     );
     expect(
       mintSummary.reconciled[0]?.record.timeline?.map((e) => e.to),
-    ).toEqual(["burned"]);
+    ).toEqual(["burned", "minted"]);
+    expect(mintSummary.reconciled[0]?.record.timeline?.at(-1)).toMatchObject({
+      from: "burned",
+      to: "minted",
+      source: "indexer:stellar-mints",
+      evidence: { mintTxHash: "stellar-mint-tx" },
+    });
 
     await store.create(
       legacyRecord({

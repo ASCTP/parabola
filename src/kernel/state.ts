@@ -44,6 +44,7 @@ const TRANSITIONS: Record<
   burned: {
     ATTESTATION_STARTED: "attesting",
     RECOVERY_REQUIRED: "recoverable",
+    MINT_CONFIRMED: "minted",
   },
   attesting: {
     ATTESTATION_READY: "attested",

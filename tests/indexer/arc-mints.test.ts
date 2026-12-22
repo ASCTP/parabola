@@ -317,7 +317,7 @@ describe("Arc mint indexer", () => {
     });
   });
 
-  it("does not append a burned to minted timeline entry", async () => {
+  it("appends a burned to minted timeline entry sourced from arc-mints", async () => {
     getLogs.mockResolvedValue([log(MINT_HASH)]);
     const store = new MemoryTransferStore();
     await store.create(record());
@@ -330,6 +330,12 @@ describe("Arc mint indexer", () => {
 
     const stored = await store.get("order-1");
     expect(stored?.phase).toBe("minted");
-    expect(stored?.timeline ?? []).toEqual([]);
+    expect(stored?.timeline).toHaveLength(1);
+    expect(stored?.timeline?.[0]).toMatchObject({
+      from: "burned",
+      to: "minted",
+      source: "indexer:arc-mints",
+      evidence: { mintTxHash: MINT_HASH },
+    });
   });
 });
