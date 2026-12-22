@@ -41,7 +41,7 @@ describe("Read-only operator console (/console)", () => {
       cursorStore,
       runtime: createSettlementRuntime(store),
       console: true,
-      token: "secret-ops-token",
+      token: "console-test-bearer-token-at-least-32-chars",
       port: 0,
     });
     servers.push(api);
@@ -60,7 +60,7 @@ describe("Read-only operator console (/console)", () => {
     expect(
       (
         await fetch(`${url}/transfers`, {
-          headers: { authorization: "Bearer secret-ops-token" },
+          headers: { authorization: "Bearer console-test-bearer-token-at-least-32-chars" },
         })
       ).status,
     ).toBe(200);
