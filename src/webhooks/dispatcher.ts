@@ -823,7 +823,7 @@ export class WebhookDispatcher {
             payload,
             timestamp,
             signature,
-            keyId: endpoint.signingKeyId,
+            keyId: signingSecrets[0]?.id,
             headers,
             signal: AbortSignal.timeout(this.timeoutMs),
           });
