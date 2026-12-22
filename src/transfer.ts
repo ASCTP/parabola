@@ -1,3 +1,4 @@
+import type { TransferRunOptions } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
 import { defaultSettlementDependencies } from "./providers/default.js";
 import type {
@@ -13,8 +14,11 @@ import type {
 
 const kernel = createSettlementKernel(defaultSettlementDependencies);
 
-export function transfer(params: TransferParams): Promise<TransferResult> {
-  return kernel.transfer(params);
+export function transfer(
+  params: TransferParams,
+  options?: TransferRunOptions,
+): Promise<TransferResult> {
+  return kernel.transfer(params, options);
 }
 
 /**
