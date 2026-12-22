@@ -1,6 +1,13 @@
 mock_provider "aws" {
+  mock_resource "aws_lb" {
+    defaults = {
+      dns_name = "parabola-mock-123456789.us-east-1.elb.amazonaws.com"
+    }
+  }
+
   mock_resource "aws_db_instance" {
     defaults = {
+      endpoint = "parabola-db.mock.us-east-1.rds.amazonaws.com:5432"
       master_user_secret = [
         {
           secret_arn = "arn:aws:secretsmanager:us-east-1:123456789012:secret:parabola-db-mock"
