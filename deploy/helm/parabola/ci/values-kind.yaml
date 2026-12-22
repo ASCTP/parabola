@@ -1,0 +1,29 @@
+image:
+  repository: parabola
+  tag: ci
+  pullPolicy: Never
+
+store:
+  file:
+    enabled: true
+    existingClaim: parabola-store-data
+  postgres:
+    enabled: false
+  remote:
+    enabled: false
+
+podSecurityContext:
+  runAsNonRoot: false
+  runAsUser: 0
+  runAsGroup: 0
+  fsGroup: 0
+  seccompProfile:
+    type: RuntimeDefault
+
+worker:
+  arc:
+    enabled: true
+    startBlock: 0
+    confirmations: 1
+  stellar:
+    enabled: false
