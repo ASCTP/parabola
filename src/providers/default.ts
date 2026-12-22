@@ -1,12 +1,16 @@
 import {
   approveUsdcOnArc,
   burnUsdcOnArcWithStellarForward,
+  getArcUsdcAllowance,
+  getArcUsdcBalance,
   receiveMessageOnArc,
 } from "../chains/arc.js";
 import {
   approveUsdcOnStellar,
   burnUsdcOnStellar,
   checkStellarRecipientReady,
+  getStellarUsdcAllowance,
+  getStellarUsdcBalance,
   mintAndForwardOnStellar,
 } from "../chains/stellar.js";
 import {
@@ -116,6 +120,14 @@ const arcChainAdapter: ChainAdapter = {
     });
     return { transactionHash };
   },
+
+  async getUsdcBalance(request) {
+    return getArcUsdcBalance(request.address, request.network, request.rpcUrl);
+  },
+
+  async getUsdcAllowance(request) {
+    return getArcUsdcAllowance(request.owner, request.network, request.rpcUrl);
+  },
 };
 
 const stellarChainAdapter: ChainAdapter = {
@@ -178,6 +190,22 @@ const stellarChainAdapter: ChainAdapter = {
         `Stellar recipient ${request.recipient} exists but has no USDC trustline. It must add a trustline for the USDC asset before it can receive USDC.`,
       );
     }
+  },
+
+  async getUsdcBalance(request) {
+    return getStellarUsdcBalance(
+      request.address,
+      request.network,
+      request.rpcUrl,
+    );
+  },
+
+  async getUsdcAllowance(request) {
+    return getStellarUsdcAllowance(
+      request.owner,
+      request.network,
+      request.rpcUrl,
+    );
   },
 };
 

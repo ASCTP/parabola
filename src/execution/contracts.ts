@@ -5,8 +5,19 @@ import type {
   TransferMode,
   TransferResult,
 } from "../types.js";
+import type {
+  TransferPage,
+  TransferPageOptions,
+  TransferQuery,
+} from "./query.js";
+
+export const TRANSFER_RECORD_SCHEMA_VERSION = 2;
+
+export type TransferMetadata = Record<string, string>;
 
 export interface TransferRecord {
+  /** Record schema version. Legacy v1 records omit this field and migrate on read. */
+  schemaVersion?: number;
   idempotencyKey: string;
   phase: TransferPhase;
   from: ChainId;
@@ -16,15 +27,41 @@ export interface TransferRecord {
   recipient: string;
   /** Address that submits the source-chain burn, when known. Used for reconciliation. */
   sourceAddress?: string;
+  /** Optional destination-chain address restricted to submitting the mint. */
+  destinationCaller?: string;
   transferMode?: TransferMode;
   fee?: string;
   burnTxHash?: string;
   attestationHash?: string;
   mintTxHash?: string;
+  /** Observed end-to-end completion duration in milliseconds once the transfer reaches `minted`. */
+  durationMs?: number;
   error?: string;
   result?: TransferResult;
+  /** Caller metadata. Stored in the transfer store and sent to webhook receivers, never placed on chain. */
+  metadata?: TransferMetadata;
+  /** Caller tags. Stored and filtered in the transfer store, never placed on chain. */
+  tags?: string[];
   createdAt: number;
   updatedAt: number;
+}
+
+export interface TransferDurationQuery {
+  from: ChainId;
+  to: ChainId;
+  network: Network;
+  speed: TransferMode;
+  /** Maximum number of recent completed durations to return (newest first). Default 100. */
+  limit?: number;
+}
+
+export interface TransferListQuery {
+  /** Every supplied key/value must match the record metadata. */
+  metadata?: Record<string, string>;
+  /** Every supplied tag must be present on the record. */
+  tags?: readonly string[];
+  /** Case-insensitive substring search over record fields, metadata, and tags. */
+  search?: string;
 }
 
 export interface TransferLease {
@@ -36,9 +73,27 @@ export type TransferClaim =
   | { status: "claimed"; record?: TransferRecord }
   | { status: "busy"; record?: TransferRecord };
 
+export interface TransferRecordChange {
+  readonly record: TransferRecord;
+  readonly previousPhase?: TransferPhase;
+}
+
+export type TransferChangeListener = (change: TransferRecordChange) => void;
+
+export type TransferChangeUnsubscribe = () => void;
+
 export interface TransferStore {
   get(idempotencyKey: string): Promise<TransferRecord | undefined>;
-  list(): Promise<TransferRecord[]>;
+  list(query?: TransferListQuery): Promise<TransferRecord[]>;
+  query?(
+    filter?: TransferQuery,
+    page?: TransferPageOptions,
+  ): Promise<TransferPage>;
+  /**
+   * Returns recent completion durations in milliseconds (newest first) for
+   * completed (`minted`) transfers matching the route, network, and speed.
+   */
+  listRecentDurations?(query: TransferDurationQuery): Promise<number[]>;
   create(record: TransferRecord): Promise<boolean>;
   put(record: TransferRecord): Promise<void>;
   delete(idempotencyKey: string): Promise<void>;
@@ -53,4 +108,5 @@ export interface TransferStore {
     leaseMs: number,
   ): Promise<boolean>;
   release(idempotencyKey: string, owner: string): Promise<void>;
+  subscribe?(listener: TransferChangeListener): TransferChangeUnsubscribe;
 }

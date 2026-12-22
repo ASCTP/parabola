@@ -16,6 +16,8 @@ import type {
   CompleteMintResult,
   ResolveBurnParams,
   ResolvedBurn,
+  SimulateTransferParams,
+  SimulateTransferReport,
   TransferMode,
   TransferParams,
   TransferResult,
@@ -28,13 +30,13 @@ import {
 import { parseUsdcAmount } from "../utils/encoding.js";
 import { decodeCctpMessage } from "../utils/message.js";
 import type {
-  ChainAdapter,
+  DefaultSettlementKernel,
   SettlementDependencies,
-  SettlementKernel,
   TransferProgress,
   TransferProgressHandler,
   TransferRunOptions,
 } from "./contracts.js";
+import { simulateTransferWithDeps } from "./simulate.js";
 import { transition, type TransferPhase } from "./state.js";
 
 const FAST_ESTIMATED_DURATION_SECONDS = 15;
@@ -77,7 +79,7 @@ function progressReporter(handler?: TransferProgressHandler) {
 
 export function createSettlementKernel(
   deps: SettlementDependencies,
-): SettlementKernel {
+): DefaultSettlementKernel {
   return {
     async transfer(
       params: TransferParams,
@@ -379,6 +381,12 @@ export function createSettlementKernel(
         ...decodeCctpMessage(attestation.message),
         attestation: attestation.attestation,
       };
+    },
+
+    simulateTransfer(
+      params: SimulateTransferParams,
+    ): Promise<SimulateTransferReport> {
+      return simulateTransferWithDeps(deps, params);
     },
   };
 }
