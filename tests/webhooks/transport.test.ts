@@ -352,6 +352,30 @@ describe("webhook transport contract", () => {
     ).not.toThrow();
   });
 
+  it("requires an http(s) URL on every endpoint when no transport registry is given", async () => {
+    const manager = new WebhookEndpointManager(
+      new MemoryWebhookEndpointStore(),
+    );
+
+    expect(() =>
+      assertWebhookEndpoint(queueEndpoint({ url: "ftp://x" })),
+    ).toThrow(/http or https/);
+    await expect(
+      manager.create(queueEndpoint({ url: "ftp://x" })),
+    ).rejects.toThrow(/http or https/);
+    await expect(manager.create(queueEndpoint())).rejects.toThrow(
+      WebhookConfigurationError,
+    );
+    await expect(
+      manager.create(
+        queueEndpoint({
+          id: "queue_https",
+          url: "https://queue.example.com/orders",
+        }),
+      ),
+    ).resolves.toMatchObject({ id: "queue_https", transport: "queue" });
+  });
+
   it("classifies HTTP statuses and Retry-After dates in HttpWebhookTransport", async () => {
     expect(DEFAULT_WEBHOOK_TRANSPORT).toBe("http");
     expect(() => new HttpWebhookTransport({ timeoutMs: 0 })).toThrow(

@@ -82,14 +82,10 @@ export function assertWebhookEndpoint(
 
   const transports = options.transports;
   if (!transports) {
-    if (transportName === DEFAULT_WEBHOOK_TRANSPORT) {
-      assertHttpWebhookDestination(endpoint.url, endpoint.id);
-    } else if (endpoint.url.trim() === "") {
-      throw new WebhookConfigurationError(
-        "Webhook endpoint url must not be empty",
-        endpoint.id,
-      );
-    }
+    // Without a registry the transport's own destination rules are unknown,
+    // so every endpoint must use an http(s) URL.
+    assertNonEmptyUrl(endpoint);
+    assertHttpWebhookDestination(endpoint.url, endpoint.id);
     return;
   }
 
