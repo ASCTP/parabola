@@ -11,6 +11,7 @@ import type {
   ArcBurnIndexOptions,
   ArcLogReader,
   ArcMintIndexOptions,
+  InboxHookOptions,
   IndexerSummary,
 } from "./contracts.js";
 import { IndexerCursorError } from "./errors.js";
@@ -21,7 +22,7 @@ export interface ArcBlockReader {
   getBlock(blockNumber: bigint): Promise<{ hash: Hex } | undefined>;
 }
 
-export interface ArcSyncOptions {
+export interface ArcSyncOptions extends InboxHookOptions {
   network: Network;
   startBlock: bigint;
   confirmations: number;
@@ -59,7 +60,10 @@ function emptySummary(): IndexerSummary {
   };
 }
 
-function arcBlockReader(network: Network, rpcUrl?: string): ArcBlockReader {
+export function arcBlockReader(
+  network: Network,
+  rpcUrl?: string,
+): ArcBlockReader {
   const arc = arcConfig(network);
   const chain = network === "mainnet" ? arcMainnetChain : arcTestnetChain;
   const client = createPublicClient({
@@ -223,6 +227,8 @@ async function syncArcIndexer(
       toBlock: tip,
       rpcUrl: options.rpcUrl,
       logReader: options.logReader,
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
     });
 
     const tipBlock = await reader.getBlock(tip);

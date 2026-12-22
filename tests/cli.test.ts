@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CliDependencies, CliIo } from "../src/cli.js";
-import { CLI_EXIT_CODES, main, parseHealthStreamsFlag } from "../src/cli.js";
+import {
+  CLI_EXIT_CODES,
+  main,
+  parseHealthStreamsFlag,
+  watchWorkerUntilSignal,
+} from "../src/cli.js";
 import { classifyCliError } from "../src/cli-format.js";
 import {
   AttestationNotReadyError,
@@ -19,6 +24,7 @@ import {
   TransferPersistenceError,
 } from "../src/execution/errors.js";
 import { FileTransferStore } from "../src/execution/file-store.js";
+import { FileIndexerCursorStore } from "../src/indexer/cursor.js";
 import {
   IndexerCursorError,
   InvalidIndexerCursorError,
@@ -30,6 +36,7 @@ import {
   KernelError,
 } from "../src/kernel/errors.js";
 import type { SettlementRuntime } from "../src/runtime.js";
+import { createStoreServer } from "../src/store-server.js";
 import type { WorkerCycleResult } from "../src/worker.js";
 
 const STRUCTURED = "--structured-exit-codes";
@@ -260,6 +267,68 @@ describe("parabola CLI", () => {
       expect(positional.stderr.join("")).toContain(
         "Unexpected argument: extra",
       );
+    });
+
+    it("uses a remote store for list and serve when configured", async () => {
+      const store = new FileTransferStore(directory);
+      await store.create(record());
+      const storeServer = createStoreServer({
+        transferStore: store,
+        cursorStore: new FileIndexerCursorStore(cursorDirectory),
+        port: 0,
+        token: "cli-test-bearer-token-at-least-32-chars",
+      });
+      const storeAddress = await storeServer.listen();
+      try {
+        const listed = capture();
+        await expect(
+          main(
+            [
+              "list",
+              "--store-url",
+              storeAddress.url,
+              "--store-token",
+              "cli-test-bearer-token-at-least-32-chars",
+              "--json",
+            ],
+            listed.io,
+          ),
+        ).resolves.toBe(CLI_EXIT_CODES.OK);
+        const records = JSON.parse(listed.stdout.join("")) as TransferRecord[];
+        expect(records[0]?.idempotencyKey).toBe("order-1");
+
+        const served = capture();
+        const running = main(
+          [
+            "serve",
+            "--store-url",
+            storeAddress.url,
+            "--store-token",
+            "cli-test-bearer-token-at-least-32-chars",
+            "--port",
+            "0",
+          ],
+          served.io,
+        );
+        for (
+          let attempt = 0;
+          attempt < 100 && served.stdout.length === 0;
+          attempt += 1
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const match = /Listening on (\S+)/.exec(served.stdout.join(""));
+        expect(match).not.toBeNull();
+        const response = await fetch(`${match?.[1]}/transfers`);
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as { transfers: TransferRecord[] };
+        expect(body.transfers).toHaveLength(1);
+
+        process.emit("SIGINT");
+        await expect(running).resolves.toBe(CLI_EXIT_CODES.OK);
+      } finally {
+        await storeServer.close();
+      }
     });
   });
 
@@ -574,6 +643,22 @@ describe("parabola CLI", () => {
           },
           async start() {
             options.onCycle?.(cycle);
+          },
+          async drain() {
+            return {
+              drained: true,
+              completedInFlight: [],
+              abandoned: [],
+              elapsedMs: 0,
+            };
+          },
+          getStatus() {
+            return {
+              running: false,
+              draining: false,
+              stopped: false,
+              streams: [],
+            };
           },
           stop() {},
         }),
@@ -1085,6 +1170,39 @@ describe("legacy exit codes", () => {
     expect(bogus.stderr.join("")).toContain("Unknown option: --bogus");
   });
 
+  it("exits non-zero and reports abandoned streams when shutdown drain exceeds deadline", async () => {
+    const { io, stderr } = capture();
+    const listeners = new Map<string, () => void>();
+    const signalTarget = {
+      once(event: "SIGINT" | "SIGTERM", listener: () => void) {
+        listeners.set(event, listener);
+      },
+      off(event: "SIGINT" | "SIGTERM") {
+        listeners.delete(event);
+      },
+    };
+
+    const fakeWorker = {
+      start: () => new Promise<void>(() => {}),
+      drain: async () => ({
+        drained: false,
+        completedInFlight: ["arc-mints" as const],
+        abandoned: ["arc-burns" as const],
+        elapsedMs: 100,
+      }),
+    };
+
+    const exitPromise = watchWorkerUntilSignal(
+      fakeWorker,
+      100,
+      io,
+      signalTarget,
+    );
+    listeners.get("SIGTERM")?.();
+    await expect(exitPromise).resolves.toBe(1);
+    expect(stderr.join("")).toContain("abandoned streams: arc-burns");
+  });
+
   it("parses and validates --health-streams for serve", async () => {
     expect(
       parseHealthStreamsFlag("arc:burns,stellar:mints", "testnet"),
@@ -1179,6 +1297,78 @@ describe("legacy exit codes", () => {
       main(["list", "--store-dir", directory, "--metadata", "missing"], io),
     ).resolves.toBe(1);
     expect(stderr.join("")).toContain("--metadata must be key=value");
+  });
+
+  it("filters and paginates parabola list and rejects invalid filter combinations", async () => {
+    const store = new FileTransferStore(directory);
+    await store.put(
+      record({
+        idempotencyKey: "a1",
+        phase: "planned",
+        network: "testnet",
+        createdAt: 1_000,
+      }),
+    );
+    await store.put(
+      record({
+        idempotencyKey: "a2",
+        phase: "minted",
+        network: "mainnet",
+        createdAt: 2_000,
+      }),
+    );
+    await store.put(
+      record({
+        idempotencyKey: "a3",
+        phase: "minted",
+        network: "mainnet",
+        createdAt: 3_000,
+      }),
+    );
+
+    const { io, stdout } = capture();
+    await expect(
+      main(
+        [
+          "list",
+          "--store-dir",
+          directory,
+          "--phase",
+          "minted",
+          "--order",
+          "desc",
+          "--limit",
+          "1",
+          "--json",
+        ],
+        io,
+      ),
+    ).resolves.toBe(0);
+    const parsed = JSON.parse(stdout.join("")) as {
+      transfers: Array<{ idempotencyKey: string }>;
+      nextCursor?: string;
+    };
+    expect(parsed.transfers.map((t) => t.idempotencyKey)).toEqual(["a3"]);
+    expect(parsed.nextCursor).toBeTypeOf("string");
+
+    const invalid = capture();
+    await expect(
+      main(
+        [
+          "list",
+          "--store-dir",
+          directory,
+          "--created-after",
+          "5000",
+          "--created-before",
+          "1000",
+        ],
+        invalid.io,
+      ),
+    ).resolves.toBe(1);
+    expect(invalid.stderr.join("")).toContain(
+      "createdAfter must not be greater than createdBefore",
+    );
   });
 });
 

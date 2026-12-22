@@ -14,12 +14,23 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import type {
   TransferClaim,
+  TransferDurationQuery,
   TransferLease,
   TransferListQuery,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
-import { matchesTransferQuery, migrateTransferRecord } from "./record.js";
+import {
+  queryTransferRecords,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+} from "./query.js";
+import { extractRecentDurations, matchesTransferQuery } from "./record.js";
+import {
+  type SchemaMigrationRegistry,
+  transferSchemaRegistry,
+} from "./schema-version.js";
 
 const LEASE_LOCK_STALE_MS = 5_000;
 const LEASE_LOCK_RETRY_MS = 10;
@@ -39,9 +50,14 @@ function isAlreadyPresent(err: unknown): boolean {
 
 export class FileTransferStore implements TransferStore {
   private readonly directory: string;
+  private readonly registry: SchemaMigrationRegistry<TransferRecord>;
 
-  constructor(directory: string) {
+  constructor(
+    directory: string,
+    registry: SchemaMigrationRegistry<TransferRecord> = transferSchemaRegistry as SchemaMigrationRegistry<TransferRecord>,
+  ) {
     this.directory = directory;
+    this.registry = registry;
   }
 
   private pathFor(idempotencyKey: string): string {
@@ -137,9 +153,15 @@ export class FileTransferStore implements TransferStore {
   }
 
   async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
+    const path = this.pathFor(idempotencyKey);
     try {
-      const raw = await readFile(this.pathFor(idempotencyKey), "utf8");
-      return migrateTransferRecord(JSON.parse(raw) as TransferRecord);
+      const raw = await readFile(path, "utf8");
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const upgraded = this.registry.upgrade(parsed);
+      if (upgraded.migrated) {
+        await this.writeJson(path, upgraded.record);
+      }
+      return upgraded.record;
     } catch (err) {
       if (isNotFound(err)) {
         return undefined;
@@ -178,9 +200,22 @@ export class FileTransferStore implements TransferStore {
       );
   }
 
+  async query(
+    filter: TransferQuery = {},
+    page: TransferPageOptions = {},
+  ): Promise<TransferPage> {
+    const records = await this.list();
+    return queryTransferRecords(records, filter, page);
+  }
+
+  async listRecentDurations(query: TransferDurationQuery): Promise<number[]> {
+    return extractRecentDurations(await this.list(), query);
+  }
+
   async create(record: TransferRecord): Promise<boolean> {
+    const stamped = this.registry.stamp(record);
     await mkdir(this.directory, { recursive: true });
-    const path = this.pathFor(record.idempotencyKey);
+    const path = this.pathFor(stamped.idempotencyKey);
     let handle: Awaited<ReturnType<typeof open>>;
     try {
       handle = await open(path, "wx");
@@ -192,10 +227,7 @@ export class FileTransferStore implements TransferStore {
     }
 
     try {
-      await handle.writeFile(
-        JSON.stringify(migrateTransferRecord(record), null, 2),
-        "utf8",
-      );
+      await handle.writeFile(JSON.stringify(stamped, null, 2), "utf8");
     } catch (err) {
       await handle.close().catch(() => undefined);
       await unlink(path).catch(() => undefined);
@@ -206,11 +238,9 @@ export class FileTransferStore implements TransferStore {
   }
 
   async put(record: TransferRecord): Promise<void> {
+    const stamped = this.registry.stamp(record);
     await mkdir(this.directory, { recursive: true });
-    await this.writeJson(
-      this.pathFor(record.idempotencyKey),
-      migrateTransferRecord(record),
-    );
+    await this.writeJson(this.pathFor(stamped.idempotencyKey), stamped);
   }
 
   async delete(idempotencyKey: string): Promise<void> {

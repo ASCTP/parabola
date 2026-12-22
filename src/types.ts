@@ -57,6 +57,11 @@ export interface TransferOptionsBase {
    * client broadcasts. No effect on Stellar.
    */
   arcRpcUrl?: string;
+  /**
+   * Optional destination-chain address permitted to submit the mint.
+   * When omitted, CCTP sets destinationCaller to zero (any relayer may mint).
+   */
+  destinationCaller?: string;
 }
 
 /**
@@ -138,6 +143,26 @@ export interface TransferResult {
   durationMs: number;
 }
 
+export type EstimatedDurationSource = "default" | "observed";
+
+export interface DurationEstimate {
+  /** Median (p50) observed completion time in whole seconds. */
+  medianSeconds: number;
+  /** Ninetieth-percentile (p90) observed completion time in whole seconds. */
+  p90Seconds: number;
+  /** Number of completed transfers used to compute the percentiles. */
+  sampleCount: number;
+}
+
+export interface DurationEstimator {
+  estimate(query: {
+    from: ChainId;
+    to: ChainId;
+    network: Network;
+    speed: TransferMode;
+  }): Promise<DurationEstimate | undefined>;
+}
+
 export interface EstimateFeeParams {
   from: ChainId;
   to: ChainId;
@@ -145,11 +170,17 @@ export interface EstimateFeeParams {
   speed: TransferSpeed;
   /** Which deployment to quote against. Default "mainnet". */
   network?: Network;
+  /** Optional observed-duration estimator backed by a durable transfer store. */
+  durationEstimator?: DurationEstimator;
 }
 
 export interface FeeEstimate {
   protocolFee: string;
   estimatedDurationSeconds: number;
+  /** Ninetieth-percentile observed duration in seconds when `estimatedDurationSource` is `"observed"`. */
+  estimatedDurationP90Seconds?: number;
+  /** Whether `estimatedDurationSeconds` came from fixed defaults or observed transfer history. */
+  estimatedDurationSource: EstimatedDurationSource;
   transferMode: TransferMode;
 }
 

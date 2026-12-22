@@ -2,6 +2,13 @@ import type { rpc } from "@stellar/stellar-sdk";
 import type { Hex } from "viem";
 import type { ReconcileTransferOutcome } from "../execution/reconciler.js";
 import type { Network } from "../types.js";
+import type { InboxWebhookEvent } from "../webhooks/contracts.js";
+import type { EventInboxStore } from "./inbox.js";
+
+export interface InboxHookOptions {
+  inboxStore?: EventInboxStore;
+  onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
+}
 
 export interface ArcRawLog {
   address?: Hex;
@@ -23,7 +30,7 @@ export interface ArcLogReader {
   }): Promise<readonly ArcRawLog[]>;
 }
 
-export interface ArcBurnIndexOptions {
+export interface ArcBurnIndexOptions extends InboxHookOptions {
   network: Network;
   fromBlock: bigint;
   toBlock: bigint;
@@ -37,7 +44,7 @@ export interface StellarEventReader {
   ): Promise<rpc.Api.GetEventsResponse>;
 }
 
-export interface StellarBurnIndexOptions {
+export interface StellarBurnIndexOptions extends InboxHookOptions {
   network: Network;
   startLedger: number;
   endLedger: number;
@@ -45,7 +52,7 @@ export interface StellarBurnIndexOptions {
   reader?: StellarEventReader;
 }
 
-export interface ArcMintIndexOptions {
+export interface ArcMintIndexOptions extends InboxHookOptions {
   network: Network;
   fromBlock: bigint;
   toBlock: bigint;
@@ -53,7 +60,7 @@ export interface ArcMintIndexOptions {
   logReader?: ArcLogReader;
 }
 
-export interface StellarMintIndexOptions {
+export interface StellarMintIndexOptions extends InboxHookOptions {
   network: Network;
   startLedger: number;
   endLedger: number;

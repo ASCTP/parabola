@@ -522,6 +522,95 @@ describe("HTTP operations API", () => {
     expect(response.body).toEqual({ error: "Method not allowed" });
   });
 
+  describe("GET /transfers indexed query parameters", () => {
+    it("filters, sorts, and paginates transfers over HTTP", async () => {
+      const { address, store } = await start();
+      await store.put(
+        record({
+          idempotencyKey: "q-1",
+          phase: "planned",
+          network: "testnet",
+          createdAt: 1_000,
+        }),
+      );
+      await store.put(
+        record({
+          idempotencyKey: "q-2",
+          phase: "minted",
+          network: "mainnet",
+          burnTxHash: `0x${"a".repeat(64)}`,
+          createdAt: 2_000,
+        }),
+      );
+      await store.put(
+        record({
+          idempotencyKey: "q-3",
+          phase: "minted",
+          network: "mainnet",
+          createdAt: 3_000,
+        }),
+      );
+
+      const page1 = await getJson(
+        `${address.url}/transfers?phase=minted&network=mainnet&order=desc&limit=1`,
+        { headers: headers() },
+      );
+      expect(page1.status).toBe(200);
+      const body1 = page1.body as {
+        transfers: TransferRecord[];
+        nextCursor?: string;
+      };
+      expect(body1.transfers.map((t) => t.idempotencyKey)).toEqual(["q-3"]);
+      expect(body1.nextCursor).toBeTypeOf("string");
+
+      const page2 = await getJson(
+        `${address.url}/transfers?phase=minted&network=mainnet&order=desc&limit=1&cursor=${encodeURIComponent(body1.nextCursor as string)}`,
+        { headers: headers() },
+      );
+      expect(page2.status).toBe(200);
+      const body2 = page2.body as {
+        transfers: TransferRecord[];
+        nextCursor?: string;
+      };
+      expect(body2.transfers.map((t) => t.idempotencyKey)).toEqual(["q-2"]);
+      expect(body2.nextCursor).toBeUndefined();
+    });
+
+    it("rejects invalid query filters and over-max limit with 400", async () => {
+      const { address } = await start();
+
+      expect(
+        (
+          await getJson(`${address.url}/transfers?limit=201`, {
+            headers: headers(),
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await getJson(
+            `${address.url}/transfers?createdAfter=5000&createdBefore=1000`,
+            { headers: headers() },
+          )
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await getJson(`${address.url}/transfers?phase=bogus`, {
+            headers: headers(),
+          })
+        ).status,
+      ).toBe(400);
+      expect(
+        (
+          await getJson(`${address.url}/transfers?unknownParam=1`, {
+            headers: headers(),
+          })
+        ).status,
+      ).toBe(400);
+    });
+  });
+
   it("reports indexer lag and degraded status on GET /health when streams are configured", async () => {
     const cursorStore = new MemoryIndexerCursorStore();
     await cursorStore.put({
