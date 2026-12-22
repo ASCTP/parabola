@@ -1,10 +1,44 @@
-import { isIP } from "node:net";
-import type { WebhookEndpoint } from "./contracts.js";
+import type { WebhookEndpoint, WebhookTransportRegistry } from "./contracts.js";
 import { WebhookConfigurationError } from "./errors.js";
+import {
+  assertHttpWebhookDestination,
+  DEFAULT_WEBHOOK_TRANSPORT,
+} from "./http-transport.js";
+
+const KAFKA_TRANSPORT = "kafka";
+const KAFKA_TOPIC_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const MAX_KAFKA_TOPIC_LENGTH = 249;
 
 const SQS_HOST_PATTERN =
   /^sqs\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com(?:\.cn)?$/i;
 const SQS_PATH_PATTERN = /^\/\d{12}\/[a-zA-Z0-9_-]{1,80}(?:\.fifo)?$/;
+
+export interface AssertWebhookEndpointOptions {
+  transports?: WebhookTransportRegistry;
+  /**
+   * When true, an endpoint whose transport is not in the registry is accepted
+   * once its URL is checked. Stored endpoints use this so a process that lacks
+   * a transport can still load the store; only deliveries that need the missing
+   * transport fail at dispatch time.
+   */
+  allowUnregisteredTransport?: boolean;
+}
+
+export function assertKafkaTopicName(topic: string, endpointId?: string): void {
+  if (
+    typeof topic !== "string" ||
+    topic.length === 0 ||
+    topic.length > MAX_KAFKA_TOPIC_LENGTH ||
+    topic === "." ||
+    topic === ".." ||
+    !KAFKA_TOPIC_PATTERN.test(topic)
+  ) {
+    throw new WebhookConfigurationError(
+      `Invalid Kafka topic name: ${JSON.stringify(topic)}`,
+      endpointId,
+    );
+  }
+}
 
 export function assertSqsQueueUrl(queueUrl: string, endpointId?: string): void {
   let parsed: URL;
@@ -30,7 +64,19 @@ export function assertSqsQueueUrl(queueUrl: string, endpointId?: string): void {
   }
 }
 
-export function assertWebhookEndpoint(endpoint: WebhookEndpoint): void {
+function assertNonEmptyUrl(endpoint: WebhookEndpoint): void {
+  if (endpoint.url.trim() === "") {
+    throw new WebhookConfigurationError(
+      "Webhook endpoint url must not be empty",
+      endpoint.id,
+    );
+  }
+}
+
+export function assertWebhookEndpoint(
+  endpoint: WebhookEndpoint,
+  options: AssertWebhookEndpointOptions = {},
+): void {
   if (endpoint.id.trim() === "") {
     throw new WebhookConfigurationError(
       "Webhook endpoint id must not be empty",
@@ -45,18 +91,51 @@ export function assertWebhookEndpoint(endpoint: WebhookEndpoint): void {
   if (endpoint.queueUrl !== undefined) {
     assertSqsQueueUrl(endpoint.queueUrl, endpoint.id);
   }
-  let url: URL;
-  try {
-    url = new URL(endpoint.url);
-  } catch {
+
+  const transportName = endpoint.transport ?? DEFAULT_WEBHOOK_TRANSPORT;
+  if (typeof transportName !== "string" || transportName.trim() === "") {
     throw new WebhookConfigurationError(
-      "Webhook endpoint url must be a valid URL",
+      "Webhook endpoint transport must not be empty",
       endpoint.id,
     );
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
+  if (transportName === KAFKA_TRANSPORT && endpoint.topic !== undefined) {
+    assertKafkaTopicName(endpoint.topic, endpoint.id);
+  }
+
+  const transports = options.transports;
+  if (!transports) {
+    // Without a registry the transport's own destination rules are unknown,
+    // so every endpoint must use an http(s) URL.
+    assertNonEmptyUrl(endpoint);
+    assertHttpWebhookDestination(endpoint.url, endpoint.id);
+    return;
+  }
+
+  const transport = Object.hasOwn(transports, transportName)
+    ? transports[transportName]
+    : undefined;
+
+  if (!transport) {
+    if (transportName === DEFAULT_WEBHOOK_TRANSPORT) {
+      assertHttpWebhookDestination(endpoint.url, endpoint.id);
+      return;
+    }
+    if (options.allowUnregisteredTransport) {
+      assertNonEmptyUrl(endpoint);
+      return;
+    }
     throw new WebhookConfigurationError(
-      "Webhook endpoint url must use http or https",
+      `Webhook transport ${transportName} is not registered`,
+      endpoint.id,
+    );
+  }
+
+  if (transport.validateDestination) {
+    transport.validateDestination(endpoint.url, endpoint.id);
+  } else if (endpoint.url.trim() === "") {
+    throw new WebhookConfigurationError(
+      "Webhook endpoint url must not be empty",
       endpoint.id,
     );
   }
@@ -78,7 +157,7 @@ export function assertWebhookEndpoint(endpoint: WebhookEndpoint): void {
 
 export function assertWebhookEndpoints(
   endpoints: readonly WebhookEndpoint[],
-  options: WebhookEndpointValidationOptions = {},
+  options: AssertWebhookEndpointOptions = {},
 ): void {
   const ids = new Set<string>();
   for (const endpoint of endpoints) {
