@@ -10,7 +10,9 @@ import {
   formatCliError,
   formatOutput,
 } from "./cli-format.js";
+import type { TransferStore } from "./execution/contracts.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import { RemoteTransferStore } from "./execution/remote-store.js";
 import {
   MAX_TRANSFER_PAGE_LIMIT,
   parseTransferQueryParams,
@@ -22,12 +24,18 @@ import {
   type VersionedRecordKind,
 } from "./execution/schema-version.js";
 import { MemoryTransferStore } from "./execution/memory-store.js";
-import { FileIndexerCursorStore } from "./indexer/cursor.js";
+import {
+  FileIndexerCursorStore,
+  type IndexerCursorStore,
+} from "./indexer/cursor.js";
 import {
   attachInboxEvent,
+  type EventInboxStore,
   FileEventInboxStore,
   serializeInboxEvent,
 } from "./indexer/inbox.js";
+import { RemoteEventInboxStore } from "./indexer/remote-inbox-store.js";
+import { RemoteIndexerCursorStore } from "./indexer/remote-cursor-store.js";
 import { InboxEventNotFoundError } from "./indexer/errors.js";
 import type {
   IndexerKind,
@@ -90,6 +98,8 @@ Commands:
 
 Common options:
   --store-dir <path>            Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --store-url <url>             Remote store server URL, or set PARABOLA_STORE_URL
+  --store-token <value>         Remote store bearer token, or set PARABOLA_STORE_TOKEN
   --network <name>              mainnet or testnet (default: mainnet)
   --output <table|json|ndjson>  Output format (default: table)
   --json                        Alias for --output json
@@ -474,13 +484,52 @@ function cycleExitCode(cycle: WorkerCycleResult): CliExitCode {
   return CLI_EXIT_CODES.ERROR;
 }
 
+interface StoreHandles {
+  store: TransferStore;
+  cursorStore: IndexerCursorStore;
+  inboxStore: EventInboxStore;
+}
+
+function openStores(parsed: ParsedArgs): StoreHandles {
+  const storeUrl = stringFlag(
+    parsed,
+    "store-url",
+    process.env.PARABOLA_STORE_URL,
+  );
+  if (storeUrl !== undefined) {
+    const token = stringFlag(
+      parsed,
+      "store-token",
+      process.env.PARABOLA_STORE_TOKEN,
+    );
+    return {
+      store: new RemoteTransferStore({ url: storeUrl, token }),
+      cursorStore: new RemoteIndexerCursorStore({ url: storeUrl, token }),
+      inboxStore: new RemoteEventInboxStore({ url: storeUrl, token }),
+    };
+  }
+  return {
+    store: new FileTransferStore(
+      stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    ),
+    cursorStore: new FileIndexerCursorStore(
+      stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
+    ),
+    inboxStore: new FileEventInboxStore(
+      stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
+    ),
+  };
+}
+
+const STORE_OPTIONS = ["store-dir", "store-url", "store-token"];
+
 async function listCommand(
   parsed: ParsedArgs,
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "output",
     "json",
     "phase",
@@ -501,9 +550,7 @@ async function listCommand(
     "metadata",
     "search",
   ]);
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
+  const { store } = openStores(parsed);
 
   const flagToParam: ReadonlyArray<readonly [string, string]> = [
     ["phase", "phase"],
@@ -613,7 +660,7 @@ async function reconcileCommand(
   deps: CliDependencies,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "key",
     "burn-tx",
     "attestation",
@@ -637,9 +684,7 @@ async function reconcileCommand(
     );
   }
 
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
+  const { store } = openStores(parsed);
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const outcome = await runtime.reconcile({ idempotencyKey, evidence });
 
@@ -668,7 +713,7 @@ async function resolveCommand(
   deps: CliDependencies,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "from",
     "burn-tx",
     "network",
@@ -678,9 +723,7 @@ async function resolveCommand(
   const from = chainFlag(parsed);
   const burnTxHash = requiredStringFlag(parsed, "burn-tx");
   const network = networkFlag(parsed);
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
+  const { store } = openStores(parsed);
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const resolved = await runtime.resolveBurn({ from, burnTxHash, network });
 
@@ -939,12 +982,10 @@ async function inboxCommand(
     throw new Error("inbox requires a subcommand: list, show, or attach");
   }
 
-  const inboxStore = new FileEventInboxStore(
-    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
-  );
+  const { inboxStore } = openStores(parsed);
 
   if (subcommand === "list") {
-    assertKnownFlags(parsed, ["inbox-dir", "output", "json"]);
+    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
     if (args.length > 0) {
       throw new Error(`Unexpected argument: ${args[0]}`);
     }
@@ -977,7 +1018,7 @@ async function inboxCommand(
   }
 
   if (subcommand === "show") {
-    assertKnownFlags(parsed, ["inbox-dir", "output", "json"]);
+    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
     const [eventId, extra] = args;
     if (!eventId) {
       throw new Error("inbox show requires an event id");
@@ -1006,7 +1047,7 @@ async function inboxCommand(
   }
 
   if (subcommand === "attach") {
-    assertKnownFlags(parsed, ["inbox-dir", "store-dir", "output", "json"]);
+    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
     const [eventId, idempotencyKey, extra] = args;
     if (!eventId || !idempotencyKey) {
       throw new Error("inbox attach requires <eventId> <idempotencyKey>");
@@ -1014,9 +1055,7 @@ async function inboxCommand(
     if (extra !== undefined) {
       throw new Error(`Unexpected argument: ${extra}`);
     }
-    const store = new FileTransferStore(
-      stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-    );
+    const { store } = openStores(parsed);
     const attached = await attachInboxEvent({
       store,
       inboxStore,
@@ -1046,7 +1085,7 @@ async function syncCommand(
   deps: CliDependencies,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "cursor-dir",
     "inbox-dir",
     "network",
@@ -1090,15 +1129,7 @@ async function syncCommand(
     throw new CliUsageError("At least one indexer stream must be configured");
   }
 
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
-  const cursorStore = new FileIndexerCursorStore(
-    stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
-  );
-  const inboxStore = new FileEventInboxStore(
-    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
-  );
+  const { store, cursorStore, inboxStore } = openStores(parsed);
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const watch = booleanFlag(parsed, "watch");
   const drainDeadlineMs = integerFlag(
@@ -1190,7 +1221,7 @@ async function serveCommand(
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "cursor-dir",
     "inbox-dir",
     "network",
@@ -1212,15 +1243,7 @@ async function serveCommand(
   );
   const indexerThresholds = parseIndexerThresholdsFlags(parsed);
 
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
-  const cursorStore = new FileIndexerCursorStore(
-    stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
-  );
-  const inboxStore = new FileEventInboxStore(
-    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
-  );
+  const { store, cursorStore, inboxStore } = openStores(parsed);
   const api = createApiServer({
     store,
     cursorStore,

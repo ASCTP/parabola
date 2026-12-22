@@ -1,27 +1,38 @@
 # syntax=docker/dockerfile:1
 ARG NODE_IMAGE=node:22-alpine
 
-# Packs the package exactly as it would be published. The output is plain
-# JavaScript, so this stage runs on the build host for every target platform.
+# Builds the CLI. The output is plain JavaScript, so this stage runs on the build
+# host for every target platform.
 FROM --platform=$BUILDPLATFORM ${NODE_IMAGE} AS build
 WORKDIR /src
 ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
 RUN corepack enable
 COPY . .
-RUN pnpm install --frozen-lockfile && pnpm build && pnpm pack --pack-destination /out
+RUN pnpm install --frozen-lockfile && pnpm build
 
 FROM ${NODE_IMAGE} AS runtime
+WORKDIR /app
 ENV NODE_ENV=production
-COPY --from=build /out/*.tgz /tmp/parabola.tgz
-# The package managers are removed once the package is installed: nothing needs
-# them at run time, and their bundled dependencies widen the scan surface.
+ENV COREPACK_ENABLE_DOWNLOAD_PROMPT=0
+RUN corepack enable
+# The lockfile covers every workspace package, so pnpm needs each package.json
+# to resolve it. Only the manifests are copied here, which keeps the install
+# layer independent of source changes.
+COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
+COPY --parents packages/*/package.json demos/*/package.json examples/*/package.json website/package.json docs-site/package.json ./
+# The package managers are removed once the dependencies are installed: nothing
+# needs them at run time, and their bundled dependencies widen the scan surface.
 RUN apk upgrade --no-cache \
-  && npm install --global --omit=dev --no-audit --no-fund /tmp/parabola.tgz \
+  && pnpm install --prod --frozen-lockfile --ignore-scripts \
+  && ln -s /app/dist/cli-entry.js /usr/local/bin/parabola \
   && mkdir -p /data && chown node:node /data \
-  && rm -rf /tmp/parabola.tgz /root/.npm /opt/yarn* \
+  && rm -rf /root/.cache /root/.local/share/pnpm /root/.npm /opt/yarn* \
     /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
     /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack \
+    /usr/local/bin/pnpm /usr/local/bin/pnpx \
     /usr/local/bin/yarn /usr/local/bin/yarnpkg
+COPY --from=build /src/dist ./dist
+RUN chmod 0755 /app/dist/cli-entry.js
 COPY scripts/container-healthcheck.mjs /opt/parabola/healthcheck.mjs
 
 # Numeric, so that an orchestrator can verify the user is not root.
