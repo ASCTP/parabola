@@ -24,6 +24,7 @@ import {
   TransferPersistenceError,
 } from "../src/execution/errors.js";
 import { FileTransferStore } from "../src/execution/file-store.js";
+import { FileIndexerCursorStore } from "../src/indexer/cursor.js";
 import {
   IndexerCursorError,
   InvalidIndexerCursorError,
@@ -35,6 +36,7 @@ import {
   KernelError,
 } from "../src/kernel/errors.js";
 import type { SettlementRuntime } from "../src/runtime.js";
+import { createStoreServer } from "../src/store-server.js";
 import type { WorkerCycleResult } from "../src/worker.js";
 
 const STRUCTURED = "--structured-exit-codes";
@@ -265,6 +267,68 @@ describe("parabola CLI", () => {
       expect(positional.stderr.join("")).toContain(
         "Unexpected argument: extra",
       );
+    });
+
+    it("uses a remote store for list and serve when configured", async () => {
+      const store = new FileTransferStore(directory);
+      await store.create(record());
+      const storeServer = createStoreServer({
+        transferStore: store,
+        cursorStore: new FileIndexerCursorStore(cursorDirectory),
+        port: 0,
+        token: "cli-test-bearer-token-at-least-32-chars",
+      });
+      const storeAddress = await storeServer.listen();
+      try {
+        const listed = capture();
+        await expect(
+          main(
+            [
+              "list",
+              "--store-url",
+              storeAddress.url,
+              "--store-token",
+              "cli-test-bearer-token-at-least-32-chars",
+              "--json",
+            ],
+            listed.io,
+          ),
+        ).resolves.toBe(CLI_EXIT_CODES.OK);
+        const records = JSON.parse(listed.stdout.join("")) as TransferRecord[];
+        expect(records[0]?.idempotencyKey).toBe("order-1");
+
+        const served = capture();
+        const running = main(
+          [
+            "serve",
+            "--store-url",
+            storeAddress.url,
+            "--store-token",
+            "cli-test-bearer-token-at-least-32-chars",
+            "--port",
+            "0",
+          ],
+          served.io,
+        );
+        for (
+          let attempt = 0;
+          attempt < 100 && served.stdout.length === 0;
+          attempt += 1
+        ) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+        const match = /Listening on (\S+)/.exec(served.stdout.join(""));
+        expect(match).not.toBeNull();
+        const response = await fetch(`${match?.[1]}/transfers`);
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as { transfers: TransferRecord[] };
+        expect(body.transfers).toHaveLength(1);
+
+        process.emit("SIGINT");
+        await expect(running).resolves.toBe(CLI_EXIT_CODES.OK);
+      } finally {
+        await storeServer.close();
+      }
     });
   });
 
