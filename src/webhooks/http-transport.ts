@@ -1,5 +1,10 @@
+import {
+  DEFAULT_MAX_RESPONSE_BODY_CHARS,
+  sanitizeAttemptText,
+} from "./attempt-history.js";
 import type {
   WebhookFetch,
+  WebhookHttpResponse,
   WebhookTransport,
   WebhookTransportMessage,
   WebhookTransportResult,
@@ -13,6 +18,26 @@ export interface HttpWebhookTransportOptions {
   http?: WebhookFetch;
   timeoutMs?: number;
   now?: () => number;
+  maxResponseBodyChars?: number;
+}
+
+async function readResponseBody(
+  response: WebhookHttpResponse,
+  maxChars: number,
+  secrets: readonly string[],
+): Promise<string | undefined> {
+  if (typeof response.text !== "function") {
+    return undefined;
+  }
+  try {
+    const raw = await response.text();
+    if (raw === "") {
+      return undefined;
+    }
+    return sanitizeAttemptText(raw, maxChars, secrets);
+  } catch {
+    return undefined;
+  }
 }
 
 export function assertHttpWebhookDestination(
@@ -65,11 +90,20 @@ export class HttpWebhookTransport implements WebhookTransport {
   private readonly http: WebhookFetch;
   private readonly timeoutMs: number;
   private readonly now: () => number;
+  private readonly maxResponseBodyChars: number;
 
   constructor(options: HttpWebhookTransportOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
     if (!Number.isInteger(this.timeoutMs) || this.timeoutMs <= 0) {
       throw new RangeError("timeoutMs must be a positive integer");
+    }
+    this.maxResponseBodyChars =
+      options.maxResponseBodyChars ?? DEFAULT_MAX_RESPONSE_BODY_CHARS;
+    if (
+      !Number.isInteger(this.maxResponseBodyChars) ||
+      this.maxResponseBodyChars <= 0
+    ) {
+      throw new RangeError("maxResponseBodyChars must be a positive integer");
     }
     this.http = options.http ?? (globalThis.fetch as WebhookFetch);
     this.now = options.now ?? Date.now;
@@ -85,10 +119,17 @@ export class HttpWebhookTransport implements WebhookTransport {
       signal: message.signal ?? AbortSignal.timeout(this.timeoutMs),
     });
 
+    const responseBody = await readResponseBody(
+      response,
+      this.maxResponseBodyChars,
+      [message.endpoint.secret, message.signature],
+    );
+
     if (response.ok) {
       return {
         ok: true,
         statusCode: response.status,
+        ...(responseBody !== undefined ? { responseBody } : {}),
       };
     }
 
@@ -100,6 +141,7 @@ export class HttpWebhookTransport implements WebhookTransport {
       ok: false,
       retryable,
       statusCode: response.status,
+      ...(responseBody !== undefined ? { responseBody } : {}),
       error: `HTTP ${response.status}`,
       retryDelayMs,
     };

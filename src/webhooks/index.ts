@@ -5,6 +5,8 @@ export type {
   TransferWebhookEvent,
   TransferWebhookEventType,
   WebhookDelivery,
+  WebhookDeliveryAttempt,
+  WebhookDeliveryAttemptOutcome,
   WebhookDeliveryStatus,
   WebhookDeliveryStore,
   WebhookDestinationValidator,
@@ -19,6 +21,16 @@ export type {
   WebhookTransportRegistry,
   WebhookTransportResult,
 } from "./contracts.js";
+export {
+  appendAttemptLog,
+  cloneAttemptLog,
+  DEFAULT_MAX_ATTEMPT_LOG_ENTRIES,
+  DEFAULT_MAX_RESPONSE_BODY_CHARS,
+  migrateWebhookDelivery,
+  migrateWebhookDeliveryStore,
+  sanitizeAttemptText,
+} from "./attempt-history.js";
+export type { WebhookDeliveryMigrationResult } from "./attempt-history.js";
 export {
   InvalidWebhookEventError,
   WebhookConfigurationError,
