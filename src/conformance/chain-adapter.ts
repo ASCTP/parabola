@@ -2,9 +2,11 @@ import type {
   BurnReceipt,
   ChainAdapter,
   MintReceipt,
+  RecipientCheckRequest,
   SettlementDependencies,
 } from "../kernel/contracts.js";
 import type { ChainId, Network, Signer } from "../types.js";
+import type { ChainAdapterValidators } from "./validators.js";
 
 export class ConformanceError extends Error {
   readonly check: string;
@@ -16,7 +18,56 @@ export class ConformanceError extends Error {
   }
 }
 
-function otherChain(chain: ChainId): ChainId {
+export interface ConformanceBurnRequest<
+  TChain extends string = string,
+  TSigner = unknown,
+> {
+  from: TChain;
+  to: string;
+  network: Network;
+  amountRaw: bigint;
+  recipient: string;
+  maxFeeRaw: bigint;
+  minFinalityThreshold: number;
+  signer: TSigner;
+  rpcUrl?: string;
+}
+
+export interface ConformanceMintRequest<
+  TChain extends string = string,
+  TSigner = unknown,
+> {
+  from: string;
+  to: TChain;
+  network: Network;
+  message: `0x${string}`;
+  attestation: `0x${string}`;
+  signer: TSigner;
+  rpcUrl?: string;
+}
+
+export interface ConformanceChainAdapter<
+  TChain extends string = string,
+  TSigner = unknown,
+> {
+  readonly chain: TChain;
+  burn(request: ConformanceBurnRequest<TChain, TSigner>): Promise<BurnReceipt>;
+  mint(request: ConformanceMintRequest<TChain, TSigner>): Promise<MintReceipt>;
+  assertCanReceive?(request: RecipientCheckRequest): Promise<void>;
+}
+
+export interface ChainAdapterConformanceOptions {
+  validators?: ChainAdapterValidators;
+}
+
+export interface SettlementDependenciesConformanceOptions {
+  requiredChains?: readonly string[];
+  validatorsByChain?: Partial<Record<string, ChainAdapterValidators>>;
+}
+
+const DEFAULT_CHAINS: readonly ChainId[] = ["arc", "stellar"];
+
+function otherChain(chain: string): string {
   return chain === "arc" ? "stellar" : "arc";
 }
 
@@ -24,6 +75,7 @@ function assertReceiptHash(
   check: string,
   label: string,
   receipt: unknown,
+  validators?: ChainAdapterValidators,
 ): string {
   if (typeof receipt !== "object" || receipt === null) {
     throw new ConformanceError(check, `${label} returned a non-object receipt`);
@@ -36,19 +88,56 @@ function assertReceiptHash(
       `${label} returned an empty transaction hash`,
     );
   }
+  if (
+    validators?.validateTransactionHash &&
+    !validators.validateTransactionHash(transactionHash)
+  ) {
+    const expected = validators.transactionHashDescription
+      ? ` (expected ${validators.transactionHashDescription})`
+      : "";
+    throw new ConformanceError(
+      check,
+      `${label} returned an invalid transaction hash: ${transactionHash}${expected}`,
+    );
+  }
   return transactionHash;
 }
 
-export function assertChainAdapterConforms(adapter: ChainAdapter): void {
+export function assertChainAdapterConforms<
+  TChain extends string = ChainId,
+  TSigner = Signer,
+>(
+  adapter: ChainAdapter | ConformanceChainAdapter<TChain, TSigner>,
+  options?: ChainAdapterConformanceOptions,
+): void {
   if (typeof adapter !== "object" || adapter === null) {
     throw new ConformanceError("chain", "adapter must be an object");
   }
-  if (adapter.chain !== "arc" && adapter.chain !== "stellar") {
+
+  const optionalMembers = adapter as {
+    getUsdcBalance?: unknown;
+    getUsdcAllowance?: unknown;
+  };
+
+  const validators = options?.validators;
+  if (validators?.validateChain) {
+    if (
+      typeof adapter.chain !== "string" ||
+      !validators.validateChain(adapter.chain)
+    ) {
+      const expected = validators.chainDescription ?? "a supported chain";
+      throw new ConformanceError(
+        "chain",
+        `expected ${expected}, received ${String(adapter.chain)}`,
+      );
+    }
+  } else if (adapter.chain !== "arc" && adapter.chain !== "stellar") {
     throw new ConformanceError(
       "chain",
       `expected "arc" or "stellar", received ${String(adapter.chain)}`,
     );
   }
+
   if (typeof adapter.burn !== "function") {
     throw new ConformanceError("burn", "burn must be a function");
   }
@@ -65,32 +154,38 @@ export function assertChainAdapterConforms(adapter: ChainAdapter): void {
     );
   }
   if (
-    adapter.checkMintStatus !== undefined &&
-    typeof adapter.checkMintStatus !== "function"
+    optionalMembers.getUsdcBalance !== undefined &&
+    typeof optionalMembers.getUsdcBalance !== "function"
   ) {
     throw new ConformanceError(
-      "checkMintStatus",
-      "checkMintStatus must be a function when present",
+      "getUsdcBalance",
+      "getUsdcBalance must be a function when present",
+    );
+  }
+  if (
+    optionalMembers.getUsdcAllowance !== undefined &&
+    typeof optionalMembers.getUsdcAllowance !== "function"
+  ) {
+    throw new ConformanceError(
+      "getUsdcAllowance",
+      "getUsdcAllowance must be a function when present",
     );
   }
 }
 
-export interface ChainAdapterProbeOptions {
+export interface ChainAdapterProbeOptions<TSigner = Signer> {
   network: Network;
   amountRaw: bigint;
   recipient: string;
-  signer: Signer;
+  signer: TSigner;
   message: `0x${string}`;
   attestation: `0x${string}`;
+  counterpartyChain?: string;
   maxFeeRaw?: bigint;
   minFinalityThreshold?: number;
   rpcUrl?: string;
   checkRecipient?: boolean;
-  checkMintStatus?: boolean;
-  mintStatusProbe?: {
-    sourceDomain: number;
-    nonce: `0x${string}`;
-  };
+  validators?: ChainAdapterValidators;
 }
 
 export interface ChainAdapterProbeResult {
@@ -100,14 +195,30 @@ export interface ChainAdapterProbeResult {
   mintStatusCheck?: "passed" | "skipped";
 }
 
-export async function probeChainAdapter(
-  adapter: ChainAdapter,
-  options: ChainAdapterProbeOptions,
+export async function probeChainAdapter<
+  TChain extends string = ChainId,
+  TSigner = Signer,
+>(
+  adapter: ChainAdapter | ConformanceChainAdapter<TChain, TSigner>,
+  options: ChainAdapterProbeOptions<TSigner>,
 ): Promise<ChainAdapterProbeResult> {
-  assertChainAdapterConforms(adapter);
+  assertChainAdapterConforms(adapter, { validators: options.validators });
+
+  if (
+    options.validators?.validateRecipient &&
+    !options.validators.validateRecipient(options.recipient)
+  ) {
+    const expected = options.validators.recipientDescription
+      ? ` (expected ${options.validators.recipientDescription})`
+      : "";
+    throw new ConformanceError(
+      "recipient",
+      `invalid recipient address: ${options.recipient}${expected}`,
+    );
+  }
 
   const from = adapter.chain;
-  const to = otherChain(from);
+  const to = options.counterpartyChain ?? otherChain(from);
 
   let recipientCheck: "passed" | "skipped" = "skipped";
   if (options.checkRecipient !== false && adapter.assertCanReceive) {
@@ -119,54 +230,33 @@ export async function probeChainAdapter(
     recipientCheck = "passed";
   }
 
-  let mintStatusCheck: "passed" | "skipped" = "skipped";
-  if (
-    options.checkMintStatus !== false &&
-    adapter.checkMintStatus &&
-    options.mintStatusProbe
-  ) {
-    const status = await adapter.checkMintStatus({
-      sourceDomain: options.mintStatusProbe.sourceDomain,
-      nonce: options.mintStatusProbe.nonce,
+  const burn = await (adapter as ConformanceChainAdapter<string, TSigner>).burn(
+    {
+      from,
+      to,
       network: options.network,
+      amountRaw: options.amountRaw,
+      recipient: options.recipient,
+      maxFeeRaw: options.maxFeeRaw ?? 0n,
+      minFinalityThreshold: options.minFinalityThreshold ?? 2000,
+      signer: options.signer,
       rpcUrl: options.rpcUrl,
-    });
-    if (
-      typeof status !== "object" ||
-      status === null ||
-      typeof status.minted !== "boolean"
-    ) {
-      throw new ConformanceError(
-        "checkMintStatus",
-        "checkMintStatus must return an object with a boolean minted field",
-      );
-    }
-    mintStatusCheck = "passed";
-  }
+    },
+  );
+  assertReceiptHash("burn", "burn", burn, options.validators);
 
-  const burn = await adapter.burn({
-    from,
-    to,
-    network: options.network,
-    amountRaw: options.amountRaw,
-    recipient: options.recipient,
-    maxFeeRaw: options.maxFeeRaw ?? 0n,
-    minFinalityThreshold: options.minFinalityThreshold ?? 2000,
-    signer: options.signer,
-    rpcUrl: options.rpcUrl,
-  });
-  assertReceiptHash("burn", "burn", burn);
-
-  const mint = await adapter.mint({
-    from: to,
-    to: from,
-    network: options.network,
-    message: options.message,
-    attestation: options.attestation,
-    signer: options.signer,
-    rpcUrl: options.rpcUrl,
-  });
-  assertReceiptHash("mint", "mint", mint);
+  const mint = await (adapter as ConformanceChainAdapter<string, TSigner>).mint(
+    {
+      from: to,
+      to: from,
+      network: options.network,
+      message: options.message,
+      attestation: options.attestation,
+      signer: options.signer,
+      rpcUrl: options.rpcUrl,
+    },
+  );
+  assertReceiptHash("mint", "mint", mint, options.validators);
 
   if (options.mintStatusProbe !== undefined) {
     return { burn, mint, recipientCheck, mintStatusCheck };
@@ -175,7 +265,14 @@ export async function probeChainAdapter(
 }
 
 export function assertSettlementDependenciesConform(
-  dependencies: SettlementDependencies,
+  dependencies:
+    | SettlementDependencies
+    | {
+        chains: Record<string, ConformanceChainAdapter>;
+        attestations: SettlementDependencies["attestations"];
+        fees: SettlementDependencies["fees"];
+      },
+  options?: SettlementDependenciesConformanceOptions,
 ): void {
   if (typeof dependencies !== "object" || dependencies === null) {
     throw new ConformanceError(
@@ -184,10 +281,11 @@ export function assertSettlementDependenciesConform(
     );
   }
 
+  const requiredChains = options?.requiredChains ?? DEFAULT_CHAINS;
   const chains = dependencies.chains as
-    | Partial<Record<ChainId, ChainAdapter>>
+    | Partial<Record<string, ConformanceChainAdapter>>
     | undefined;
-  for (const chain of ["arc", "stellar"] as const) {
+  for (const chain of requiredChains) {
     const adapter = chains?.[chain];
     if (!adapter) {
       throw new ConformanceError(
@@ -195,8 +293,16 @@ export function assertSettlementDependenciesConform(
         `missing ${chain} adapter`,
       );
     }
+    const chainValidators =
+      options?.validatorsByChain?.[chain] ??
+      (options?.requiredChains
+        ? {
+            validateChain: (value: string) => value === chain,
+            chainDescription: `"${chain}"`,
+          }
+        : undefined);
     try {
-      assertChainAdapterConforms(adapter);
+      assertChainAdapterConforms(adapter, { validators: chainValidators });
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       throw new ConformanceError(
@@ -213,7 +319,7 @@ export function assertSettlementDependenciesConform(
   }
 
   const attestations = dependencies.attestations as
-    | { read?: unknown; poll?: unknown }
+    | { read?: unknown; poll?: unknown; checkReachable?: unknown }
     | undefined;
   if (typeof attestations?.read !== "function") {
     throw new ConformanceError(
@@ -225,6 +331,15 @@ export function assertSettlementDependenciesConform(
     throw new ConformanceError(
       "dependencies.attestations",
       "poll must be a function",
+    );
+  }
+  if (
+    attestations.checkReachable !== undefined &&
+    typeof attestations.checkReachable !== "function"
+  ) {
+    throw new ConformanceError(
+      "dependencies.attestations",
+      "checkReachable must be a function when present",
     );
   }
 

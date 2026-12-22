@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { TransferRecord } from "../../src/execution/contracts.js";
+import type {
+  TransferRecord,
+  TransferRecordChange,
+} from "../../src/execution/contracts.js";
 import { MemoryTransferStore } from "../../src/execution/memory-store.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
@@ -96,5 +99,75 @@ describe("memory transfer store leases", () => {
     await expect(store.claim("order-1", "owner-b", 60_000)).resolves.toEqual({
       status: "claimed",
     });
+  });
+
+  it("notifies subscribers on create and put with previous phase", async () => {
+    const store = new MemoryTransferStore();
+    const changes: TransferRecordChange[] = [];
+    const unsubscribe = store.subscribe((change) => {
+      changes.push(change);
+      change.record.amount = "999";
+    });
+    const throwingUnsub = store.subscribe(() => {
+      throw new Error("subscriber failed");
+    });
+
+    await store.create(record({ phase: "planned" }));
+    await store.create(record({ phase: "burning" }));
+    await store.put(record({ phase: "burning" }));
+    unsubscribe();
+    unsubscribe();
+    throwingUnsub();
+    await store.put(record({ phase: "minted" }));
+
+    expect(changes).toHaveLength(2);
+    expect(changes[0]).toMatchObject({
+      previousPhase: undefined,
+      record: { idempotencyKey: "order-1", phase: "planned" },
+    });
+    expect(changes[1]).toMatchObject({
+      previousPhase: "planned",
+      record: { idempotencyKey: "order-1", phase: "burning" },
+    });
+    await expect(store.get("order-1")).resolves.toMatchObject({
+      amount: "10",
+      phase: "minted",
+    });
+  });
+
+  it("filters records by metadata, tags, and search", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(
+      record({
+        idempotencyKey: "order-1",
+        metadata: { order_id: "order-123", customer: "acme" },
+        tags: ["payroll", "eu-west"],
+      }),
+    );
+    await store.create(
+      record({
+        idempotencyKey: "order-2",
+        metadata: { order_id: "order-456" },
+        tags: ["payroll"],
+      }),
+    );
+    await store.create(record({ idempotencyKey: "order-3" }));
+
+    await expect(
+      store.list({ metadata: { customer: "acme" } }),
+    ).resolves.toMatchObject([{ idempotencyKey: "order-1" }]);
+    await expect(
+      store.list({ tags: ["payroll", "eu-west"] }),
+    ).resolves.toMatchObject([{ idempotencyKey: "order-1" }]);
+    await expect(store.list({ search: "ORDER-456" })).resolves.toMatchObject([
+      { idempotencyKey: "order-2" },
+    ]);
+    await expect(store.list({ search: "order-123" })).resolves.toMatchObject([
+      { idempotencyKey: "order-1" },
+    ]);
+    await expect(store.list({ search: "eu-west" })).resolves.toMatchObject([
+      { idempotencyKey: "order-1" },
+    ]);
+    await expect(store.list()).resolves.toHaveLength(3);
   });
 });

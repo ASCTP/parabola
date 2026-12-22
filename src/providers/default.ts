@@ -1,14 +1,16 @@
 import {
   approveUsdcOnArc,
   burnUsdcOnArcWithStellarForward,
-  isNonceUsedOnArc,
+  getArcUsdcAllowance,
+  getArcUsdcBalance,
   receiveMessageOnArc,
 } from "../chains/arc.js";
 import {
   approveUsdcOnStellar,
   burnUsdcOnStellar,
   checkStellarRecipientReady,
-  isNonceUsedOnStellar,
+  getStellarUsdcAllowance,
+  getStellarUsdcBalance,
   mintAndForwardOnStellar,
 } from "../chains/stellar.js";
 import { ARC_DOMAIN, STELLAR_DOMAIN, stellarConfig } from "../constants.js";
@@ -110,22 +112,12 @@ const arcChainAdapter: ChainAdapter = {
     return { transactionHash };
   },
 
-  async checkMintStatus(request) {
-    const minted = await isNonceUsedOnArc({
-      nonce: request.nonce,
-      network: request.network,
-      rpcUrl: request.rpcUrl,
-    });
-    if (!minted) {
-      return { minted: false };
-    }
-    const mintTxHash = await findArcMintTxHashByNonce({
-      nonce: request.nonce,
-      sourceDomain: request.sourceDomain,
-      network: request.network,
-      rpcUrl: request.rpcUrl,
-    });
-    return { minted: true, mintTxHash };
+  async getUsdcBalance(request) {
+    return getArcUsdcBalance(request.address, request.network, request.rpcUrl);
+  },
+
+  async getUsdcAllowance(request) {
+    return getArcUsdcAllowance(request.owner, request.network, request.rpcUrl);
   },
 };
 
@@ -191,21 +183,20 @@ const stellarChainAdapter: ChainAdapter = {
     }
   },
 
-  async checkMintStatus(request) {
-    const minted = await isNonceUsedOnStellar({
-      nonce: request.nonce,
-      network: request.network,
-      rpcUrl: request.rpcUrl,
-    });
-    if (!minted) {
-      return { minted: false };
-    }
-    const mintTxHash = await findStellarMintTxHashByNonce({
-      nonce: request.nonce,
-      network: request.network,
-      rpcUrl: request.rpcUrl,
-    });
-    return { minted: true, mintTxHash };
+  async getUsdcBalance(request) {
+    return getStellarUsdcBalance(
+      request.address,
+      request.network,
+      request.rpcUrl,
+    );
+  },
+
+  async getUsdcAllowance(request) {
+    return getStellarUsdcAllowance(
+      request.owner,
+      request.network,
+      request.rpcUrl,
+    );
   },
 };
 
