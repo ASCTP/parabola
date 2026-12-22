@@ -94,6 +94,8 @@ import {
   stellarSyncRequestSchema,
 } from "./openapi.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
+import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
+import { WebhookDeliveryNotFoundError } from "./webhooks/errors.js";
 import {
   TransferEventHub,
   type ApiEventsOptions,
@@ -105,7 +107,10 @@ import type {
   SimulateTransferParams,
   TransferSpeed,
 } from "./types.js";
-import type { InboxWebhookEvent } from "./webhooks/contracts.js";
+import type {
+  InboxWebhookEvent,
+  WebhookDeliveryStore,
+} from "./webhooks/contracts.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -136,6 +141,7 @@ export interface ApiServerOptions {
   cursorStore: IndexerCursorStore;
   inboxStore?: EventInboxStore;
   onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
+  webhookDeliveryStore?: WebhookDeliveryStore;
   runtime?: ApiRuntime;
   host?: string;
   port?: number;
@@ -225,6 +231,7 @@ function statusFor(error: unknown): number {
   }
   if (
     error instanceof TransferNotFoundError ||
+    error instanceof WebhookDeliveryNotFoundError ||
     error instanceof InboxEventNotFoundError
   ) {
     return 404;
@@ -663,6 +670,41 @@ async function handle(
   if ((await authorizeRequest(base)) === undefined) {
     return;
   }
+
+  const path = url.pathname;
+  if (path === "/webhooks/deliveries" && options.webhookDeliveryStore) {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const statusFilter = url.searchParams.get("status");
+    const deliveries =
+      statusFilter === "failed"
+        ? await options.webhookDeliveryStore.listFailed()
+        : (await options.webhookDeliveryStore.list()).filter((delivery) =>
+            statusFilter ? delivery.status === statusFilter : true,
+          );
+    sendJson(response, 200, {
+      deliveries: deliveries.map(migrateWebhookDelivery),
+    });
+    return;
+  }
+
+  const webhookDeliveryMatch = /^\/webhooks\/deliveries\/([^/]+)$/.exec(path);
+  if (webhookDeliveryMatch && options.webhookDeliveryStore) {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const deliveryId = decodeURIComponent(webhookDeliveryMatch[1] as string);
+    const delivery = await options.webhookDeliveryStore.get(deliveryId);
+    if (!delivery) {
+      throw new WebhookDeliveryNotFoundError(deliveryId);
+    }
+    sendJson(response, 200, { delivery: migrateWebhookDelivery(delivery) });
+    return;
+  }
+
   sendJson(response, 404, { error: "Not found" });
 }
 

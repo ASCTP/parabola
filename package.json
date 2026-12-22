@@ -92,10 +92,13 @@
     "format:check": "biome format",
     "verify:addresses": "node scripts/verify-contract-addresses.mjs",
     "check:endpoints": "node scripts/check-endpoints.mjs",
+    "check:deps": "node scripts/check-dependency-policy.mjs",
     "docs:dev": "pnpm --filter parabola-docs dev",
     "docs:build": "pnpm --filter parabola-docs build",
     "smoke": "node scripts/testnet-smoke.mjs",
     "smoke:ops": "node scripts/testnet-ops-smoke.mjs",
+    "bench": "node scripts/bench.mjs",
+    "bench:compare": "node scripts/bench-compare.mjs",
     "dev:wallet-transfer-demo": "pnpm --filter wallet-transfer-demo dev",
     "check:bundles": "node scripts/check-bundles.mjs"
   },
