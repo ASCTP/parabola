@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Tree-shaking metadata and per-entrypoint bundle budgets. The bundle audit bundles every published entry point with dependencies, checks Brotli-compressed size limits, and verifies that the browser-facing root entry point builds for a browser target without Node built-ins.
 - Helm chart at `deploy/helm/parabola` for the API, indexer worker, and store server. It includes services and optional ingresses for the server roles, health probes with a startup probe for the store server, pod disruption budgets, resource requests and limits, and a service account. Values support exactly one of file (persistent volume), PostgreSQL (existing secret), or remote store modes, reject inline secret values, and reference all tokens and connection strings from existing Kubernetes Secrets. Chart fixtures are covered by `pnpm test:helm`, `tests/helm-chart.test.ts`, and a kind cluster readiness job in CI.
 - Remote store configuration in the operator CLI. `list`, `reconcile`, `resolve`, `sync`, `serve`, and `inbox` accept `--store-url` and `--store-token` or `PARABOLA_STORE_URL` and `PARABOLA_STORE_TOKEN`, switching from local file stores to `RemoteTransferStore` and `RemoteIndexerCursorStore`.
 - Solana route support in `estimateFee()` via the shared `ROUTE_CAPABILITIES` table (domains, decimals, and fast-transfer availability with automatic standard-mode fallback).
