@@ -1,4 +1,5 @@
 import type { TransferPhase } from "../kernel/state.js";
+import type { TraceContext } from "../observability.js";
 import type {
   ChainId,
   Network,
@@ -42,6 +43,8 @@ export interface TransferRecord {
   metadata?: TransferMetadata;
   /** Caller tags. Stored and filtered in the transfer store, never placed on chain. */
   tags?: string[];
+  /** Trace context captured when the transfer started so resumed workers continue the same trace. */
+  traceContext?: TraceContext;
   createdAt: number;
   updatedAt: number;
 }
