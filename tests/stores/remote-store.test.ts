@@ -156,11 +156,13 @@ describe("remote transfer store", () => {
   });
 
   it("requires a bearer token when configured", async () => {
-    const { url } = await start({ token: "secret" });
+    const { url } = await start({
+      token: "test-store-bearer-token-at-least-32-chars",
+    });
     const anonymous = new RemoteTransferStore({ url });
     const authenticated = new RemoteTransferStore({
       url,
-      token: "secret",
+      token: "test-store-bearer-token-at-least-32-chars",
     });
 
     await expect(anonymous.get("order-1")).rejects.toMatchObject({
@@ -272,7 +274,9 @@ describe("remote indexer cursor store", () => {
 
 describe("store server routes", () => {
   it("serves health without authentication", async () => {
-    const { url } = await start({ token: "secret" });
+    const { url } = await start({
+      token: "test-store-bearer-token-at-least-32-chars",
+    });
     const response = await fetch(`${url}/health`);
 
     expect(response.status).toBe(200);

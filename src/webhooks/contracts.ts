@@ -13,6 +13,8 @@ export interface WebhookEndpoint {
   secret: string;
   events?: readonly string[];
   enabled?: boolean;
+  queueUrl?: string;
+  signingKeyId?: string;
 }
 
 export interface WebhookEvent<T = unknown> {
@@ -74,6 +76,30 @@ export type WebhookFetch = (
   url: string,
   request: WebhookHttpRequest,
 ) => Promise<WebhookHttpResponse>;
+
+export interface WebhookTransportMessage {
+  delivery: WebhookDelivery;
+  endpoint: WebhookEndpoint;
+  payload: string;
+  timestamp: number;
+  signature: string;
+  keyId?: string;
+  headers: Record<string, string>;
+  signal?: AbortSignal;
+}
+
+export interface WebhookTransportResult {
+  ok: boolean;
+  retryable?: boolean;
+  statusCode?: number;
+  error?: string;
+  metadata?: Record<string, string>;
+}
+
+export interface WebhookTransport {
+  readonly name: string;
+  send(message: WebhookTransportMessage): Promise<WebhookTransportResult>;
+}
 
 export type TransferWebhookEventType =
   | "transfer.updated"
