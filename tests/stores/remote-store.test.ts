@@ -23,6 +23,7 @@ function record(
   overrides: Partial<TransferRecord> = {},
 ): TransferRecord {
   return {
+    schemaVersion: 2,
     idempotencyKey,
     phase: "planned",
     from: "arc",
@@ -206,6 +207,38 @@ describe("remote transfer store", () => {
       body: "{}",
     });
     expect(wrongType.status).toBe(415);
+  });
+
+  it("filters records across the store server", async () => {
+    const { url } = await start();
+    const store = new RemoteTransferStore({ url });
+    await store.create(
+      record("order-1", {
+        metadata: { order_id: "order-123", customer: "acme" },
+        tags: ["payroll", "eu-west"],
+      }),
+    );
+    await store.create(
+      record("order-2", {
+        metadata: { order_id: "order-456" },
+        tags: ["payroll"],
+      }),
+    );
+    await store.create(record("order-3"));
+
+    await expect(
+      store.list({ metadata: { customer: "acme" } }),
+    ).resolves.toMatchObject([{ idempotencyKey: "order-1" }]);
+    await expect(
+      store.list({ tags: ["payroll", "eu-west"] }),
+    ).resolves.toMatchObject([{ idempotencyKey: "order-1" }]);
+    await expect(store.list({ search: "ORDER-456" })).resolves.toMatchObject([
+      { idempotencyKey: "order-2" },
+    ]);
+    await expect(store.list({ search: "eu-west" })).resolves.toMatchObject([
+      { idempotencyKey: "order-1" },
+    ]);
+    await expect(store.list()).resolves.toHaveLength(3);
   });
 
   it("records request metrics", async () => {

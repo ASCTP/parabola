@@ -216,6 +216,47 @@ describe("HTTP operations API", () => {
     });
   });
 
+  it("filters listed transfers by metadata, tags, and search", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(
+      record({
+        idempotencyKey: "order-1",
+        metadata: { order_id: "order-123", customer: "acme" },
+        tags: ["payroll", "eu-west"],
+      }),
+    );
+    await store.create(
+      record({
+        idempotencyKey: "order-2",
+        metadata: { order_id: "order-456" },
+        tags: ["payroll"],
+      }),
+    );
+    const { address } = await start({ store });
+
+    const filtered = await getJson(
+      `${address.url}/transfers?metadata.customer=acme&tag=payroll&q=123`,
+      { headers: headers() },
+    );
+    expect(filtered.status).toBe(200);
+    expect(filtered.body).toMatchObject({
+      transfers: [{ idempotencyKey: "order-1" }],
+    });
+
+    const byTag = await getJson(`${address.url}/transfers?tag=payroll`, {
+      headers: headers(),
+    });
+    expect(byTag.body).toMatchObject({
+      transfers: [{ idempotencyKey: "order-1" }, { idempotencyKey: "order-2" }],
+    });
+
+    const invalid = await getJson(
+      `${address.url}/transfers?metadata.bad%20key=value`,
+      { headers: headers() },
+    );
+    expect(invalid.status).toBe(400);
+  });
+
   it("returns 404 for an unknown transfer", async () => {
     const { address } = await start();
 
