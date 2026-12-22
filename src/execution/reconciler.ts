@@ -155,7 +155,6 @@ function reconcileRecord(
 
     if (changed) {
       record.updatedAt = Date.now();
-      record.durationMs = Math.max(0, record.updatedAt - record.createdAt);
       delete record.result;
       record.result = resultFromRecord(record);
     }
