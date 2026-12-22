@@ -530,7 +530,7 @@ describe("OpenAPI 3.1 documents and schema completeness", () => {
 });
 
 describe("Operations API contract tests", () => {
-  it("serves GET /openapi.json with authentication and records route metrics", async () => {
+  it("serves GET /openapi.json without authentication and records route metrics", async () => {
     const metrics = new MemoryMetrics();
     const server = createApiServer({
       store: new MemoryTransferStore(),
@@ -543,15 +543,13 @@ describe("Operations API contract tests", () => {
     apiServers.push(server);
     const { url } = await server.listen();
 
-    const unauth = await fetch(`${url}/openapi.json`);
-    expect(unauth.status).toBe(401);
-
     const authHeaders = { authorization: `Bearer ${TOKEN}` };
-    const ok = await fetch(`${url}/openapi.json`, { headers: authHeaders });
-    expect(ok.status).toBe(200);
-    const document = (await ok.json()) as OpenApiDocument;
+    const unauth = await fetch(`${url}/openapi.json`);
+    expect(unauth.status).toBe(200);
+    const document = (await unauth.json()) as OpenApiDocument;
     assertValidOpenApi31Document(document);
     assertResponseMatchesSpec(document, "GET", "/openapi.json", 200, document);
+    expect(document.paths["/openapi.json"]?.get?.security).toBeUndefined();
 
     const wrongMethod = await fetch(`${url}/openapi.json`, {
       method: "POST",

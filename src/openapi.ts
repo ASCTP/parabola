@@ -749,18 +749,17 @@ export const API_ROUTE_TABLE: readonly RouteSpec<ApiOperationId>[] = [
     metricRoute: "/openapi.json",
     pattern: /^\/openapi\.json$/,
     paramNames: [],
-    authenticated: true,
+    authenticated: false,
     operation: {
       operationId: "getApiOpenApiDocument",
       summary: "Fetch the OpenAPI 3.1 description of the operations API",
       tags: ["System"],
-      security: BEARER_SECURITY,
       responses: {
         "200": {
           description: "OpenAPI 3.1.0 JSON document.",
           content: jsonContent("OpenApiDocument"),
         },
-        ...commonErrorResponses([401, 405]),
+        ...commonErrorResponses([405]),
       },
     },
   },
