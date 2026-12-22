@@ -45,6 +45,7 @@ describe("settlement runtime delegation", () => {
     transfer: vi.fn(),
     completeMint: vi.fn(),
     resolveBurn: vi.fn().mockResolvedValue({ resolved: true }),
+    simulateTransfer: vi.fn().mockResolvedValue({ ok: true, checks: [] }),
   } as unknown as SettlementKernel;
 
   it("passes each indexing call to its indexer with the store", async () => {
@@ -123,7 +124,7 @@ describe("settlement runtime delegation", () => {
     expect(watchArcMints).toHaveBeenCalledWith(store, watchOptions);
   });
 
-  it("delegates execute, reconcile, and resolveBurn", async () => {
+  it("delegates execute, reconcile, resolveBurn, and simulateTransfer", async () => {
     const runtime = createSettlementRuntime(store, { kernel });
     executeTransfer.mockResolvedValue("executed");
     reconcileTransfer.mockResolvedValue("reconciled");
@@ -134,6 +135,10 @@ describe("settlement runtime delegation", () => {
     expect(await runtime.execute(params, executeOptions)).toBe("executed");
     expect(await runtime.reconcile(reconcileOptions)).toBe("reconciled");
     expect(await runtime.resolveBurn({} as never)).toEqual({ resolved: true });
+    expect(await runtime.simulateTransfer(params)).toEqual({
+      ok: true,
+      checks: [],
+    });
 
     expect(executeTransfer).toHaveBeenCalledWith(
       kernel,
@@ -142,5 +147,6 @@ describe("settlement runtime delegation", () => {
       executeOptions,
     );
     expect(reconcileTransfer).toHaveBeenCalledWith(store, reconcileOptions);
+    expect(kernel.simulateTransfer).toHaveBeenCalledWith(params);
   });
 });

@@ -1,19 +1,49 @@
 import { createApiServer } from "./api.js";
-import { createStoreServer } from "./store-server.js";
+import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
+import {
+  CLI_EXIT_CODES,
+  type CliErrorPayload,
+  type CliExitCode,
+  type CliOutputFormat,
+  CliUsageError,
+  classifyCliError,
+  formatCliError,
+  formatOutput,
+} from "./cli-format.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import { MemoryTransferStore } from "./execution/memory-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import { createSettlementRuntime } from "./runtime.js";
-import type { ChainId, Network } from "./types.js";
+import { createStoreServer } from "./store-server.js";
+import type {
+  ChainId,
+  Network,
+  SimulateTransferReport,
+  TransferSpeed,
+} from "./types.js";
 import {
-  createIndexerWorker,
   type ArcWorkerStreamOptions,
+  createIndexerWorker,
   type StellarWorkerStreamOptions,
   type WorkerCycleResult,
 } from "./worker.js";
 
+export {
+  CLI_EXIT_CODES,
+  type CliErrorPayload,
+  type CliExitCode,
+  type CliOutputFormat,
+  CliUsageError,
+};
+
 export interface CliIo {
   stdout: { write(chunk: string): unknown };
   stderr: { write(chunk: string): unknown };
+}
+
+export interface CliDependencies {
+  createRuntime?: typeof createSettlementRuntime;
+  createWorker?: typeof createIndexerWorker;
 }
 
 const DEFAULT_STORE_DIR = ".parabola/transfers";
@@ -27,14 +57,18 @@ Commands:
   list       List stored transfer records
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
+  simulate   Run pre-flight checks for a transfer without signing
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
+  token      Generate strong bearer tokens
 
 Common options:
-  --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --network <name>        mainnet or testnet (default: mainnet)
-  --json                  Print machine-readable JSON
+  --store-dir <path>            Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --network <name>              mainnet or testnet (default: mainnet)
+  --output <table|json|ndjson>  Output format (default: table)
+  --json                        Alias for --output json
+  --structured-exit-codes       Use the structured exit codes (0 ok, 2 usage, 3 not found, 4 conflict, 5 upstream, 6 partial)
 
 reconcile:
   --key <idempotencyKey>  Required
@@ -45,6 +79,18 @@ reconcile:
 resolve:
   --from <arc|stellar>    Required
   --burn-tx <hash>        Required
+
+simulate:
+  --from <arc|stellar>    Required
+  --to <arc|stellar>      Required
+  --amount <usdc>         Required
+  --recipient <address>   Required
+  --speed <standard|fast> Default: standard
+  --source-address <addr> Source address for balance and allowance checks
+  --max-fee <usdc>        Max fast fee tolerated before falling back to standard
+  --max-wait <seconds>    Max fast wait seconds before falling back to standard
+  --arc-rpc-url <url>     Override Arc RPC URL
+  --stellar-rpc-url <url> Override Stellar Soroban RPC URL
 
 sync:
   --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
@@ -73,6 +119,19 @@ store:
   --host <name>           Bind address (default: 127.0.0.1)
   --port <n>              Bind port (default: 8788)
   --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+
+token generate:
+  --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
+  --json                  Print machine-readable JSON
+
+Exit codes:
+  0  Success
+  1  General runtime failure (or all tasks failed in a batch)
+  2  Invalid usage, unknown command/option, or invalid arguments
+  3  Requested resource not found
+  4  State, lease, cursor, or evidence conflict
+  5  Upstream, network, or retryable service failure
+  6  Partial success (some tasks in a batch succeeded, others failed)
 `;
 
 interface ParsedArgs {
@@ -93,7 +152,7 @@ function parseArgs(argv: string[]): ParsedArgs {
 
     const raw = arg.slice(2);
     if (raw === "") {
-      throw new Error("Invalid empty option");
+      throw new CliUsageError("Invalid empty option");
     }
     const equals = raw.indexOf("=");
     const name = equals === -1 ? raw : raw.slice(0, equals);
@@ -119,11 +178,33 @@ function parseArgs(argv: string[]): ParsedArgs {
   return { values, positionals };
 }
 
+function bestEffortOutputFormat(argv: string[]): CliOutputFormat {
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] as string;
+    if (arg === "--json" || arg === "--json=true") {
+      return "json";
+    }
+    if (arg === "--output") {
+      const next = argv[index + 1];
+      if (next === "table" || next === "json" || next === "ndjson") {
+        return next;
+      }
+    }
+    if (arg.startsWith("--output=")) {
+      const value = arg.slice("--output=".length);
+      if (value === "table" || value === "json" || value === "ndjson") {
+        return value;
+      }
+    }
+  }
+  return "table";
+}
+
 function assertKnownFlags(parsed: ParsedArgs, allowed: string[]): void {
   const known = new Set(allowed);
   for (const name of parsed.values.keys()) {
     if (!known.has(name)) {
-      throw new Error(`Unknown option: --${name}`);
+      throw new CliUsageError(`Unknown option: --${name}`, { option: name });
     }
   }
 }
@@ -138,7 +219,9 @@ function stringFlag(
     return fallback;
   }
   if (typeof value !== "string" || value.trim() === "") {
-    throw new Error(`Option --${name} requires a value`);
+    throw new CliUsageError(`Option --${name} requires a value`, {
+      option: name,
+    });
   }
   return value;
 }
@@ -146,7 +229,9 @@ function stringFlag(
 function requiredStringFlag(parsed: ParsedArgs, name: string): string {
   const value = stringFlag(parsed, name);
   if (value === undefined) {
-    throw new Error(`Missing required option --${name}`);
+    throw new CliUsageError(`Missing required option --${name}`, {
+      option: name,
+    });
   }
   return value;
 }
@@ -166,13 +251,45 @@ function booleanFlag(
   if (value === false || value === "false") {
     return false;
   }
-  throw new Error(`Option --${name} must be true or false`);
+  throw new CliUsageError(`Option --${name} must be true or false`, {
+    option: name,
+  });
+}
+
+function outputFormatFlag(parsed: ParsedArgs): CliOutputFormat {
+  const rawOutput = stringFlag(parsed, "output");
+  const asJson = booleanFlag(parsed, "json", false);
+
+  if (rawOutput !== undefined) {
+    if (
+      rawOutput !== "table" &&
+      rawOutput !== "json" &&
+      rawOutput !== "ndjson"
+    ) {
+      throw new CliUsageError("--output must be table, json, or ndjson", {
+        option: "output",
+        value: rawOutput,
+      });
+    }
+    if (asJson && rawOutput !== "json") {
+      throw new CliUsageError(
+        `Cannot combine --json with --output ${rawOutput}`,
+        { option: "output", value: rawOutput },
+      );
+    }
+    return rawOutput;
+  }
+
+  return asJson ? "json" : "table";
 }
 
 function networkFlag(parsed: ParsedArgs): Network {
   const value = stringFlag(parsed, "network", "mainnet");
   if (value !== "mainnet" && value !== "testnet") {
-    throw new Error("--network must be mainnet or testnet");
+    throw new CliUsageError("--network must be mainnet or testnet", {
+      option: "network",
+      value,
+    });
   }
   return value;
 }
@@ -188,7 +305,10 @@ function integerFlag(
   }
   const parsedValue = Number(value);
   if (!Number.isInteger(parsedValue) || parsedValue < 0) {
-    throw new Error(`--${name} must be a non-negative integer`);
+    throw new CliUsageError(`--${name} must be a non-negative integer`, {
+      option: name,
+      value,
+    });
   }
   return parsedValue;
 }
@@ -205,24 +325,22 @@ function bigintFlag(parsed: ParsedArgs, name: string): bigint | undefined {
     }
     return parsedValue;
   } catch {
-    throw new Error(`--${name} must be a non-negative integer`);
+    throw new CliUsageError(`--${name} must be a non-negative integer`, {
+      option: name,
+      value,
+    });
   }
 }
 
 function chainFlag(parsed: ParsedArgs): ChainId {
   const value = requiredStringFlag(parsed, "from");
   if (value !== "arc" && value !== "stellar") {
-    throw new Error("--from must be arc or stellar");
+    throw new CliUsageError("--from must be arc or stellar", {
+      option: "from",
+      value,
+    });
   }
   return value;
-}
-
-function json(value: unknown): string {
-  return JSON.stringify(
-    value,
-    (_key, entry) => (typeof entry === "bigint" ? entry.toString() : entry),
-    2,
-  );
 }
 
 function write(io: CliIo, line: string): void {
@@ -248,25 +366,34 @@ function summarizeCycle(cycle: WorkerCycleResult): string {
     .join("\n");
 }
 
-async function listCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertKnownFlags(parsed, ["store-dir", "json"]);
+function cycleExitCode(cycle: WorkerCycleResult): CliExitCode {
+  const okCount = cycle.tasks.filter((task) => task.ok).length;
+  if (okCount === cycle.tasks.length) {
+    return CLI_EXIT_CODES.OK;
+  }
+  if (okCount > 0) {
+    return CLI_EXIT_CODES.PARTIAL;
+  }
+  return CLI_EXIT_CODES.ERROR;
+}
+
+async function listCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, ["store-dir", "output", "json"]);
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
   );
   const records = await store.list();
 
-  if (booleanFlag(parsed, "json")) {
-    write(io, json(records));
-    return 0;
-  }
-  if (records.length === 0) {
-    write(io, "No transfers.");
-    return 0;
-  }
-  write(io, "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED");
-  for (const record of records) {
-    write(
-      io,
+  const rendered = formatOutput(format, records, () => {
+    if (records.length === 0) {
+      return "No transfers.";
+    }
+    const header = "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED";
+    const rows = records.map((record) =>
       [
         record.idempotencyKey,
         record.phase,
@@ -276,20 +403,28 @@ async function listCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
         new Date(record.updatedAt).toISOString(),
       ].join("\t"),
     );
+    return [header, ...rows].join("\n");
+  });
+
+  if (rendered !== "") {
+    write(io, rendered);
   }
-  return 0;
+  return CLI_EXIT_CODES.OK;
 }
 
 async function reconcileCommand(
   parsed: ParsedArgs,
   io: CliIo,
-): Promise<number> {
+  format: CliOutputFormat,
+  deps: CliDependencies,
+): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
     "store-dir",
     "key",
     "burn-tx",
     "attestation",
     "mint-tx",
+    "output",
     "json",
   ]);
   const idempotencyKey = requiredStringFlag(parsed, "key");
@@ -303,7 +438,7 @@ async function reconcileCommand(
     evidence.attestationHash === undefined &&
     evidence.mintTxHash === undefined
   ) {
-    throw new Error(
+    throw new CliUsageError(
       "At least one of --burn-tx, --attestation, or --mint-tx is required",
     );
   }
@@ -311,49 +446,175 @@ async function reconcileCommand(
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
   );
-  const runtime = createSettlementRuntime(store);
+  const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const outcome = await runtime.reconcile({ idempotencyKey, evidence });
 
-  if (booleanFlag(parsed, "json")) {
-    write(io, json(outcome));
-    return 0;
-  }
   write(
     io,
-    `${outcome.record.idempotencyKey}: ${outcome.record.phase} (${outcome.changed ? "changed" : "unchanged"})`,
+    formatOutput(format, outcome, () => {
+      const lines = [
+        `${outcome.record.idempotencyKey}: ${outcome.record.phase} (${outcome.changed ? "changed" : "unchanged"})`,
+      ];
+      if (outcome.result) {
+        lines.push(`status: ${outcome.result.status}`);
+        if (outcome.result.mintTxHash) {
+          lines.push(`mint: ${outcome.result.mintTxHash}`);
+        }
+      }
+      return lines.join("\n");
+    }),
   );
-  if (outcome.result) {
-    write(io, `status: ${outcome.result.status}`);
-    if (outcome.result.mintTxHash) {
-      write(io, `mint: ${outcome.result.mintTxHash}`);
-    }
-  }
-  return 0;
+  return CLI_EXIT_CODES.OK;
 }
 
-async function resolveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
-  assertKnownFlags(parsed, ["store-dir", "from", "burn-tx", "network", "json"]);
+async function resolveCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+  deps: CliDependencies,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [
+    "store-dir",
+    "from",
+    "burn-tx",
+    "network",
+    "output",
+    "json",
+  ]);
   const from = chainFlag(parsed);
   const burnTxHash = requiredStringFlag(parsed, "burn-tx");
   const network = networkFlag(parsed);
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
   );
-  const runtime = createSettlementRuntime(store);
+  const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const resolved = await runtime.resolveBurn({ from, burnTxHash, network });
 
-  if (booleanFlag(parsed, "json")) {
-    write(io, json(resolved));
-    return 0;
+  write(
+    io,
+    formatOutput(format, resolved, () => {
+      const lines = [
+        `source domain: ${resolved.sourceDomain}`,
+        `destination domain: ${resolved.destinationDomain}`,
+        `amount raw: ${resolved.amountRaw}`,
+      ];
+      if (resolved.forwardRecipient) {
+        lines.push(`forward recipient: ${resolved.forwardRecipient}`);
+      }
+      lines.push(`attestation: ${resolved.attestation ? "ready" : "pending"}`);
+      return lines.join("\n");
+    }),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
+function speedFlag(parsed: ParsedArgs): TransferSpeed {
+  const value = stringFlag(parsed, "speed", "standard");
+  if (value !== "standard" && value !== "fast") {
+    throw new Error("--speed must be standard or fast");
   }
-  write(io, `source domain: ${resolved.sourceDomain}`);
-  write(io, `destination domain: ${resolved.destinationDomain}`);
-  write(io, `amount raw: ${resolved.amountRaw}`);
-  if (resolved.forwardRecipient) {
-    write(io, `forward recipient: ${resolved.forwardRecipient}`);
+  return value;
+}
+
+function formatSimulationTable(report: SimulateTransferReport): string {
+  const lines: string[] = [];
+  const verdict = report.ok ? "OK" : "FAILED";
+  lines.push(
+    `Result: ${verdict} (${report.from} -> ${report.to} on ${report.network}, ${report.amount} USDC)`,
+  );
+  const mode =
+    report.transferMode !== null && report.minFinalityThreshold !== null
+      ? `${report.transferMode} (finality ${report.minFinalityThreshold})`
+      : "unknown";
+  const fee = report.fee !== null ? `${report.fee} USDC` : "unknown";
+  const approval =
+    report.approvalNeeded === null
+      ? "unknown"
+      : report.approvalNeeded
+        ? "yes"
+        : "no";
+  const singleCall = report.singleCallCompletion ? "yes" : "no";
+  lines.push(
+    `Mode: ${mode} | Fee: ${fee} | Approval needed: ${approval} | Single-call: ${singleCall}`,
+  );
+  lines.push("");
+
+  const nameWidth = Math.max(
+    "CHECK".length,
+    ...report.checks.map((check) => check.name.length),
+  );
+  const statusWidth = Math.max(
+    "STATUS".length,
+    ...report.checks.map((check) => check.status.length),
+  );
+  lines.push(
+    `${"CHECK".padEnd(nameWidth)}  ${"STATUS".padEnd(statusWidth)}  REASON`,
+  );
+  for (const check of report.checks) {
+    lines.push(
+      `${check.name.padEnd(nameWidth)}  ${check.status.padEnd(statusWidth)}  ${check.reason}`,
+    );
   }
-  write(io, `attestation: ${resolved.attestation ? "ready" : "pending"}`);
-  return 0;
+  return lines.join("\n");
+}
+
+async function simulateCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [
+    "from",
+    "to",
+    "amount",
+    "recipient",
+    "speed",
+    "network",
+    "source-address",
+    "max-fee",
+    "max-wait",
+    "arc-rpc-url",
+    "stellar-rpc-url",
+    "output",
+    "json",
+  ]);
+  const from = requiredStringFlag(parsed, "from") as ChainId;
+  const to = requiredStringFlag(parsed, "to") as ChainId;
+  const amount = requiredStringFlag(parsed, "amount");
+  const recipient = requiredStringFlag(parsed, "recipient");
+  const speed = speedFlag(parsed);
+  const network = networkFlag(parsed);
+  const sourceAddress = stringFlag(parsed, "source-address");
+  const maxFee = stringFlag(parsed, "max-fee");
+  const maxWait = integerFlag(parsed, "max-wait");
+  const arcRpcUrl = stringFlag(parsed, "arc-rpc-url");
+  const stellarRpcUrl = stringFlag(parsed, "stellar-rpc-url");
+
+  const options =
+    maxFee !== undefined ||
+    maxWait !== undefined ||
+    arcRpcUrl !== undefined ||
+    stellarRpcUrl !== undefined
+      ? { maxFee, maxWait, arcRpcUrl, stellarRpcUrl }
+      : undefined;
+
+  const runtime = createSettlementRuntime(new MemoryTransferStore());
+  const report = await runtime.simulateTransfer({
+    from,
+    to,
+    amount,
+    recipient,
+    speed,
+    network,
+    sourceAddress,
+    options,
+  });
+
+  write(
+    io,
+    formatOutput(format, report, () => formatSimulationTable(report)),
+  );
+  return report.ok ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.ERROR;
 }
 
 function arcModeFlag(parsed: ParsedArgs): "poll" | "stream" | undefined {
@@ -407,7 +668,12 @@ function stellarOptions(
   };
 }
 
-async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+async function syncCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+  deps: CliDependencies,
+): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
@@ -424,6 +690,7 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     "stellar-mints",
     "watch",
     "interval",
+    "output",
     "json",
   ]);
 
@@ -431,9 +698,25 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const arc = arcOptions(parsed, network);
   const stellar = stellarOptions(parsed, network);
   if (arc === undefined && stellar === undefined) {
-    throw new Error(
+    throw new CliUsageError(
       "At least one of --arc-start-block or --stellar-start-ledger is required",
     );
+  }
+
+  const intervalMs = integerFlag(parsed, "interval", DEFAULT_INTERVAL_MS);
+  if (intervalMs !== undefined && intervalMs <= 0) {
+    throw new CliUsageError("--interval must be a positive integer", {
+      option: "interval",
+      value: intervalMs,
+    });
+  }
+
+  const hasEnabledStream =
+    (arc !== undefined && (arc.burns !== false || arc.mints !== false)) ||
+    (stellar !== undefined &&
+      (stellar.burns !== false || stellar.mints !== false));
+  if (!hasEnabledStream) {
+    throw new CliUsageError("At least one indexer stream must be configured");
   }
 
   const store = new FileTransferStore(
@@ -442,27 +725,29 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
   const cursorStore = new FileIndexerCursorStore(
     stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
   );
-  const runtime = createSettlementRuntime(store);
+  const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const watch = booleanFlag(parsed, "watch");
-  const asJson = booleanFlag(parsed, "json");
 
-  const worker = createIndexerWorker({
+  const worker = (deps.createWorker ?? createIndexerWorker)({
     runtime,
     cursorStore,
     arc,
     stellar,
-    intervalMs: integerFlag(parsed, "interval", DEFAULT_INTERVAL_MS),
+    intervalMs,
     onCycle: (cycle) => {
-      write(io, asJson ? json(cycle) : summarizeCycle(cycle));
+      write(
+        io,
+        formatOutput(format, cycle, () => summarizeCycle(cycle)),
+      );
     },
   });
 
   if (!watch) {
     const cycle = await worker.runOnce();
-    return cycle.tasks.every((task) => task.ok) ? 0 : 1;
+    return cycleExitCode(cycle);
   }
 
-  write(
+  writeError(
     io,
     `Watching ${[arc ? "arc" : undefined, stellar ? "stellar" : undefined]
       .filter(Boolean)
@@ -478,16 +763,22 @@ async function syncCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     process.off("SIGINT", shutdown);
     process.off("SIGTERM", shutdown);
   }
-  return 0;
+  return CLI_EXIT_CODES.OK;
 }
 
-async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+async function serveCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
     "host",
     "port",
     "token",
+    "output",
+    "json",
   ]);
 
   const store = new FileTransferStore(
@@ -504,16 +795,22 @@ async function serveCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
   });
 
-  return await runUntilSignal(api, io);
+  return await runUntilSignal(api, io, format);
 }
 
-async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
+async function storeCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
     "host",
     "port",
     "token",
+    "output",
+    "json",
   ]);
 
   const server = createStoreServer({
@@ -527,7 +824,32 @@ async function storeCommand(parsed: ParsedArgs, io: CliIo): Promise<number> {
     port: integerFlag(parsed, "port", 8788) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_STORE_TOKEN),
   });
-  return await runUntilSignal(server, io);
+  return await runUntilSignal(server, io, format);
+}
+
+async function tokenCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  if (parsed.positionals.length !== 1 || parsed.positionals[0] !== "generate") {
+    throw new CliUsageError(
+      "Usage: parabola token generate [--bytes <n>] [--json]",
+      { command: "token" },
+    );
+  }
+  assertKnownFlags(parsed, ["bytes", "output", "json"]);
+  const bytes = integerFlag(
+    parsed,
+    "bytes",
+    DEFAULT_GENERATED_TOKEN_BYTES,
+  ) as number;
+  const token = generateAuthToken(bytes);
+  write(
+    io,
+    formatOutput(format, { token, bytes }, () => token),
+  );
+  return CLI_EXIT_CODES.OK;
 }
 
 async function runUntilSignal(
@@ -536,9 +858,17 @@ async function runUntilSignal(
     close(): Promise<void>;
   },
   io: CliIo,
-): Promise<number> {
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
   const address = await server.listen();
-  write(io, `Listening on ${address.url}`);
+  write(
+    io,
+    formatOutput(
+      format,
+      { status: "listening", url: address.url },
+      () => `Listening on ${address.url}`,
+    ),
+  );
 
   await new Promise<void>((resolve) => {
     const shutdown = () => {
@@ -550,43 +880,76 @@ async function runUntilSignal(
     process.once("SIGTERM", shutdown);
   });
 
-  return 0;
+  return CLI_EXIT_CODES.OK;
 }
+
+const STRUCTURED_EXIT_CODES_FLAG = "--structured-exit-codes";
 
 export async function main(
   argv: string[],
   io: CliIo = { stdout: process.stdout, stderr: process.stderr },
+  deps: CliDependencies = {},
+): Promise<number> {
+  const structured = argv.includes(STRUCTURED_EXIT_CODES_FLAG);
+  const code = await runCli(
+    argv.filter((arg) => arg !== STRUCTURED_EXIT_CODES_FLAG),
+    io,
+    deps,
+  );
+  if (structured || code === CLI_EXIT_CODES.OK) {
+    return code;
+  }
+  return CLI_EXIT_CODES.ERROR;
+}
+
+async function runCli(
+  argv: string[],
+  io: CliIo,
+  deps: CliDependencies,
 ): Promise<number> {
   const [command, ...rest] = argv;
-  const parsed = parseArgs(rest);
+  let format: CliOutputFormat = bestEffortOutputFormat(rest);
 
   try {
     if (command === undefined || command === "help" || command === "--help") {
       write(io, USAGE.trimEnd());
-      return 0;
+      return CLI_EXIT_CODES.OK;
+    }
+
+    const parsed = parseArgs(rest);
+    if (command === "token") {
+      format = outputFormatFlag(parsed);
+      return await tokenCommand(parsed, io, format);
     }
     if (parsed.positionals.length > 0) {
-      throw new Error(`Unexpected argument: ${parsed.positionals[0]}`);
+      throw new CliUsageError(`Unexpected argument: ${parsed.positionals[0]}`, {
+        argument: parsed.positionals[0],
+      });
     }
+
+    format = outputFormatFlag(parsed);
 
     switch (command) {
       case "list":
-        return await listCommand(parsed, io);
+        return await listCommand(parsed, io, format);
       case "reconcile":
-        return await reconcileCommand(parsed, io);
+        return await reconcileCommand(parsed, io, format, deps);
       case "resolve":
-        return await resolveCommand(parsed, io);
+        return await resolveCommand(parsed, io, format, deps);
+      case "simulate":
+        return await simulateCommand(parsed, io, format);
       case "sync":
-        return await syncCommand(parsed, io);
+        return await syncCommand(parsed, io, format, deps);
       case "serve":
-        return await serveCommand(parsed, io);
+        return await serveCommand(parsed, io, format);
       case "store":
-        return await storeCommand(parsed, io);
+        return await storeCommand(parsed, io, format);
       default:
-        throw new Error(`Unknown command: ${command}`);
+        throw new CliUsageError(`Unknown command: ${command}`, { command });
     }
   } catch (error) {
-    writeError(io, `error: ${errorMessage(error)}`);
-    return 1;
+    const classified = classifyCliError(error);
+    writeError(io, formatCliError(format, classified.payload));
+    return classified.exitCode;
   }
 }

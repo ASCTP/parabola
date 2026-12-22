@@ -1,4 +1,8 @@
 import { arcConfig } from "./constants.js";
+import {
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import type { ArcSyncResult } from "./indexer/arc-sync.js";
 import type {
   ArcLogSubscriptionTransport,
@@ -54,6 +58,7 @@ export interface IndexerWorkerOptions {
   intervalMs?: number;
   signal?: AbortSignal;
   metrics?: SettlementMetrics;
+  errorReporter?: ErrorReporter;
   onCycle?: (cycle: WorkerCycleResult) => void;
   onError?: (error: unknown, task: IndexerTaskName) => void;
 }
@@ -358,6 +363,10 @@ export function createIndexerWorker(
       if (outcome.status === "fulfilled") {
         return { task: task.name, ok: true, result: outcome.value };
       }
+      reportUnexpectedError(options.errorReporter, outcome.reason, {
+        component: "worker",
+        phase: task.name,
+      });
       options.onError?.(outcome.reason, task.name);
       return { task: task.name, ok: false, error: outcome.reason };
     });
