@@ -1,4 +1,5 @@
 import type { TransferRecord } from "../execution/contracts.js";
+import type { SerializedInboxEvent } from "../indexer/inbox.js";
 
 export type WebhookDeliveryStatus =
   | "pending"
@@ -7,6 +8,8 @@ export type WebhookDeliveryStatus =
   | "failed";
 
 export interface WebhookEndpoint {
+  /** Persisted record schema version. Missing values are treated as version 1. */
+  schemaVersion?: number;
   id: string;
   url: string;
   secret: string;
@@ -24,6 +27,8 @@ export interface WebhookEvent<T = unknown> {
 }
 
 export interface WebhookDelivery {
+  /** Persisted record schema version. Missing values are treated as version 1. */
+  schemaVersion?: number;
   id: string;
   eventId: string;
   endpointId: string;
@@ -109,4 +114,10 @@ export type TransferWebhookEventType =
 
 export interface TransferWebhookEvent extends WebhookEvent<TransferRecord> {
   type: TransferWebhookEventType;
+}
+
+export type InboxWebhookEventType = "inbox.event.recorded";
+
+export interface InboxWebhookEvent extends WebhookEvent<SerializedInboxEvent> {
+  type: InboxWebhookEventType;
 }

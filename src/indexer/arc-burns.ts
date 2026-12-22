@@ -14,6 +14,7 @@ import {
 } from "../utils/encoding.js";
 import type { ArcBurnIndexOptions, IndexerSummary } from "./contracts.js";
 import { InvalidIndexerRangeError } from "./errors.js";
+import { recordInboxOutcomes } from "./inbox.js";
 
 const depositForBurnEvent = {
   type: "event",
@@ -47,6 +48,7 @@ interface DepositForBurnArgs {
 
 interface ArcBurnLog {
   transactionHash: Hex;
+  blockNumber: bigint;
   args: DepositForBurnArgs;
 }
 
@@ -128,6 +130,7 @@ async function readArcBurns(
     return [
       {
         transactionHash: log.transactionHash,
+        blockNumber: log.blockNumber,
         args: log.args,
       },
     ];
@@ -150,14 +153,29 @@ export async function indexArcBurns(
     busy: [],
   };
 
-  const candidates = (await store.list()).filter((record) =>
+  const allRecords = await store.list();
+  const candidates = allRecords.filter((record) =>
     isArcBurnCandidate(record, options.network),
   );
-  if (candidates.length === 0) {
+  if (candidates.length === 0 && !options.inboxStore) {
     return summary;
   }
 
   const logs = await readArcBurns(options);
+  const matchedTxHashes = new Set<string>();
+  const ambiguousTxHashes = new Set<string>();
+  const knownTxHashes = new Set<string>(
+    allRecords
+      .filter(
+        (record) =>
+          record.from === "arc" &&
+          record.to === "stellar" &&
+          record.network === options.network &&
+          record.burnTxHash !== undefined,
+      )
+      .map((record) => (record.burnTxHash as string).toLowerCase()),
+  );
+
   for (const record of candidates) {
     if (!record.sourceAddress) {
       summary.skipped.push(record.idempotencyKey);
@@ -174,6 +192,9 @@ export async function indexArcBurns(
     }
     if (matches.length > 1) {
       summary.ambiguous.push(record.idempotencyKey);
+      for (const match of matches) {
+        ambiguousTxHashes.add(match.transactionHash.toLowerCase());
+      }
       continue;
     }
 
@@ -189,16 +210,40 @@ export async function indexArcBurns(
         evidence: { burnTxHash: match.transactionHash },
       });
       summary.reconciled.push(outcome);
+      matchedTxHashes.add(match.transactionHash.toLowerCase());
     } catch (err) {
       if (
         err instanceof TransferConflictError &&
         err.reason === "in_progress"
       ) {
         summary.busy.push(record.idempotencyKey);
+        matchedTxHashes.add(match.transactionHash.toLowerCase());
         continue;
       }
       throw err;
     }
+  }
+
+  if (options.inboxStore) {
+    await recordInboxOutcomes({
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
+      chain: "arc",
+      kind: "burn",
+      network: options.network,
+      observed: logs.map((log) => ({
+        transactionHash: log.transactionHash,
+        position: log.blockNumber,
+        event: {
+          chain: "arc",
+          kind: "burn",
+          ...log.args,
+        },
+      })),
+      matchedTxHashes,
+      ambiguousTxHashes,
+      knownTxHashes,
+    });
   }
 
   return summary;

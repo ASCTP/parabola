@@ -4,10 +4,27 @@ export {
   resolveBurn,
   simulateTransfer,
 } from "./transfer.js";
-export { estimateFee } from "./estimate.js";
+export {
+  ROUTE_CAPABILITIES,
+  computePercentile,
+  createDurationEstimator,
+  DEFAULT_DURATION_MIN_SAMPLES,
+  DEFAULT_DURATION_SAMPLE_LIMIT,
+  estimateFee,
+  type DurationEstimatorOptions,
+  type ExtendedEstimateFeeParams,
+  type ExtendedFeeEstimate,
+  type SupportedEstimateChain,
+} from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
 export { decodeCctpMessage } from "./utils/message.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
+export {
+  DestinationCallerMismatchError,
+  ZERO_DESTINATION_CALLER,
+  assertDestinationCallerMatches,
+  encodeDestinationCaller,
+} from "./utils/destination-caller.js";
 export { decimalsForChain } from "./utils/amount.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
@@ -29,6 +46,7 @@ export {
   IrisRequestError,
 } from "./errors.js";
 export type { TransferErrorCode } from "./errors.js";
+export { InvalidTransferMetadataError } from "./execution/errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {
   ChainId,
@@ -45,7 +63,11 @@ export type {
   ArcDestinationOptions,
   StellarDestinationOptions,
   TransferParams,
+  TransferMetadata,
   TransferResult,
+  DurationEstimate,
+  DurationEstimator,
+  EstimatedDurationSource,
   EstimateFeeParams,
   FeeEstimate,
   CompleteMintParams,
