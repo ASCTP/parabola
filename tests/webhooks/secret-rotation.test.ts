@@ -27,6 +27,10 @@ import {
   signWebhookPayloadWithSecrets,
   verifyWebhookSignature,
 } from "../../src/webhooks/signature.js";
+import {
+  type SqsSendMessageInput,
+  SqsWebhookTransport,
+} from "../../src/webhooks/sqs-transport.js";
 
 const BODY = JSON.stringify({ id: "evt_1", type: "transfer.minted" });
 const T = 1_700_000_000;
@@ -509,5 +513,83 @@ describe("dispatcher signing across a rotation", () => {
         now: after.t,
       }),
     ).toBe(true);
+  });
+});
+
+describe("SQS key id across a rotation", () => {
+  const QUEUE =
+    "https://sqs.us-east-1.amazonaws.com/123456789012/parabola-events";
+
+  async function sendThroughSqs(endpoint: WebhookEndpoint, nowMs: number) {
+    const sent: SqsSendMessageInput[] = [];
+    const transport = new SqsWebhookTransport({
+      client: {
+        async sendMessage(input) {
+          sent.push(input);
+          return { MessageId: "msg_rotation" };
+        },
+      },
+    });
+    const subject = new WebhookDispatcher({
+      endpoints: [
+        { ...endpoint, transport: "sqs", queueUrl: QUEUE, url: QUEUE },
+      ],
+      store: new MemoryWebhookDeliveryStore(),
+      transports: { sqs: transport },
+      now: () => nowMs,
+    });
+    await subject.enqueue({
+      id: "evt_sqs_rotation",
+      type: "transfer.minted",
+      createdAt: nowMs,
+      data: {},
+    });
+    await subject.dispatchDue();
+    const message = sent[0];
+    if (!message) throw new Error("nothing was sent to SQS");
+    return {
+      header:
+        message.MessageAttributes["x-parabola-signature"]?.StringValue ?? "",
+      keyId: message.MessageAttributes["x-parabola-key-id"]?.StringValue,
+      body: message.MessageBody,
+      t: Math.floor(nowMs / 1_000),
+    };
+  }
+
+  it("reports the id of the new secret and still verifies the old one during the overlap", async () => {
+    const endpoints = new WebhookEndpointManager(
+      new MemoryWebhookEndpointStore(),
+      { now: () => NOW_MS },
+    );
+    await endpoints.create(legacyEndpoint());
+    const rotated = await endpoints.rotate("orders", {
+      overlapMs: 60_000,
+      secret: NEW.value,
+      id: NEW.id,
+    });
+
+    const during = await sendThroughSqs(rotated, NOW_MS + 1_000);
+    expect(during.keyId).toBe(NEW.id);
+    for (const secret of [NEW.value, OLD.value]) {
+      expect(
+        verifyWebhookSignature({
+          secret,
+          header: during.header,
+          body: during.body,
+          now: during.t,
+        }),
+      ).toBe(true);
+    }
+
+    const after = await sendThroughSqs(rotated, NOW_MS + 60_000);
+    expect(after.keyId).toBe(NEW.id);
+    expect(
+      verifyWebhookSignature({
+        secret: OLD.value,
+        header: after.header,
+        body: after.body,
+        now: after.t,
+      }),
+    ).toBe(false);
   });
 });
