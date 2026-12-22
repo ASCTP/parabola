@@ -425,6 +425,8 @@ await api.listen();
 
 | Route | Method | Purpose |
 | --- | --- | --- |
+| `/events` | `GET` | Stream live `TransferWebhookEvent` phase updates via Server-Sent Events (`idempotencyKey`, `phase`, `route` filters and `Last-Event-ID` resumption) |
+| `/openapi.json` | `GET` | Read the OpenAPI 3.1 specification for the operations API |
 | `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
@@ -529,6 +531,9 @@ Each instrument is created once per metric name with its unit, description, and 
 | --- | --- | --- | --- | --- |
 | `parabola_api_requests_total` | counter | `{request}` | `method`, `route`, `status` | none |
 | `parabola_api_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000` |
+| `parabola_api_sse_connections_active` | gauge | `{connection}` | none | none |
+| `parabola_api_sse_connections_total` | counter | `{connection}` | `outcome` | none |
+| `parabola_api_sse_events_sent_total` | counter | `{event}` | `event_type` | none |
 | `parabola_store_requests_total` | counter | `{request}` | `method`, `route`, `status` | none |
 | `parabola_store_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000` |
 | `parabola_indexer_task_total` | counter | `{task}` | `task`, `status` | none |
@@ -735,6 +740,8 @@ This section collects what an integrator needs to know before running Parabola i
 - [ARCHITECTURE.md](ARCHITECTURE.md) and [docs/adr](docs/adr): the kernel and provider boundary, the durable operation surface, the provider conformance decision, the webhook delivery and endpoint management decisions, and the remote store and lease server decision.
 
 ## Development
+
+Bundle-size budgets and the browser-entry audit are documented in [docs/bundle-sizes.md](docs/bundle-sizes.md) and enforced by `pnpm check:bundles` in CI.
 
 ```bash
 pnpm install

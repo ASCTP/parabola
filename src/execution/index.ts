@@ -1,11 +1,14 @@
 export {
   TRANSFER_RECORD_SCHEMA_VERSION,
+  type TransferChangeListener,
+  type TransferChangeUnsubscribe,
   type TransferClaim,
   type TransferDurationQuery,
   type TransferLease,
   type TransferListQuery,
   type TransferMetadata,
   type TransferRecord,
+  type TransferRecordChange,
   type TransferStore,
 } from "./contracts.js";
 export {
@@ -23,9 +26,15 @@ export {
   type ExecuteTransferOptions,
   type ExecuteTransferOutcome,
 } from "./executor.js";
-export { FileTransferStore } from "./file-store.js";
+export {
+  FileTransferStore,
+  type FileTransferStoreOptions,
+} from "./file-store.js";
 export { MemoryTransferStore } from "./memory-store.js";
-export { RemoteTransferStore } from "./remote-store.js";
+export {
+  RemoteTransferStore,
+  type RemoteTransferStoreOptions,
+} from "./remote-store.js";
 export {
   RemoteStoreError,
   type RemoteStoreOptions,
