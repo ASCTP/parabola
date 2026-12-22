@@ -134,12 +134,39 @@ interface StoreHandlerContext {
   request: IncomingMessage;
   response: ServerResponse;
   options: StoreServerOptions;
+  readiness: ReadinessProbeRunner;
+  authGuard: BearerAuthGuard | undefined;
+  url: URL;
   params: Record<string, string>;
   maxBodyBytes: number;
   broadcaster?: StoreEventBroadcaster;
 }
 
 type StoreRouteHandler = (context: StoreHandlerContext) => Promise<void>;
+
+async function authorizeStoreRequest(
+  context: Pick<StoreHandlerContext, "request" | "response" | "authGuard">,
+): Promise<boolean> {
+  if (context.authGuard === undefined) {
+    return true;
+  }
+  const auth = await context.authGuard.verify(
+    clientAddressFor(context.request),
+    context.request.headers.authorization,
+  );
+  if (!auth.ok) {
+    sendAuthFailure(context.response, auth);
+    return false;
+  }
+  return true;
+}
+
+function requireInboxStore(options: StoreServerOptions): EventInboxStore {
+  if (!options.inboxStore) {
+    throw new HttpRequestError(501, "Event inbox store is not configured");
+  }
+  return options.inboxStore;
+}
 
 function statusFor(error: unknown): number {
   if (error instanceof HttpRequestError) {
@@ -181,22 +208,6 @@ function messageFor(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function routeFor(path: string): string {
-  if (
-    path === "/livez" ||
-    path === "/readyz" ||
-    path === "/metrics" ||
-    path === "/transfers/durations" ||
-    path === "/inbox"
-  ) {
-    return path;
-  }
-  if (/^\/inbox\/[^/]+$/.test(path)) {
-    return "/inbox/:eventId";
-  }
-  return metricRouteFor(STORE_ROUTE_TABLE, path);
-}
-
 function requestUrl(request: IncomingMessage): URL {
   try {
     return new URL(
@@ -212,13 +223,6 @@ function requestPath(request: IncomingMessage): string {
   return requestUrl(request).pathname;
 }
 
-function decodeSegment(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    throw new HttpRequestError(400, "Invalid path encoding");
-  }
-}
 function methodNotAllowed(response: ServerResponse): void {
   sendJson(response, 405, { error: "Method not allowed" });
 }
@@ -553,98 +557,34 @@ export const STORE_HANDLERS: Readonly<
     await cursorStore.delete(params.stream as string);
     sendNoContent(response);
   },
-};
-async function handle(
-  request: IncomingMessage,
-  response: ServerResponse,
-  options: StoreServerOptions,
-  broadcaster: StoreEventBroadcaster,
-  readiness: ReadinessProbeRunner,
-  authGuard: BearerAuthGuard | undefined,
-): Promise<void> {
-  const url = requestUrl(request);
-  const path = url.pathname;
-  const method = request.method ?? "GET";
-  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  const matched = matchRouteTable(STORE_ROUTE_TABLE, path, method);
-
-  if (matched.status === "matched" && !matched.route.authenticated) {
-    await STORE_HANDLERS[matched.route.operation.operationId]({
-      request,
-      response,
-      options,
-      params: decodeRouteParams(matched.params),
-      maxBodyBytes,
-      broadcaster,
-    });
-    return;
-  }
-  if (matched.status === "method_not_allowed" && !matched.authenticated) {
-    methodNotAllowed(response);
-    return;
-  }
-
-  if (path === "/livez") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
+  async getStoreLiveness({ response }) {
     await checkEventLoopLiveness();
     sendJson(response, 200, { status: "ok" });
-    return;
-  }
-
-  if (path === "/readyz") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
+  },
+  async getStoreReadiness({ response, readiness }) {
     const report = await readiness.run();
     sendJson(response, report.status === "ok" ? 200 : 503, report);
-    return;
-  }
-
-  if (path === "/metrics" && options.metricsPublic === true) {
-    const body = renderMetricsForScrape(options.metrics);
-    if (body !== undefined) {
-      if (request.method !== "GET") {
-        methodNotAllowed(response);
+  },
+  async getStoreMetrics({ request, response, options, authGuard }) {
+    if (options.metricsPublic !== true) {
+      const authorized = await authorizeStoreRequest({
+        request,
+        response,
+        authGuard,
+      });
+      if (!authorized) {
         return;
       }
-      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
-      response.end(body);
-      return;
     }
-  }
-  if (authGuard !== undefined) {
-    const auth = await authGuard.verify(
-      clientAddressFor(request),
-      request.headers.authorization,
-    );
-    if (!auth.ok) {
-      sendAuthFailure(response, auth);
-      return;
-    }
-  }
-
-  if (path === "/metrics") {
     const body = renderMetricsForScrape(options.metrics);
-    if (body !== undefined) {
-      if (request.method !== "GET") {
-        methodNotAllowed(response);
-        return;
-      }
-      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
-      response.end(body);
+    if (body === undefined) {
+      sendJson(response, 404, { error: "Not found" });
       return;
     }
-  }
-
-  if (path === "/transfers/durations") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
+    response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+    response.end(body);
+  },
+  async storeGetTransferDurations({ response, options, url }) {
     const from = url.searchParams.get("from");
     const to = url.searchParams.get("to");
     const network = url.searchParams.get("network");
@@ -683,69 +623,84 @@ async function handle(
       ? await options.transferStore.listRecentDurations(query)
       : extractRecentDurations(await options.transferStore.list(), query);
     sendJson(response, 200, { durationsMs });
+  },
+  async storeListInboxEvents({ response, options }) {
+    const inboxStore = requireInboxStore(options);
+    const events = await inboxStore.list();
+    sendJson(response, 200, {
+      events: events.map((entry) => serializeInboxEvent(entry)),
+    });
+  },
+  async storeGetInboxEvent({ response, options, params }) {
+    const inboxStore = requireInboxStore(options);
+    const eventId = params.eventId as string;
+    const entry = await inboxStore.get(eventId);
+    if (!entry) {
+      throw new InboxEventNotFoundError(eventId);
+    }
+    sendJson(response, 200, { event: serializeInboxEvent(entry) });
+  },
+  async storePutInboxEvent({
+    request,
+    response,
+    options,
+    params,
+    maxBodyBytes,
+  }) {
+    const inboxStore = requireInboxStore(options);
+    const eventId = params.eventId as string;
+    const entry = deserializeInboxEvent(
+      requireObject(await readJson(request, maxBodyBytes)),
+    );
+    if (entry.id !== eventId) {
+      throw new HttpRequestError(400, "id must match the request path");
+    }
+    const created = await inboxStore.put(entry);
+    sendJson(response, 200, { created });
+  },
+  async storeDeleteInboxEvent({ response, options, params }) {
+    const inboxStore = requireInboxStore(options);
+    await inboxStore.delete(params.eventId as string);
+    sendNoContent(response);
+  },
+};
+
+async function handle(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: StoreServerOptions,
+  broadcaster: StoreEventBroadcaster,
+  readiness: ReadinessProbeRunner,
+  authGuard: BearerAuthGuard | undefined,
+): Promise<void> {
+  const url = requestUrl(request);
+  const method = request.method ?? "GET";
+  const matched = matchRouteTable(STORE_ROUTE_TABLE, url.pathname, method);
+  const base = {
+    request,
+    response,
+    options,
+    readiness,
+    authGuard,
+    url,
+    maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+    broadcaster,
+  };
+
+  if (matched.status === "matched") {
+    if (matched.route.authenticated && !(await authorizeStoreRequest(base))) {
+      return;
+    }
+    await STORE_HANDLERS[matched.route.operation.operationId]({
+      ...base,
+      params: decodeRouteParams(matched.params),
+    });
     return;
   }
-
-  if (path === "/inbox") {
-    if (!options.inboxStore) {
-      sendJson(response, 501, {
-        error: "Event inbox store is not configured",
-      });
-      return;
-    }
-    if (request.method === "GET") {
-      const events = await options.inboxStore.list();
-      sendJson(response, 200, {
-        events: events.map((entry) => serializeInboxEvent(entry)),
-      });
-      return;
-    }
-    methodNotAllowed(response);
-    return;
-  }
-
-  const inboxMatch = /^\/inbox\/([^/]+)$/.exec(path);
-  if (inboxMatch) {
-    if (!options.inboxStore) {
-      sendJson(response, 501, {
-        error: "Event inbox store is not configured",
-      });
-      return;
-    }
-    const eventId = decodeSegment(inboxMatch[1] as string);
-
-    if (request.method === "GET") {
-      const entry = await options.inboxStore.get(eventId);
-      if (!entry) {
-        throw new InboxEventNotFoundError(eventId);
-      }
-      sendJson(response, 200, { event: serializeInboxEvent(entry) });
-      return;
-    }
-
-    if (request.method === "PUT") {
-      const entry = deserializeInboxEvent(
-        requireObject(await readJson(request, maxBodyBytes)),
-      );
-      if (entry.id !== eventId) {
-        throw new HttpRequestError(400, "id must match the request path");
-      }
-      const created = await options.inboxStore.put(entry);
-      sendJson(response, 200, { created });
-      return;
-    }
-
-    if (request.method === "DELETE") {
-      await options.inboxStore.delete(eventId);
-      sendNoContent(response);
-      return;
-    }
-
-    methodNotAllowed(response);
-    return;
-  }
-
   if (matched.status === "method_not_allowed") {
+    if (matched.authenticated && !(await authorizeStoreRequest(base))) {
+      return;
+    }
     if (matched.metricRoute === "/cursors/:stream" && !options.cursorStore) {
       sendJson(response, 501, { error: "Cursor store is not configured" });
       return;
@@ -753,19 +708,10 @@ async function handle(
     methodNotAllowed(response);
     return;
   }
-  if (matched.status === "not_found") {
-    sendJson(response, 404, { error: "Not found" });
+  if (!(await authorizeStoreRequest(base))) {
     return;
   }
-
-  await STORE_HANDLERS[matched.route.operation.operationId]({
-    request,
-    response,
-    options,
-    params: decodeRouteParams(matched.params),
-    maxBodyBytes,
-    broadcaster,
-  });
+  sendJson(response, 404, { error: "Not found" });
 }
 
 export { STORE_ROUTES };
@@ -799,7 +745,7 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
   const server = createServer((request, response) => {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
-    const route = routeFor(requestPath(request));
+    const route = metricRouteFor(STORE_ROUTE_TABLE, requestPath(request));
 
     const observe = () => {
       const status = response.statusCode;

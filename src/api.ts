@@ -183,12 +183,38 @@ interface ApiHandlerContext {
   response: ServerResponse;
   options: ApiServerOptions;
   runtime: ApiRuntime;
+  readiness: ReadinessProbeRunner;
+  authGuard: BearerAuthGuard | undefined;
   params: Record<string, string>;
   maxBodyBytes: number;
-  url?: URL;
+  url: URL;
   tokenBucket?: string;
   eventHub?: TransferEventHub;
   openApiDocument?: OpenApiDocument;
+}
+
+async function authorizeRequest(
+  context: Pick<ApiHandlerContext, "request" | "response" | "authGuard">,
+): Promise<string | undefined> {
+  if (context.authGuard === undefined) {
+    return "anonymous";
+  }
+  const auth = await context.authGuard.verify(
+    clientAddressFor(context.request),
+    context.request.headers.authorization,
+  );
+  if (!auth.ok) {
+    sendAuthFailure(context.response, auth);
+    return undefined;
+  }
+  return `token:${auth.tokenIndex}`;
+}
+
+function requireInboxStore(options: ApiServerOptions): EventInboxStore {
+  if (!options.inboxStore) {
+    throw new HttpRequestError(501, "Event inbox store is not configured");
+  }
+  return options.inboxStore;
 }
 
 type ApiRouteHandler = (context: ApiHandlerContext) => Promise<void>;
@@ -236,24 +262,6 @@ function methodNotAllowed(response: ServerResponse): void {
   sendJson(response, 405, { error: "Method not allowed" });
 }
 
-function routeFor(path: string): string {
-  if (
-    path === "/livez" ||
-    path === "/readyz" ||
-    path === "/metrics" ||
-    path === "/inbox" ||
-    path === "/simulate"
-  ) {
-    return path;
-  }
-  if (/^\/inbox\/[^/]+$/.test(path)) {
-    return "/inbox/:eventId";
-  }
-  if (/^\/inbox\/[^/]+\/attach$/.test(path)) {
-    return "/inbox/:eventId/attach";
-  }
-  return metricRouteFor(API_ROUTE_TABLE, path);
-}
 function requiredQueryString(params: URLSearchParams, name: string): string {
   const value = params.get(name);
   if (value === null || value.trim() === "") {
@@ -501,6 +509,95 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
         : await runtime.syncStellarMints(syncOptions);
     sendJson(response, 200, { result });
   },
+  async getApiLiveness({ response }) {
+    await checkEventLoopLiveness();
+    sendJson(response, 200, { status: "ok" });
+  },
+  async getApiReadiness({ response, readiness }) {
+    const report = await readiness.run();
+    sendJson(response, report.status === "ok" ? 200 : 503, report);
+  },
+  async getApiMetrics({ request, response, options, authGuard }) {
+    if (options.metricsPublic !== true) {
+      const bucket = await authorizeRequest({ request, response, authGuard });
+      if (bucket === undefined) {
+        return;
+      }
+    }
+    const body = renderMetricsForScrape(options.metrics);
+    if (body === undefined) {
+      sendJson(response, 404, { error: "Not found" });
+      return;
+    }
+    response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+    response.end(body);
+  },
+  async getApiOperatorConsole({ response, options }) {
+    if (!options.console) {
+      sendJson(response, 404, { error: "Not found" });
+      return;
+    }
+    const html = renderOperatorConsoleHtml();
+    response.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "content-length": Buffer.byteLength(html),
+      "content-security-policy": CONSOLE_CSP_HEADER,
+      "x-content-type-options": "nosniff",
+    });
+    response.end(html);
+  },
+  async simulateTransfer({ response, options, runtime, url }) {
+    const simulateParams = parseSimulateQuery(url.searchParams);
+    const simulate =
+      runtime.simulateTransfer ??
+      createSettlementRuntime(options.store).simulateTransfer;
+    const report = await simulate(simulateParams);
+    sendJson(response, 200, report);
+  },
+  async listInboxEvents({ response, options }) {
+    const inboxStore = requireInboxStore(options);
+    const events = await inboxStore.list();
+    sendJson(response, 200, {
+      events: events.map((entry) => serializeInboxEvent(entry)),
+    });
+  },
+  async getInboxEvent({ response, options, params }) {
+    const inboxStore = requireInboxStore(options);
+    const eventId = params.eventId as string;
+    const entry = await inboxStore.get(eventId);
+    if (!entry) {
+      throw new InboxEventNotFoundError(eventId);
+    }
+    sendJson(response, 200, { event: serializeInboxEvent(entry) });
+  },
+  async attachInboxEventToTransfer({
+    request,
+    response,
+    options,
+    authGuard,
+    params,
+    maxBodyBytes,
+  }) {
+    const inboxStore = requireInboxStore(options);
+    if (authGuard === undefined) {
+      sendJson(response, 403, {
+        error: "Inbox attach requires bearer token authentication",
+      });
+      return;
+    }
+    const body = requireObject(await readJson(request, maxBodyBytes));
+    const idempotencyKey = requiredString(body, "idempotencyKey");
+    const attached = await attachInboxEvent({
+      store: options.store,
+      inboxStore,
+      eventId: params.eventId as string,
+      idempotencyKey,
+    });
+    sendJson(response, 200, {
+      event: serializeInboxEvent(attached.event),
+      outcome: attached.outcome,
+    });
+  },
 };
 
 async function handle(
@@ -517,212 +614,46 @@ async function handle(
     request.url ?? "/",
     `http://${request.headers.host ?? "localhost"}`,
   );
-  const path = url.pathname;
   const method = request.method ?? "GET";
-  const matched = matchRouteTable(API_ROUTE_TABLE, path, method);
-
-  if (matched.status === "matched" && !matched.route.authenticated) {
-    await API_HANDLERS[matched.route.operation.operationId]({
-      request,
-      response,
-      options,
-      runtime,
-      params: decodeRouteParams(matched.params),
-      maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
-      url,
-      eventHub,
-      openApiDocument,
-    });
-    return;
-  }
-  if (matched.status === "method_not_allowed" && !matched.authenticated) {
-    methodNotAllowed(response);
-    return;
-  }
-
-  if (path === "/console" || path === "/console/") {
-    if (!options.console) {
-      sendJson(response, 404, { error: "Not found" });
-      return;
-    }
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const html = renderOperatorConsoleHtml();
-    response.writeHead(200, {
-      "content-type": "text/html; charset=utf-8",
-      "content-length": Buffer.byteLength(html),
-      "content-security-policy": CONSOLE_CSP_HEADER,
-      "x-content-type-options": "nosniff",
-    });
-    response.end(html);
-    return;
-  }
-
-  if (path === "/livez") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    await checkEventLoopLiveness();
-    sendJson(response, 200, { status: "ok" });
-    return;
-  }
-
-  if (path === "/readyz") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const report = await readiness.run();
-    sendJson(response, report.status === "ok" ? 200 : 503, report);
-    return;
-  }
-
-  if (path === "/metrics" && options.metricsPublic === true) {
-    const body = renderMetricsForScrape(options.metrics);
-    if (body !== undefined) {
-      if (request.method !== "GET") {
-        methodNotAllowed(response);
-        return;
-      }
-      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
-      response.end(body);
-      return;
-    }
-  }
-
-  let tokenBucket = "anonymous";
-  if (authGuard !== undefined) {
-    const auth = await authGuard.verify(
-      clientAddressFor(request),
-      request.headers.authorization,
-    );
-    if (!auth.ok) {
-      sendAuthFailure(response, auth);
-      return;
-    }
-    tokenBucket = `token:${auth.tokenIndex}`;
-  }
-
-  if (path === "/metrics") {
-    const body = renderMetricsForScrape(options.metrics);
-    if (body !== undefined) {
-      if (request.method !== "GET") {
-        methodNotAllowed(response);
-        return;
-      }
-      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
-      response.end(body);
-      return;
-    }
-  }
-
-  if (path === "/simulate") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const simulateParams = parseSimulateQuery(url.searchParams);
-    const simulate =
-      runtime.simulateTransfer ??
-      createSettlementRuntime(options.store).simulateTransfer;
-    const report = await simulate(simulateParams);
-    sendJson(response, 200, report);
-    return;
-  }
-
-  if (path === "/inbox") {
-    if (!options.inboxStore) {
-      sendJson(response, 501, { error: "Event inbox store is not configured" });
-      return;
-    }
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const events = await options.inboxStore.list();
-    sendJson(response, 200, {
-      events: events.map((entry) => serializeInboxEvent(entry)),
-    });
-    return;
-  }
-
-  const inboxAttachMatch = /^\/inbox\/([^/]+)\/attach$/.exec(path);
-  if (inboxAttachMatch) {
-    if (!options.inboxStore) {
-      sendJson(response, 501, { error: "Event inbox store is not configured" });
-      return;
-    }
-    if (request.method !== "POST") {
-      methodNotAllowed(response);
-      return;
-    }
-    if (authGuard === undefined) {
-      sendJson(response, 403, {
-        error: "Inbox attach requires bearer token authentication",
-      });
-      return;
-    }
-    const eventId = decodeURIComponent(inboxAttachMatch[1] as string);
-    const body = requireObject(
-      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
-    );
-    const idempotencyKey = requiredString(body, "idempotencyKey");
-    const attached = await attachInboxEvent({
-      store: options.store,
-      inboxStore: options.inboxStore,
-      eventId,
-      idempotencyKey,
-    });
-    sendJson(response, 200, {
-      event: serializeInboxEvent(attached.event),
-      outcome: attached.outcome,
-    });
-    return;
-  }
-
-  const inboxMatch = /^\/inbox\/([^/]+)$/.exec(path);
-  if (inboxMatch) {
-    if (!options.inboxStore) {
-      sendJson(response, 501, { error: "Event inbox store is not configured" });
-      return;
-    }
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const eventId = decodeURIComponent(inboxMatch[1] as string);
-    const entry = await options.inboxStore.get(eventId);
-    if (!entry) {
-      throw new InboxEventNotFoundError(eventId);
-    }
-    sendJson(response, 200, { event: serializeInboxEvent(entry) });
-    return;
-  }
-
-  if (matched.status === "method_not_allowed") {
-    methodNotAllowed(response);
-    return;
-  }
-  if (matched.status === "not_found") {
-    sendJson(response, 404, { error: "Not found" });
-    return;
-  }
-
-  await API_HANDLERS[matched.route.operation.operationId]({
+  const matched = matchRouteTable(API_ROUTE_TABLE, url.pathname, method);
+  const base = {
     request,
     response,
     options,
     runtime,
-    params: decodeRouteParams(matched.params),
-    maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+    readiness,
+    authGuard,
     url,
-    tokenBucket,
     eventHub,
     openApiDocument,
-  });
+    maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+  };
+
+  if (matched.status === "matched") {
+    const tokenBucket = matched.route.authenticated
+      ? await authorizeRequest(base)
+      : "anonymous";
+    if (tokenBucket === undefined) {
+      return;
+    }
+    await API_HANDLERS[matched.route.operation.operationId]({
+      ...base,
+      params: decodeRouteParams(matched.params),
+      tokenBucket,
+    });
+    return;
+  }
+  if (matched.status === "method_not_allowed") {
+    if (matched.authenticated && (await authorizeRequest(base)) === undefined) {
+      return;
+    }
+    methodNotAllowed(response);
+    return;
+  }
+  if ((await authorizeRequest(base)) === undefined) {
+    return;
+  }
+  sendJson(response, 404, { error: "Not found" });
 }
 
 export {
@@ -813,7 +744,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
   const server = createServer((request, response) => {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
-    const route = routeFor(requestPath(request));
+    const route = metricRouteFor(API_ROUTE_TABLE, requestPath(request));
 
     const observe = () => {
       const status = response.statusCode;

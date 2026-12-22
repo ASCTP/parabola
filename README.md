@@ -421,12 +421,18 @@ const api = createApiServer({
 await api.listen();
 ```
 
-`GET /health` is unauthenticated and returns `{ "status": "ok" }`. `GET /openapi.json` is unauthenticated on both the operations API and the store server, and returns the OpenAPI 3.1.0 description generated from that server's request and response schemas. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
+`GET /health` is unauthenticated and returns `{ "status": "ok" }`. `GET /livez` and `GET /readyz` are unauthenticated probes. `GET /openapi.json` is unauthenticated on both the operations API and the store server, and returns the OpenAPI 3.1.0 description generated from that server's request and response schemas. `GET /metrics` requires `Authorization: Bearer <token>` unless `metricsPublic` is set. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
 
 | Route | Method | Purpose |
 | --- | --- | --- |
 | `/events` | `GET` | Stream live `TransferWebhookEvent` phase updates via Server-Sent Events (`idempotencyKey`, `phase`, `route` filters and `Last-Event-ID` resumption) |
 | `/openapi.json` | `GET` | Read the OpenAPI 3.1.0 description of the HTTP API |
+| `/livez` | `GET` | Event loop liveness probe |
+| `/readyz` | `GET` | Dependency readiness probe (`503` when a required check fails) |
+| `/metrics` | `GET` | Prometheus text exposition |
+| `/inbox` | `GET` | List chain events held for reconciliation (requires an inbox store) |
+| `/inbox/:eventId` | `GET` | Read one held chain event |
+| `/inbox/:eventId/attach` | `POST` | Attach a held chain event to a transfer by `idempotencyKey` (requires bearer token authentication) |
 | `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |

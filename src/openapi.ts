@@ -265,6 +265,124 @@ const transferDetailResponseSchema = objectSchema(
   { description: "Single transfer record response." },
 );
 
+const readinessCheckSchema = objectSchema(
+  {
+    name: requiredField(nonEmptyStringSchema("Readiness check name.")),
+    ok: requiredField(booleanSchema("Whether the check passed.")),
+    required: requiredField(
+      booleanSchema("Whether a failure marks the service not ready."),
+    ),
+    durationMs: requiredField(numberSchema("Check duration in milliseconds.")),
+    reason: optionalField(
+      stringSchema("Failure reason when the check did not pass."),
+    ),
+  },
+  { description: "Outcome of one readiness check." },
+);
+
+const readinessReportSchema = objectSchema(
+  {
+    status: requiredField(
+      literalEnumSchema(["ok", "not_ready"] as const, "Overall readiness."),
+    ),
+    checks: requiredField(
+      arraySchema(
+        refSchema("ReadinessCheck", readinessCheckSchema),
+        "Outcome of each readiness check.",
+      ),
+    ),
+  },
+  { description: "Readiness probe report." },
+);
+
+const inboxEventSchema = objectSchema(
+  {
+    id: requiredField(nonEmptyStringSchema("Inbox event identifier.")),
+    chain: requiredField(refSchema("ChainId", chainIdSchema)),
+    kind: requiredField(
+      literalEnumSchema(["burn", "mint"] as const, "Chain event kind."),
+    ),
+    network: requiredField(refSchema("Network", networkSchema)),
+    position: requiredField(
+      decimalBigIntStringSchema("Block number or ledger sequence."),
+    ),
+    transactionHash: requiredField(stringSchema("Source transaction hash.")),
+    reason: requiredField(
+      literalEnumSchema(
+        ["unmatched", "ambiguous"] as const,
+        "Why the event is held for reconciliation.",
+      ),
+    ),
+    event: requiredField(anyObjectSchema("Decoded chain event payload.")),
+    createdAt: requiredField(
+      nonNegativeIntegerSchema("Creation epoch timestamp in milliseconds."),
+    ),
+    updatedAt: requiredField(
+      nonNegativeIntegerSchema("Last update epoch timestamp in milliseconds."),
+    ),
+  },
+  { description: "Chain event held for reconciliation in the event inbox." },
+);
+
+const inboxListResponseSchema = objectSchema(
+  {
+    events: requiredField(
+      arraySchema(
+        refSchema("InboxEvent", inboxEventSchema),
+        "Held chain events.",
+      ),
+    ),
+  },
+  { description: "List of held chain events." },
+);
+
+const inboxEventResponseSchema = objectSchema(
+  {
+    event: requiredField(refSchema("InboxEvent", inboxEventSchema)),
+  },
+  { description: "Single held chain event." },
+);
+
+const inboxAttachRequestSchema = objectSchema(
+  {
+    idempotencyKey: requiredField(
+      nonEmptyStringSchema("Transfer idempotency key to attach the event to."),
+    ),
+  },
+  { description: "Payload attaching a held event to a transfer." },
+);
+
+const inboxAttachResponseSchema = objectSchema(
+  {
+    event: requiredField(refSchema("InboxEvent", inboxEventSchema)),
+    outcome: requiredField(
+      anyObjectSchema("Reconciliation outcome for the attached transfer."),
+    ),
+  },
+  { description: "Result of attaching a held event to a transfer." },
+);
+
+const inboxPutResponseSchema = objectSchema(
+  {
+    created: requiredField(
+      booleanSchema("True if created; false if the event already existed."),
+    ),
+  },
+  { description: "Result of persisting a held chain event." },
+);
+
+const transferDurationsResponseSchema = objectSchema(
+  {
+    durationsMs: requiredField(
+      arraySchema(
+        numberSchema("Observed transfer duration in milliseconds."),
+        "Recent completed transfer durations.",
+      ),
+    ),
+  },
+  { description: "Recent completed transfer durations." },
+);
+
 export const reconcileRequestSchema = objectSchema(
   {
     burnTxHash: optionalField(nonEmptyStringSchema("Burn transaction hash.")),
@@ -566,6 +684,7 @@ function commonErrorResponses(
   const descriptions: Record<number, string> = {
     400: "Invalid request parameters or JSON body.",
     401: "Missing or invalid bearer token.",
+    403: "Request requires bearer token authentication to be configured.",
     404: "Requested resource was not found.",
     405: "HTTP method is not allowed for this route.",
     409: "Conflict with existing transfer, lease, or cursor state.",
@@ -607,7 +726,19 @@ const SHARED_SCHEMAS: Record<string, Schema<unknown>> = {
   TransferRecord: transferRecordSchema,
   TransferListResponse: transferListResponseSchema,
   TransferDetailResponse: transferDetailResponseSchema,
+  TransferDurationsResponse: transferDurationsResponseSchema,
   IndexerCursor: indexerCursorSchema,
+  ReadinessCheck: readinessCheckSchema,
+  ReadinessReport: readinessReportSchema,
+  InboxEvent: inboxEventSchema,
+  InboxListResponse: inboxListResponseSchema,
+  InboxEventResponse: inboxEventResponseSchema,
+  InboxAttachRequest: inboxAttachRequestSchema,
+  InboxAttachResponse: inboxAttachResponseSchema,
+  InboxPutResponse: inboxPutResponseSchema,
+  SimulateTransferReport: anyObjectSchema(
+    "Pre-flight transfer simulation report with per-check outcomes.",
+  ),
 };
 
 const TRANSFER_WEBHOOK_EVENT_TYPES = [
@@ -694,22 +825,54 @@ const STREAM_PARAM = pathParam(
   "URL-encoded indexer cursor stream name.",
 );
 
+const INBOX_EVENT_ID_PARAM = pathParam(
+  "eventId",
+  nonEmptyStringSchema().toJsonSchema(),
+  "URL-encoded inbox event identifier.",
+);
+
+const METRICS_SECURITY: Array<Record<string, string[]>> = [
+  {},
+  { bearerAuth: [] },
+];
+
+function queryParam(
+  name: string,
+  required: boolean,
+  schema: JsonSchema,
+  description: string,
+): OpenApiParameter {
+  return { name, in: "query", required, description, schema };
+}
+
 export type ApiOperationId =
   | "getApiHealth"
+  | "getApiLiveness"
+  | "getApiReadiness"
+  | "getApiMetrics"
+  | "getApiOperatorConsole"
   | "getApiOpenApiDocument"
   | "streamTransferEvents"
+  | "simulateTransfer"
   | "listTransfers"
   | "getTransfer"
   | "reconcileTransfer"
   | "indexArcRange"
   | "indexStellarRange"
   | "syncArcCursor"
-  | "syncStellarCursor";
+  | "syncStellarCursor"
+  | "listInboxEvents"
+  | "getInboxEvent"
+  | "attachInboxEventToTransfer";
 
 export type StoreOperationId =
   | "getStoreHealth"
+  | "getStoreLiveness"
+  | "getStoreReadiness"
+  | "getStoreMetrics"
   | "getStoreOpenApiDocument"
   | "storeStreamTransferEvents"
+  | "storeGetTransferDurations"
   | "storeListTransfers"
   | "storeCreateTransfer"
   | "storeGetTransfer"
@@ -720,7 +883,11 @@ export type StoreOperationId =
   | "storeReleaseTransferLease"
   | "storeGetCursor"
   | "storePutCursor"
-  | "storeDeleteCursor";
+  | "storeDeleteCursor"
+  | "storeListInboxEvents"
+  | "storeGetInboxEvent"
+  | "storePutInboxEvent"
+  | "storeDeleteInboxEvent";
 
 export const API_ROUTE_TABLE: readonly RouteSpec<ApiOperationId>[] = [
   {
@@ -989,9 +1156,365 @@ export const API_ROUTE_TABLE: readonly RouteSpec<ApiOperationId>[] = [
       },
     },
   },
+  {
+    method: "GET",
+    path: "/livez",
+    metricRoute: "/livez",
+    pattern: /^\/livez$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getApiLiveness",
+      summary: "Check API event loop liveness",
+      tags: ["System"],
+      responses: {
+        "200": {
+          description: "Event loop is responsive.",
+          content: jsonContent("HealthResponse"),
+        },
+        ...commonErrorResponses([405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/readyz",
+    metricRoute: "/readyz",
+    pattern: /^\/readyz$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getApiReadiness",
+      summary: "Check API dependency readiness",
+      tags: ["System"],
+      responses: {
+        "200": {
+          description: "All required readiness checks passed.",
+          content: jsonContent("ReadinessReport"),
+        },
+        "503": {
+          description: "A required readiness check failed or timed out.",
+          content: jsonContent("ReadinessReport"),
+        },
+        ...commonErrorResponses([405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/metrics",
+    metricRoute: "/metrics",
+    pattern: /^\/metrics$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getApiMetrics",
+      summary: "Export Prometheus metrics",
+      description:
+        "Requires a bearer token unless the server is configured with metricsPublic.",
+      tags: ["System"],
+      security: METRICS_SECURITY,
+      responses: {
+        "200": {
+          description: "Prometheus text exposition.",
+          content: { "text/plain": { schema: { type: "string" } } },
+        },
+        ...commonErrorResponses([401, 404, 405, 429]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/console",
+    metricRoute: "/console",
+    pattern: /^\/console\/?$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getApiOperatorConsole",
+      summary: "Serve the read-only operator console",
+      description:
+        "Returns 404 unless the server is configured with console enabled.",
+      tags: ["System"],
+      responses: {
+        "200": {
+          description: "Operator console HTML page.",
+          content: { "text/html": { schema: { type: "string" } } },
+        },
+        ...commonErrorResponses([404, 405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/simulate",
+    metricRoute: "/simulate",
+    pattern: /^\/simulate$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "simulateTransfer",
+      summary: "Run a pre-flight transfer simulation",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      parameters: [
+        queryParam("from", true, chainIdSchema.toJsonSchema(), "Source chain."),
+        queryParam(
+          "to",
+          true,
+          chainIdSchema.toJsonSchema(),
+          "Destination chain.",
+        ),
+        queryParam(
+          "amount",
+          true,
+          stringSchema().toJsonSchema(),
+          "Transfer amount in whole USDC.",
+        ),
+        queryParam(
+          "recipient",
+          true,
+          stringSchema().toJsonSchema(),
+          "Destination-chain recipient address.",
+        ),
+        queryParam(
+          "speed",
+          false,
+          transferModeSchema.toJsonSchema(),
+          "Transfer speed. Defaults to standard.",
+        ),
+        queryParam(
+          "network",
+          false,
+          networkSchema.toJsonSchema(),
+          "Target network. Defaults to mainnet.",
+        ),
+        queryParam(
+          "maxWait",
+          false,
+          stringSchema().toJsonSchema(),
+          "Maximum acceptable wait, as a non-negative integer.",
+        ),
+        queryParam(
+          "maxFee",
+          false,
+          stringSchema().toJsonSchema(),
+          "Maximum acceptable fee.",
+        ),
+        queryParam(
+          "sourceAddress",
+          false,
+          stringSchema().toJsonSchema(),
+          "Source-chain address submitting the burn.",
+        ),
+      ],
+      responses: {
+        "200": {
+          description: "Pre-flight simulation report.",
+          content: jsonContent("SimulateTransferReport"),
+        },
+        ...commonErrorResponses([400, 401, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/inbox",
+    metricRoute: "/inbox",
+    pattern: /^\/inbox$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "listInboxEvents",
+      summary: "List held chain events awaiting reconciliation",
+      tags: ["Inbox"],
+      security: BEARER_SECURITY,
+      responses: {
+        "200": {
+          description: "Held chain events.",
+          content: jsonContent("InboxListResponse"),
+        },
+        "501": errorResponse(
+          "Event inbox store is not configured on this server.",
+        ),
+        ...commonErrorResponses([401, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/inbox/{eventId}",
+    metricRoute: "/inbox/:eventId",
+    pattern: /^\/inbox\/([^/]+)$/,
+    paramNames: ["eventId"],
+    authenticated: true,
+    operation: {
+      operationId: "getInboxEvent",
+      summary: "Fetch a held chain event by identifier",
+      tags: ["Inbox"],
+      security: BEARER_SECURITY,
+      parameters: [INBOX_EVENT_ID_PARAM],
+      responses: {
+        "200": {
+          description: "Requested held chain event.",
+          content: jsonContent("InboxEventResponse"),
+        },
+        "501": errorResponse(
+          "Event inbox store is not configured on this server.",
+        ),
+        ...commonErrorResponses([401, 404, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "POST",
+    path: "/inbox/{eventId}/attach",
+    metricRoute: "/inbox/:eventId/attach",
+    pattern: /^\/inbox\/([^/]+)\/attach$/,
+    paramNames: ["eventId"],
+    authenticated: true,
+    operation: {
+      operationId: "attachInboxEventToTransfer",
+      summary: "Attach a held chain event to a transfer",
+      description:
+        "Returns 403 unless the server is configured with a bearer token.",
+      tags: ["Inbox"],
+      security: BEARER_SECURITY,
+      parameters: [INBOX_EVENT_ID_PARAM],
+      requestBody: requestBody(
+        "InboxAttachRequest",
+        "Transfer to attach the held event to.",
+      ),
+      responses: {
+        "200": {
+          description: "Held event attached to the transfer.",
+          content: jsonContent("InboxAttachResponse"),
+        },
+        "501": errorResponse(
+          "Event inbox store is not configured on this server.",
+        ),
+        ...commonErrorResponses([400, 401, 403, 404, 405, 409, 413, 415, 500]),
+      },
+    },
+  },
 ];
 
 export const STORE_ROUTE_TABLE: readonly RouteSpec<StoreOperationId>[] = [
+  {
+    method: "GET",
+    path: "/livez",
+    metricRoute: "/livez",
+    pattern: /^\/livez$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getStoreLiveness",
+      summary: "Check store server event loop liveness",
+      tags: ["System"],
+      responses: {
+        "200": {
+          description: "Event loop is responsive.",
+          content: jsonContent("HealthResponse"),
+        },
+        ...commonErrorResponses([405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/readyz",
+    metricRoute: "/readyz",
+    pattern: /^\/readyz$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getStoreReadiness",
+      summary: "Check store server dependency readiness",
+      tags: ["System"],
+      responses: {
+        "200": {
+          description: "All required readiness checks passed.",
+          content: jsonContent("ReadinessReport"),
+        },
+        "503": {
+          description: "A required readiness check failed or timed out.",
+          content: jsonContent("ReadinessReport"),
+        },
+        ...commonErrorResponses([405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/metrics",
+    metricRoute: "/metrics",
+    pattern: /^\/metrics$/,
+    paramNames: [],
+    authenticated: false,
+    operation: {
+      operationId: "getStoreMetrics",
+      summary: "Export Prometheus metrics",
+      description:
+        "Requires a bearer token unless the server is configured with metricsPublic.",
+      tags: ["System"],
+      security: METRICS_SECURITY,
+      responses: {
+        "200": {
+          description: "Prometheus text exposition.",
+          content: { "text/plain": { schema: { type: "string" } } },
+        },
+        ...commonErrorResponses([401, 404, 405, 429]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/transfers/durations",
+    metricRoute: "/transfers/durations",
+    pattern: /^\/transfers\/durations$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "storeGetTransferDurations",
+      summary: "List recent completed transfer durations",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      parameters: [
+        queryParam("from", true, chainIdSchema.toJsonSchema(), "Source chain."),
+        queryParam(
+          "to",
+          true,
+          chainIdSchema.toJsonSchema(),
+          "Destination chain.",
+        ),
+        queryParam(
+          "network",
+          true,
+          networkSchema.toJsonSchema(),
+          "Target network.",
+        ),
+        queryParam(
+          "speed",
+          true,
+          transferModeSchema.toJsonSchema(),
+          "Transfer speed.",
+        ),
+        queryParam(
+          "limit",
+          false,
+          stringSchema().toJsonSchema(),
+          "Maximum number of durations to return, as a positive integer.",
+        ),
+      ],
+      responses: {
+        "200": {
+          description: "Recent completed transfer durations.",
+          content: jsonContent("TransferDurationsResponse"),
+        },
+        ...commonErrorResponses([400, 401, 405, 500]),
+      },
+    },
+  },
   {
     method: "GET",
     path: "/health",
@@ -1310,6 +1833,108 @@ export const STORE_ROUTE_TABLE: readonly RouteSpec<StoreOperationId>[] = [
           description: "Indexer cursor deleted.",
         },
         ...commonErrorResponses([400, 401, 405, 500, 501]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/inbox",
+    metricRoute: "/inbox",
+    pattern: /^\/inbox$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "storeListInboxEvents",
+      summary: "List held chain events awaiting reconciliation",
+      tags: ["Inbox"],
+      security: BEARER_SECURITY,
+      responses: {
+        "200": {
+          description: "Held chain events.",
+          content: jsonContent("InboxListResponse"),
+        },
+        "501": errorResponse(
+          "Event inbox store is not configured on this server.",
+        ),
+        ...commonErrorResponses([401, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/inbox/{eventId}",
+    metricRoute: "/inbox/:eventId",
+    pattern: /^\/inbox\/([^/]+)$/,
+    paramNames: ["eventId"],
+    authenticated: true,
+    operation: {
+      operationId: "storeGetInboxEvent",
+      summary: "Fetch a held chain event by identifier",
+      tags: ["Inbox"],
+      security: BEARER_SECURITY,
+      parameters: [INBOX_EVENT_ID_PARAM],
+      responses: {
+        "200": {
+          description: "Requested held chain event.",
+          content: jsonContent("InboxEventResponse"),
+        },
+        "501": errorResponse(
+          "Event inbox store is not configured on this server.",
+        ),
+        ...commonErrorResponses([401, 404, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "PUT",
+    path: "/inbox/{eventId}",
+    metricRoute: "/inbox/:eventId",
+    pattern: /^\/inbox\/([^/]+)$/,
+    paramNames: ["eventId"],
+    authenticated: true,
+    operation: {
+      operationId: "storePutInboxEvent",
+      summary: "Create or replace a held chain event",
+      tags: ["Inbox"],
+      security: BEARER_SECURITY,
+      parameters: [INBOX_EVENT_ID_PARAM],
+      requestBody: requestBody(
+        "InboxEvent",
+        "Held chain event whose id matches the request path.",
+      ),
+      responses: {
+        "200": {
+          description: "Held chain event persisted.",
+          content: jsonContent("InboxPutResponse"),
+        },
+        "501": errorResponse(
+          "Event inbox store is not configured on this server.",
+        ),
+        ...commonErrorResponses([400, 401, 405, 413, 415, 500]),
+      },
+    },
+  },
+  {
+    method: "DELETE",
+    path: "/inbox/{eventId}",
+    metricRoute: "/inbox/:eventId",
+    pattern: /^\/inbox\/([^/]+)$/,
+    paramNames: ["eventId"],
+    authenticated: true,
+    operation: {
+      operationId: "storeDeleteInboxEvent",
+      summary: "Delete a held chain event",
+      tags: ["Inbox"],
+      security: BEARER_SECURITY,
+      parameters: [INBOX_EVENT_ID_PARAM],
+      responses: {
+        "204": {
+          description: "Held chain event deleted.",
+        },
+        "501": errorResponse(
+          "Event inbox store is not configured on this server.",
+        ),
+        ...commonErrorResponses([401, 405, 500]),
       },
     },
   },
