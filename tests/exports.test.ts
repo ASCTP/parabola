@@ -34,6 +34,9 @@ describe("package subpath exports", () => {
     expect(indexer.indexStellarMints).toBeTypeOf("function");
     expect(indexer.syncArcBurns).toBeTypeOf("function");
     expect(indexer.syncStellarBurns).toBeTypeOf("function");
+    expect(indexer.watchArcBurns).toBeTypeOf("function");
+    expect(indexer.watchArcMints).toBeTypeOf("function");
+    expect(indexer.createArcWebSocketTransport).toBeTypeOf("function");
     expect(indexer.MemoryIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.FileIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteIndexerCursorStore).toBeTypeOf("function");
@@ -51,6 +54,7 @@ describe("package subpath exports", () => {
 
   it("exposes the API and store server surface", () => {
     expect(api.createApiServer).toBeTypeOf("function");
+    expect(api.createApiOpenApiDocument).toBeTypeOf("function");
     expect(api.createStoreServer).toBeTypeOf("function");
     expect(api.getIndexerStatus).toBeTypeOf("function");
     expect(api.BearerAuthGuard).toBeTypeOf("function");

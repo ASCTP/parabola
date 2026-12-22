@@ -363,7 +363,7 @@ await runtime.syncArcBurns({
 });
 ```
 
-`execute()` claims a lease, persists each kernel progress boundary, and replays a completed record for a repeated key. `reconcile()` applies externally observed burn, attestation, or mint evidence without chain I/O. `syncArcBurns()`, `syncArcMints()`, `syncStellarBurns()`, and `syncStellarMints()` advance durable cursors, verify canonical hashes, and scan only the uncovered range.
+`execute()` claims a lease, persists each kernel progress boundary, and replays a completed record for a repeated key. `reconcile()` applies externally observed burn, attestation, or mint evidence without chain I/O. `syncArcBurns()`, `syncArcMints()`, `syncStellarBurns()`, and `syncStellarMints()` advance durable cursors, verify canonical hashes, and scan only the uncovered range. `watchArcBurns()` and `watchArcMints()` subscribe to Arc `DepositForBurn` and `MessageReceived` logs over WebSocket, backfill missed ranges on reconnect with exponential backoff, suppress duplicates, and fall back to range polling on mainnet when no `wsUrl` is supplied. `createIndexerWorker()` also accepts per-stream `"poll" | "stream"` modes (`arc.mode`, `arc.burns`, `arc.mints`, `arc.wsUrl`).
 
 `TransferParams` accepts optional `metadata` and `tags` for the durable runtime. Metadata is limited to 32 entries with keys of 1-64 characters from `A-Za-z0-9._-` and values of up to 256 printable ASCII characters. Tags are limited to 32 unique values of 1-64 characters from `A-Za-z0-9._:/-`. Values that look like private keys or secrets (Stellar secret seeds, PEM private key blocks, secret/token assignments, API keys, JWTs) are rejected with `InvalidTransferMetadataError` before the store is touched. Metadata is stored in the transfer store and sent to webhook receivers, never placed on chain. New records carry `schemaVersion: 2`; legacy plain JSON records are upgraded on read by `migrateTransferRecord()`. `store.list({ metadata, tags, search })` filters records, and `GET /transfers` accepts the same filters as `metadata.<key>=<value>`, repeated `tag=<tag>`, and `q=<search>`. The CLI exposes them as `parabola list --metadata key=value --tag label --search text`, and `--json` output includes metadata and tags.
 
@@ -425,6 +425,8 @@ await api.listen();
 
 | Route | Method | Purpose |
 | --- | --- | --- |
+| `/events` | `GET` | Stream live `TransferWebhookEvent` phase updates via Server-Sent Events (`idempotencyKey`, `phase`, `route` filters and `Last-Event-ID` resumption) |
+| `/openapi.json` | `GET` | Read the OpenAPI 3.1 specification for the operations API |
 | `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
@@ -529,12 +531,18 @@ Each instrument is created once per metric name with its unit, description, and 
 | --- | --- | --- | --- | --- |
 | `parabola_api_requests_total` | counter | `{request}` | `method`, `route`, `status` | none |
 | `parabola_api_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000` |
+| `parabola_api_sse_connections_active` | gauge | `{connection}` | none | none |
+| `parabola_api_sse_connections_total` | counter | `{connection}` | `outcome` | none |
+| `parabola_api_sse_events_sent_total` | counter | `{event}` | `event_type` | none |
 | `parabola_store_requests_total` | counter | `{request}` | `method`, `route`, `status` | none |
 | `parabola_store_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000` |
 | `parabola_indexer_task_total` | counter | `{task}` | `task`, `status` | none |
 | `parabola_indexer_task_duration_ms` | histogram | `ms` | `task` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000` |
 | `parabola_indexer_cycle_total` | counter | `{cycle}` | `status` | none |
 | `parabola_indexer_cycle_duration_ms` | histogram | `ms` | none | `10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000, 60000` |
+| `parabola_indexer_stream_state` | gauge | `1` | `stream`, `state` | none |
+| `parabola_indexer_stream_events_total` | counter | `{event}` | `stream`, `outcome` | none |
+| `parabola_indexer_stream_reconnects_total` | counter | `{reconnect}` | `stream` | none |
 | `parabola_webhook_enqueued_total` | counter | `{delivery}` | `event_type`, `endpoint_id` | none |
 | `parabola_webhook_delivery_attempt_total` | counter | `{attempt}` | `outcome` | none |
 | `parabola_webhook_delivery_total` | counter | `{delivery}` | `outcome` | none |
@@ -725,6 +733,7 @@ This section collects what an integrator needs to know before running Parabola i
 - **Webhook delivery is at least once.** The dispatcher retries transient failures, so a receiver can see the same event more than once and must verify the signature and deduplicate on the event id. `FileWebhookEndpointStore` and `FileWebhookDeliveryStore` coordinate one host, so use shared stores when several dispatchers run. Failed deliveries are inspected and replayed with `WebhookEndpointManager`, `listFailed()`, and `redeliver()` from your own operator path.
 - **Metrics and logging connect to your own stack.** `SettlementMetrics` and `SettlementLogger` are contracts. `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` cover tests and structured stdout, and your Prometheus, OpenTelemetry, or log pipeline plugs in through the same contracts.
 - **The npm package contains `dist/`, this README, and the license.** [INTEGRATION.md](https://github.com/ASCTP/parabola/blob/main/INTEGRATION.md) and [ARCHITECTURE.md](https://github.com/ASCTP/parabola/blob/main/ARCHITECTURE.md) are in the repository.
+- **AWS deployments have a Terraform module.** [terraform/README.md](terraform/README.md) documents the ECS Fargate, RDS PostgreSQL, load balancer, security group, secret, and logging module, with minimal and high availability examples, cost drivers, and a testnet apply procedure.
 
 ## References
 
@@ -735,6 +744,8 @@ This section collects what an integrator needs to know before running Parabola i
 - [ARCHITECTURE.md](ARCHITECTURE.md) and [docs/adr](docs/adr): the kernel and provider boundary, the durable operation surface, the provider conformance decision, the webhook delivery and endpoint management decisions, and the remote store and lease server decision.
 
 ## Development
+
+Bundle-size budgets and the browser-entry audit are documented in [docs/bundle-sizes.md](docs/bundle-sizes.md) and enforced by `pnpm check:bundles` in CI.
 
 ```bash
 pnpm install

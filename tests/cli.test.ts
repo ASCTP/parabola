@@ -1371,3 +1371,53 @@ describe("legacy exit codes", () => {
     );
   });
 });
+
+describe("sync stream options", () => {
+  it("rejects an invalid --arc-mode value", async () => {
+    const output = capture();
+
+    await expect(
+      main(
+        [
+          "sync",
+          "--store-dir",
+          directory,
+          "--cursor-dir",
+          cursorDirectory,
+          "--arc-start-block",
+          "1",
+          "--arc-mode",
+          "websocket",
+        ],
+        output.io,
+      ),
+    ).resolves.toBe(1);
+    expect(output.stderr.join("")).toContain(
+      "--arc-mode must be poll or stream",
+    );
+  });
+
+  it("rejects disabling every configured stream", async () => {
+    const output = capture();
+
+    await expect(
+      main(
+        [
+          "sync",
+          "--store-dir",
+          directory,
+          "--cursor-dir",
+          cursorDirectory,
+          "--arc-start-block",
+          "1",
+          "--no-arc-burns",
+          "--no-arc-mints",
+        ],
+        output.io,
+      ),
+    ).resolves.toBe(1);
+    expect(output.stderr.join("")).toContain(
+      "At least one indexer stream must be configured",
+    );
+  });
+});

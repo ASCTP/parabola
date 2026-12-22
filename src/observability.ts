@@ -170,6 +170,29 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     labels: ["method", "route", "status"],
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.apiRequestDurationMs,
   },
+  parabola_api_sse_connections_active: {
+    name: "parabola_api_sse_connections_active",
+    kind: "gauge",
+    unit: "{connection}",
+    description:
+      "Current number of open Server-Sent Events connections on the operations API.",
+  },
+  parabola_api_sse_connections_total: {
+    name: "parabola_api_sse_connections_total",
+    kind: "counter",
+    unit: "{connection}",
+    description:
+      "Total Server-Sent Events connection lifecycle transitions by outcome.",
+    labels: ["outcome"],
+  },
+  parabola_api_sse_events_sent_total: {
+    name: "parabola_api_sse_events_sent_total",
+    kind: "counter",
+    unit: "{event}",
+    description:
+      "Total Server-Sent Events delivered to connected clients by event type.",
+    labels: ["event_type"],
+  },
   parabola_store_requests_total: {
     name: "parabola_store_requests_total",
     kind: "counter",
@@ -230,6 +253,30 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     unit: "ms",
     description: "Duration of complete indexer worker cycles.",
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.indexerCycleDurationMs,
+  },
+  parabola_indexer_stream_state: {
+    name: "parabola_indexer_stream_state",
+    kind: "gauge",
+    unit: "1",
+    description:
+      "Current state of an indexer log subscription stream (1 when active, 0 otherwise).",
+    labels: ["stream", "state"],
+  },
+  parabola_indexer_stream_events_total: {
+    name: "parabola_indexer_stream_events_total",
+    kind: "counter",
+    unit: "{event}",
+    description:
+      "Total events processed by an indexer log subscription stream.",
+    labels: ["stream", "outcome"],
+  },
+  parabola_indexer_stream_reconnects_total: {
+    name: "parabola_indexer_stream_reconnects_total",
+    kind: "counter",
+    unit: "{reconnect}",
+    description:
+      "Total reconnect attempts made by an indexer log subscription stream.",
+    labels: ["stream"],
   },
   parabola_indexer_stream_breaker_state: {
     name: "parabola_indexer_stream_breaker_state",
