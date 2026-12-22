@@ -1,4 +1,4 @@
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { SettlementLogger } from "./observability.js";
 
@@ -53,19 +53,23 @@ export type AuthCheckResult =
   | { ok: false; status: 401; error: string }
   | { ok: false; status: 429; error: string; retryAfterSeconds: number };
 
-function sha256(value: string): Buffer {
-  return createHash("sha256").update(value, "utf8").digest();
-}
-
 /**
- * Constant-time token comparison. Hashes both values to fixed-length SHA-256
- * digests and compares them with timingSafeEqual so different lengths do not
- * exit early.
+ * Constant-time token comparison. Both values are copied into zero-padded
+ * buffers of the same length and compared with timingSafeEqual, so the
+ * comparison does not stop at the first differing byte. The byte lengths are
+ * compared separately, which keeps a shorter or longer token from matching a
+ * padded one.
  */
 export function compareTokens(presented: string, expected: string): boolean {
-  const presentedDigest = sha256(presented);
-  const expectedDigest = sha256(expected);
-  return timingSafeEqual(presentedDigest, expectedDigest);
+  const presentedBytes = Buffer.from(presented, "utf8");
+  const expectedBytes = Buffer.from(expected, "utf8");
+  const length = Math.max(presentedBytes.length, expectedBytes.length, 1);
+  const left = Buffer.alloc(length);
+  const right = Buffer.alloc(length);
+  presentedBytes.copy(left);
+  expectedBytes.copy(right);
+  const sameBytes = timingSafeEqual(left, right);
+  return sameBytes && presentedBytes.length === expectedBytes.length;
 }
 
 /**

@@ -4,6 +4,10 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import {
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import type { TransferRecord, TransferStore } from "./execution/contracts.js";
 import {
   InvalidIdempotencyKeyError,
@@ -48,6 +52,7 @@ export interface StoreServerOptions {
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
   logger?: SettlementLogger;
+  errorReporter?: ErrorReporter;
   onRequest?: (event: StoreRequestEvent) => void;
 }
 
@@ -376,6 +381,17 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
     void handle(request, response, options, authGuard).then(
       observe,
       (error) => {
+        const traceHeader =
+          request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+        const traceId = Array.isArray(traceHeader)
+          ? traceHeader[0]
+          : traceHeader;
+        reportUnexpectedError(options.errorReporter, error, {
+          component: "store-server",
+          phase: route,
+          traceId,
+          extra: { method, route },
+        });
         if (response.headersSent) {
           response.destroy();
           observe();
