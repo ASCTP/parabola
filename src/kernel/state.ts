@@ -55,6 +55,7 @@ const TRANSITIONS: Record<
     MINT_STARTED: "minting",
     DEFERRED: "pending",
     RECOVERY_REQUIRED: "recoverable",
+    MINT_CONFIRMED: "minted",
   },
   minting: {
     MINT_CONFIRMED: "minted",
