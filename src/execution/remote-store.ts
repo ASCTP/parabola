@@ -6,6 +6,7 @@ import {
 import type {
   TransferClaim,
   TransferDurationQuery,
+  TransferListQuery,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
@@ -30,8 +31,21 @@ export class RemoteTransferStore implements TransferStore {
     return body.transfer;
   }
 
-  async list(): Promise<TransferRecord[]> {
-    const response = await this.client.request("GET", "/transfers");
+  async list(query: TransferListQuery = {}): Promise<TransferRecord[]> {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query.metadata ?? {})) {
+      params.append(`metadata.${key}`, value);
+    }
+    for (const tag of query.tags ?? []) {
+      params.append("tag", tag);
+    }
+    if (query.search !== undefined && query.search.trim() !== "") {
+      params.append("q", query.search);
+    }
+    const queryString = params.toString();
+    const path =
+      queryString === "" ? "/transfers" : `/transfers?${queryString}`;
+    const response = await this.client.request("GET", path);
     const body = ensureOk(response) as {
       transfers: TransferRecord[];
     };

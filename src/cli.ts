@@ -11,8 +11,18 @@ import {
   formatOutput,
 } from "./cli-format.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import {
+  migrateFileStoreDirectory,
+  type MigrateDirectoryResult,
+  type VersionedRecordKind,
+} from "./execution/schema-version.js";
 import { MemoryTransferStore } from "./execution/memory-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
+import type {
+  IndexerKind,
+  IndexerLagThresholds,
+  IndexerStreamConfig,
+} from "./indexer/status.js";
 import { createSettlementRuntime } from "./runtime.js";
 import { createStoreServer } from "./store-server.js";
 import type {
@@ -54,7 +64,7 @@ const DEFAULT_INTERVAL_MS = 15_000;
 const USAGE = `Usage: parabola <command> [options]
 
 Commands:
-  list       List stored transfer records
+  list       List stored transfer records (--tag, --metadata key=value, --search)
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
   simulate   Run pre-flight checks for a transfer without signing
@@ -106,17 +116,29 @@ sync:
   --interval <ms>         Watch interval (default: ${DEFAULT_INTERVAL_MS})
 
 serve:
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --host <name>           Bind address (default: 127.0.0.1)
-  --port <n>              Bind port (default: 8787)
-  --token <value>         Bearer token, or set PARABOLA_API_TOKEN
+  --cursor-dir <path>              Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --host <name>                    Bind address (default: 127.0.0.1)
+  --port <n>                       Bind port (default: 8787)
+  --token <value>                  Bearer token, or set PARABOLA_API_TOKEN
+  --health-streams <list>          Comma-separated streams for /health (e.g. arc:burns,stellar:mints)
+  --arc-max-lag <blocks>           Max Arc block lag before /health reports degraded (default: 50)
+  --stellar-max-lag <ledgers>      Max Stellar ledger lag before /health reports degraded (default: 30)
+  --indexer-max-staleness <secs>   Max seconds since cursor update before degraded (default: 300)
 
 store:
-  --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --host <name>           Bind address (default: 127.0.0.1)
-  --port <n>              Bind port (default: 8788)
-  --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --host <name>                   Bind address (default: 127.0.0.1)
+  --port <n>                      Bind port (default: 8788)
+  --token <value>                 Bearer token, or set PARABOLA_STORE_TOKEN
+
+store migrate:
+  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --webhook-endpoints-dir <path>  Optional webhook endpoints file store directory
+  --webhook-deliveries-dir <path> Optional webhook deliveries file store directory
+  --backup-dir <path>             Optional base backup directory
+  --json                          Print machine-readable JSON
 
 token generate:
   --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
@@ -132,13 +154,30 @@ Exit codes:
   6  Partial success (some tasks in a batch succeeded, others failed)
 `;
 
+type FlagValue = string | true | false | string[];
+
+function setFlag(
+  values: Map<string, FlagValue>,
+  name: string,
+  value: FlagValue,
+): void {
+  const existing = values.get(name);
+  if (existing === undefined) {
+    values.set(name, value);
+  } else if (Array.isArray(existing)) {
+    existing.push(value as string);
+  } else {
+    values.set(name, [existing as string, value as string]);
+  }
+}
+
 interface ParsedArgs {
-  values: Map<string, string | true | false>;
+  values: Map<string, FlagValue>;
   positionals: string[];
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
-  const values = new Map<string, string | true | false>();
+  const values = new Map<string, FlagValue>();
   const positionals: string[] = [];
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -161,12 +200,12 @@ function parseArgs(argv: string[]): ParsedArgs {
       continue;
     }
     if (inline !== undefined) {
-      values.set(name, inline);
+      setFlag(values, name, inline);
       continue;
     }
     const next = argv[index + 1];
     if (next !== undefined && !next.startsWith("--")) {
-      values.set(name, next);
+      setFlag(values, name, next);
       index += 1;
       continue;
     }
@@ -224,6 +263,20 @@ function stringFlag(
   return value;
 }
 
+function repeatedStringFlag(parsed: ParsedArgs, name: string): string[] {
+  const value = parsed.values.get(name);
+  if (value === undefined) {
+    return [];
+  }
+  const entries = Array.isArray(value) ? value : [value];
+  return entries.map((entry) => {
+    if (typeof entry !== "string" || entry.trim() === "") {
+      throw new Error(`Option --${name} requires a value`);
+    }
+    return entry;
+  });
+}
+
 function requiredStringFlag(parsed: ParsedArgs, name: string): string {
   const value = stringFlag(parsed, name);
   if (value === undefined) {
@@ -248,6 +301,11 @@ function booleanFlag(
   }
   if (value === false || value === "false") {
     return false;
+  }
+  if (Array.isArray(value)) {
+    throw new CliUsageError(`Option --${name} may only be given once`, {
+      option: name,
+    });
   }
   throw new CliUsageError(`Option --${name} must be true or false`, {
     option: name,
@@ -380,17 +438,42 @@ async function listCommand(
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, ["store-dir", "output", "json"]);
+  assertKnownFlags(parsed, [
+    "store-dir",
+    "output",
+    "json",
+    "tag",
+    "metadata",
+    "search",
+  ]);
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
   );
-  const records = await store.list();
+  const metadata: Record<string, string> = {};
+  for (const entry of repeatedStringFlag(parsed, "metadata")) {
+    const equals = entry.indexOf("=");
+    if (equals <= 0) {
+      throw new CliUsageError("Option --metadata must be key=value", {
+        option: "metadata",
+        value: entry,
+      });
+    }
+    metadata[entry.slice(0, equals)] = entry.slice(equals + 1);
+  }
+  const tags = repeatedStringFlag(parsed, "tag");
+  const search = stringFlag(parsed, "search");
+  const records = await store.list({
+    ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
+    ...(tags.length === 0 ? {} : { tags }),
+    ...(search === undefined ? {} : { search }),
+  });
 
   const rendered = formatOutput(format, records, () => {
     if (records.length === 0) {
       return "No transfers.";
     }
-    const header = "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED";
+    const header =
+      "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED\tTAGS\tMETADATA";
     const rows = records.map((record) =>
       [
         record.idempotencyKey,
@@ -399,6 +482,10 @@ async function listCommand(
         record.amount,
         record.network,
         new Date(record.updatedAt).toISOString(),
+        (record.tags ?? []).join(","),
+        Object.entries(record.metadata ?? {})
+          .map(([key, value]) => `${key}=${value}`)
+          .join(","),
       ].join("\t"),
     );
     return [header, ...rows].join("\n");
@@ -749,6 +836,53 @@ async function syncCommand(
   return CLI_EXIT_CODES.OK;
 }
 
+export function parseHealthStreamsFlag(
+  raw: string | undefined,
+  network: Network,
+): IndexerStreamConfig[] | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const streams: IndexerStreamConfig[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const [chain, kind] = trimmed.split(":");
+    if (
+      (chain !== "arc" && chain !== "stellar") ||
+      (kind !== "burns" && kind !== "mints")
+    ) {
+      throw new Error(
+        `Invalid --health-streams entry "${trimmed}": expected <arc|stellar>:<burns|mints>`,
+      );
+    }
+    streams.push({ chain, kind: kind as IndexerKind, network });
+  }
+  return streams.length > 0 ? streams : undefined;
+}
+
+export function parseIndexerThresholdsFlags(
+  parsed: ParsedArgs,
+): IndexerLagThresholds | undefined {
+  const maxArcBlockLag = bigintFlag(parsed, "arc-max-lag");
+  const maxStellarLedgerLag = bigintFlag(parsed, "stellar-max-lag");
+  const maxStalenessSeconds = integerFlag(parsed, "indexer-max-staleness");
+  if (
+    maxArcBlockLag === undefined &&
+    maxStellarLedgerLag === undefined &&
+    maxStalenessSeconds === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(maxArcBlockLag !== undefined ? { maxArcBlockLag } : {}),
+    ...(maxStellarLedgerLag !== undefined ? { maxStellarLedgerLag } : {}),
+    ...(maxStalenessSeconds !== undefined ? { maxStalenessSeconds } : {}),
+  };
+}
+
 async function serveCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -757,12 +891,24 @@ async function serveCommand(
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "network",
     "host",
     "port",
     "token",
+    "health-streams",
+    "arc-max-lag",
+    "stellar-max-lag",
+    "indexer-max-staleness",
     "output",
     "json",
   ]);
+
+  const network = networkFlag(parsed);
+  const indexerStreams = parseHealthStreamsFlag(
+    stringFlag(parsed, "health-streams"),
+    network,
+  );
+  const indexerThresholds = parseIndexerThresholdsFlags(parsed);
 
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
@@ -776,9 +922,68 @@ async function serveCommand(
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
+    ...(indexerStreams ? { indexerStreams } : {}),
+    ...(indexerThresholds ? { indexerThresholds } : {}),
   });
 
   return await runUntilSignal(api, io, format);
+}
+
+async function storeMigrateCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [
+    "store-dir",
+    "cursor-dir",
+    "webhook-endpoints-dir",
+    "webhook-deliveries-dir",
+    "backup-dir",
+    "output",
+    "json",
+  ]);
+
+  const backupBase = stringFlag(parsed, "backup-dir");
+  const targets: Array<{ kind: VersionedRecordKind; directory: string }> = [
+    {
+      kind: "transfer",
+      directory: stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    },
+    {
+      kind: "cursor",
+      directory: stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
+    },
+  ];
+  const endpointsDir = stringFlag(parsed, "webhook-endpoints-dir");
+  if (endpointsDir) {
+    targets.push({ kind: "webhookEndpoint", directory: endpointsDir });
+  }
+  const deliveriesDir = stringFlag(parsed, "webhook-deliveries-dir");
+  if (deliveriesDir) {
+    targets.push({ kind: "webhookDelivery", directory: deliveriesDir });
+  }
+
+  const results: MigrateDirectoryResult[] = [];
+  for (const target of targets) {
+    const result = await migrateFileStoreDirectory({
+      directory: target.directory,
+      kind: target.kind,
+      backupDir: backupBase ? `${backupBase}/${target.kind}` : undefined,
+    });
+    results.push(result);
+  }
+
+  const rendered = formatOutput(format, { results }, () =>
+    results
+      .map((result) => {
+        const backup = result.backupDir ? ` (backup: ${result.backupDir})` : "";
+        return `${result.kind} (${result.directory}): migrated=${result.migratedFiles}, alreadyCurrent=${result.alreadyCurrentFiles}, total=${result.totalFiles}${backup}`;
+      })
+      .join("\n"),
+  );
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
 }
 
 async function storeCommand(
@@ -903,6 +1108,13 @@ async function runCli(
     if (command === "token") {
       format = outputFormatFlag(parsed);
       return await tokenCommand(parsed, io, format);
+    }
+    if (command === "store" && parsed.positionals[0] === "migrate") {
+      if (parsed.positionals.length > 1) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+      }
+      format = outputFormatFlag(parsed);
+      return await storeMigrateCommand(parsed, io, format);
     }
     if (parsed.positionals.length > 0) {
       throw new CliUsageError(`Unexpected argument: ${parsed.positionals[0]}`, {

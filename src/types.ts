@@ -1,8 +1,9 @@
 import type { WalletClient } from "viem";
 import type { Keypair } from "@stellar/stellar-sdk";
+import type { TransferMetadata } from "./execution/contracts.js";
 import type { CctpBurnMessage } from "./utils/message.js";
 
-export type { CctpBurnMessage };
+export type { CctpBurnMessage, TransferMetadata };
 
 export type ChainId = "arc" | "stellar";
 /** Which deployment to transact against. Defaults to "mainnet" wherever it is accepted. */
@@ -113,6 +114,18 @@ interface TransferParamsBase {
   speed: TransferSpeed;
   /** Which deployment to transact against. Default "mainnet". */
   network?: Network;
+  /**
+   * Caller-supplied string metadata for the durable runtime. Stored in the transfer
+   * store and sent to webhook receivers, never placed on chain. At most 32 entries,
+   * keys 1-64 chars from A-Za-z0-9._-, values up to 256 printable ASCII chars.
+   */
+  metadata?: TransferMetadata;
+  /**
+   * Caller-supplied labels for the durable runtime. Stored and filtered in the
+   * transfer store, never placed on chain. At most 32 unique tags, 1-64 chars from
+   * A-Za-z0-9._:/-.
+   */
+  tags?: string[];
 }
 
 export interface TransferResult {
