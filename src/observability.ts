@@ -395,6 +395,14 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
+  parabola_policy_decisions_total: {
+    name: "parabola_policy_decisions_total",
+    kind: "counter",
+    unit: "{decision}",
+    description:
+      "Total transfer policy decisions, by policy, outcome, and deciding rule.",
+    labels: ["policy", "decision", "rule"],
+  },
 };
 
 export interface OpenTelemetryMetricsOptions {

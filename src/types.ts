@@ -262,7 +262,8 @@ export type SimulationCheckName =
   | "source_balance"
   | "allowance"
   | "destination_recipient"
-  | "destination_signer";
+  | "destination_signer"
+  | "policy";
 
 export interface SimulationCheck {
   name: SimulationCheckName;

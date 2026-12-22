@@ -401,6 +401,31 @@ The store server centralizes record access and lease claims, so every client obs
 
 The sync wrappers advance a cursor even when no candidates exist, so a transfer created after its burn block was scanned needs an explicit cursor reset or backfill.
 
+### Transfer policies
+
+A policy runs after the record is created and before the burn. Rules run in order and the first that denies decides. A denied transfer makes no chain call, ends `failed` with the decision in `policyDecision`, and throws `PolicyDeniedError`.
+
+```ts
+import { parseTransferPolicy } from "@asctp/parabola/execution";
+
+const runtime = createSettlementRuntime(store, {
+  policy: parseTransferPolicy({
+    id: "treasury",
+    rules: [
+      { id: "per-transfer", type: "max_amount", maxAmount: "10000" },
+      {
+        id: "daily",
+        type: "rolling_limit",
+        maxAmount: "50000",
+        window: { kind: "calendar_day", timeZone: "America/New_York" },
+      },
+    ],
+  }),
+});
+```
+
+Rule types are `max_amount`, `recipient_allowlist`, `source_allowlist`, `route_allowlist`, and `rolling_limit`. A rolling limit counts transfers created inside its window that got past the policy, optionally `per` source or recipient. It holds a store lease on the policy while it counts and starts the transfer, so concurrent executions cannot jointly pass the cap. Pass a function as `policy` to load it on every execution. `simulateTransfer()` adds a `policy` check, and `parabola policy check --policy policy.json ...` tests a file without moving funds.
+
 ## Operations API and CLI
 
 The runtime ships with an HTTP server and a terminal client. Both use the same store and cursor contracts as the embedded runtime, so an operator can inspect and repair records without writing a second application.
