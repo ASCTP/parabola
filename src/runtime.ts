@@ -1,4 +1,9 @@
 import {
+  createDurationEstimator,
+  estimateFee,
+  type DurationEstimatorOptions,
+} from "./estimate.js";
+import {
   noopErrorReporter,
   reportUnexpectedError,
   type ErrorReporter,
@@ -41,6 +46,8 @@ import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
 import { defaultSettlementDependencies } from "./providers/default.js";
 import type {
+  EstimateFeeParams,
+  FeeEstimate,
   ResolveBurnParams,
   ResolvedBurn,
   SimulateTransferParams,
@@ -60,10 +67,12 @@ export {
 
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  durationEstimator?: DurationEstimatorOptions;
   errorReporter?: ErrorReporter;
 }
 
 export interface SettlementRuntime {
+  estimateFee(params: EstimateFeeParams): Promise<FeeEstimate>;
   execute(
     params: TransferParams,
     options: ExecuteTransferOptions,
@@ -92,6 +101,10 @@ export function createSettlementRuntime(
   options: SettlementRuntimeOptions = {},
 ): SettlementRuntime {
   const kernel = options.kernel ?? defaultKernel;
+  const durationEstimator = createDurationEstimator(
+    store,
+    options.durationEstimator,
+  );
   const errorReporter = options.errorReporter ?? noopErrorReporter;
 
   const capture = async <T>(
@@ -112,6 +125,12 @@ export function createSettlementRuntime(
   };
 
   return {
+    estimateFee(params) {
+      return estimateFee({
+        ...params,
+        durationEstimator: params.durationEstimator ?? durationEstimator,
+      });
+    },
     execute(params, executeOptions) {
       return capture("execute", executeOptions.idempotencyKey, () =>
         executeTransfer(kernel, store, params, executeOptions),

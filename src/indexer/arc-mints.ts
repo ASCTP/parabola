@@ -15,6 +15,7 @@ import {
 import { decodeCctpBurnBody } from "../utils/message.js";
 import type { ArcMintIndexOptions, IndexerSummary } from "./contracts.js";
 import { InvalidIndexerRangeError } from "./errors.js";
+import { recordInboxOutcomes } from "./inbox.js";
 
 const messageReceivedEvent = {
   type: "event",
@@ -40,6 +41,7 @@ interface MessageReceivedArgs {
 
 interface ArcMintLog {
   transactionHash: Hex;
+  blockNumber: bigint;
   args: MessageReceivedArgs;
 }
 
@@ -133,6 +135,7 @@ async function readArcMints(
     return [
       {
         transactionHash: log.transactionHash,
+        blockNumber: log.blockNumber,
         args: log.args,
       },
     ];
@@ -155,14 +158,29 @@ export async function indexArcMints(
     busy: [],
   };
 
-  const candidates = (await store.list()).filter((record) =>
+  const allRecords = await store.list();
+  const candidates = allRecords.filter((record) =>
     isArcMintCandidate(record, options.network),
   );
-  if (candidates.length === 0) {
+  if (candidates.length === 0 && !options.inboxStore) {
     return summary;
   }
 
   const logs = await readArcMints(options);
+  const matchedTxHashes = new Set<string>();
+  const ambiguousTxHashes = new Set<string>();
+  const knownTxHashes = new Set<string>(
+    allRecords
+      .filter(
+        (record) =>
+          record.from === "stellar" &&
+          record.to === "arc" &&
+          record.network === options.network &&
+          record.mintTxHash !== undefined,
+      )
+      .map((record) => (record.mintTxHash as string).toLowerCase()),
+  );
+
   for (const record of candidates) {
     const expected = expectedMint(record);
     const matches = logs.filter((log) => matchesMint(expected, log.args));
@@ -172,6 +190,9 @@ export async function indexArcMints(
     }
     if (matches.length > 1) {
       summary.ambiguous.push(record.idempotencyKey);
+      for (const match of matches) {
+        ambiguousTxHashes.add(match.transactionHash.toLowerCase());
+      }
       continue;
     }
 
@@ -187,16 +208,40 @@ export async function indexArcMints(
         evidence: { mintTxHash: match.transactionHash },
       });
       summary.reconciled.push(outcome);
+      matchedTxHashes.add(match.transactionHash.toLowerCase());
     } catch (err) {
       if (
         err instanceof TransferConflictError &&
         err.reason === "in_progress"
       ) {
         summary.busy.push(record.idempotencyKey);
+        matchedTxHashes.add(match.transactionHash.toLowerCase());
         continue;
       }
       throw err;
     }
+  }
+
+  if (options.inboxStore) {
+    await recordInboxOutcomes({
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
+      chain: "arc",
+      kind: "mint",
+      network: options.network,
+      observed: logs.map((log) => ({
+        transactionHash: log.transactionHash,
+        position: log.blockNumber,
+        event: {
+          chain: "arc",
+          kind: "mint",
+          ...log.args,
+        },
+      })),
+      matchedTxHashes,
+      ambiguousTxHashes,
+      knownTxHashes,
+    });
   }
 
   return summary;
