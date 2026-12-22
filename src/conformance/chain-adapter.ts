@@ -114,6 +114,11 @@ export function assertChainAdapterConforms<
     throw new ConformanceError("chain", "adapter must be an object");
   }
 
+  const optionalMembers = adapter as {
+    getUsdcBalance?: unknown;
+    getUsdcAllowance?: unknown;
+  };
+
   const validators = options?.validators;
   if (validators?.validateChain) {
     if (
@@ -149,8 +154,8 @@ export function assertChainAdapterConforms<
     );
   }
   if (
-    adapter.getUsdcBalance !== undefined &&
-    typeof adapter.getUsdcBalance !== "function"
+    optionalMembers.getUsdcBalance !== undefined &&
+    typeof optionalMembers.getUsdcBalance !== "function"
   ) {
     throw new ConformanceError(
       "getUsdcBalance",
@@ -158,8 +163,8 @@ export function assertChainAdapterConforms<
     );
   }
   if (
-    adapter.getUsdcAllowance !== undefined &&
-    typeof adapter.getUsdcAllowance !== "function"
+    optionalMembers.getUsdcAllowance !== undefined &&
+    typeof optionalMembers.getUsdcAllowance !== "function"
   ) {
     throw new ConformanceError(
       "getUsdcAllowance",

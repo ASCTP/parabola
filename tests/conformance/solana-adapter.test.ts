@@ -357,7 +357,7 @@ describe("Solana devnet live probe", () => {
     const result = await probeSolanaDevnet({
       adapter,
       createSigner: () => SOLANA_SIGNER,
-      recipient: EVM_ADDRESS,
+      recipient: SOLANA_ADDRESS,
       amountRaw: 1_000_000n,
       env: {
         SOLANA_PRIVATE_KEY: "test-secret",
@@ -371,7 +371,7 @@ describe("Solana devnet live probe", () => {
       recipientCheck: "passed",
     });
     expect(receiveSpy).toHaveBeenCalledWith({
-      recipient: EVM_ADDRESS,
+      recipient: SOLANA_ADDRESS,
       network: "testnet",
       rpcUrl: "https://api.devnet.solana.com",
     });
@@ -382,7 +382,7 @@ describe("Solana devnet live probe", () => {
     const result = await probeSolanaDevnet({
       adapter: fakeSolanaAdapter(),
       createSigner: () => SOLANA_SIGNER,
-      recipient: EVM_ADDRESS,
+      recipient: SOLANA_ADDRESS,
       amountRaw: 1_000_000n,
       message: "0xmessage",
       attestation: "0xattestation",
@@ -411,7 +411,7 @@ describe("Solana devnet live probe", () => {
       probeSolanaDevnet({
         adapter,
         createSigner: () => SOLANA_SIGNER,
-        recipient: EVM_ADDRESS,
+        recipient: SOLANA_ADDRESS,
         amountRaw: 1_000_000n,
         env: {
           SOLANA_PRIVATE_KEY: "test-secret",

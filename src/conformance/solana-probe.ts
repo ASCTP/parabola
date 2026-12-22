@@ -97,6 +97,19 @@ export async function probeSolanaDevnet<TSigner = unknown>(
   const validators = options.validators ?? solanaAdapterValidators;
   assertChainAdapterConforms(options.adapter, { validators });
 
+  if (
+    validators.validateRecipient &&
+    !validators.validateRecipient(options.recipient)
+  ) {
+    const expected = validators.recipientDescription
+      ? ` (expected ${validators.recipientDescription})`
+      : "";
+    throw new ConformanceError(
+      "recipient",
+      `invalid recipient address: ${options.recipient}${expected}`,
+    );
+  }
+
   const signer = await options.createSigner(privateKey as string);
   const counterparty = options.counterpartyChain ?? "arc";
 
