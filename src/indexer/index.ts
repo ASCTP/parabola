@@ -64,3 +64,12 @@ export {
   type IndexerStreamStatus,
   type RecordIndexerSyncMetricsParams,
 } from "./status.js";
+export {
+  auditSettlement,
+  type AuditBurnEvent,
+  type AuditFinding,
+  type AuditFindingCategory,
+  type AuditMintEvent,
+  type AuditSettlementOptions,
+  type AuditSettlementReport,
+} from "./audit.js";
