@@ -12,6 +12,11 @@ import {
 } from "./cli-format.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import {
+  MAX_TRANSFER_PAGE_LIMIT,
+  parseTransferQueryParams,
+  queryTransferStore,
+} from "./execution/query.js";
+import {
   migrateFileStoreDirectory,
   type MigrateDirectoryResult,
   type VersionedRecordKind,
@@ -89,6 +94,22 @@ Common options:
   --output <table|json|ndjson>  Output format (default: table)
   --json                        Alias for --output json
   --structured-exit-codes       Use the structured exit codes (0 ok, 2 usage, 3 not found, 4 conflict, 5 upstream, 6 partial)
+
+list:
+  --phase <list>          Comma-separated transfer phases
+  --from <arc|stellar>    Filter by source chain
+  --to <arc|stellar>      Filter by destination chain
+  --network <name>        Filter by network (mainnet or testnet)
+  --recipient <addr>      Filter by recipient address
+  --source-address <addr> Filter by source burn address
+  --burn-tx <hash>        Filter by burn transaction hash
+  --attestation <hash>    Filter by attestation hash
+  --mint-tx <hash>        Filter by mint transaction hash
+  --created-after <time>  Filter by createdAt >= epoch ms or ISO timestamp
+  --created-before <time> Filter by createdAt <= epoch ms or ISO timestamp
+  --limit <n>             Page size (1..${MAX_TRANSFER_PAGE_LIMIT})
+  --order <asc|desc>      Sort order by creation time (default: asc)
+  --cursor <token>        Opaque pagination cursor from a previous page
 
 reconcile:
   --key <idempotencyKey>  Required
@@ -462,6 +483,20 @@ async function listCommand(
     "store-dir",
     "output",
     "json",
+    "phase",
+    "from",
+    "to",
+    "network",
+    "recipient",
+    "source-address",
+    "burn-tx",
+    "attestation",
+    "mint-tx",
+    "created-after",
+    "created-before",
+    "limit",
+    "order",
+    "cursor",
     "tag",
     "metadata",
     "search",
@@ -469,6 +504,32 @@ async function listCommand(
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
   );
+
+  const flagToParam: ReadonlyArray<readonly [string, string]> = [
+    ["phase", "phase"],
+    ["from", "from"],
+    ["to", "to"],
+    ["network", "network"],
+    ["recipient", "recipient"],
+    ["source-address", "sourceAddress"],
+    ["burn-tx", "burnTxHash"],
+    ["attestation", "attestationHash"],
+    ["mint-tx", "mintTxHash"],
+    ["created-after", "createdAfter"],
+    ["created-before", "createdBefore"],
+    ["limit", "limit"],
+    ["order", "order"],
+    ["cursor", "cursor"],
+  ];
+
+  const params = new URLSearchParams();
+  for (const [flag, param] of flagToParam) {
+    const val = stringFlag(parsed, flag);
+    if (val !== undefined) {
+      params.set(param, val);
+    }
+  }
+
   const metadata: Record<string, string> = {};
   for (const entry of repeatedStringFlag(parsed, "metadata")) {
     const equals = entry.indexOf("=");
@@ -482,33 +543,61 @@ async function listCommand(
   }
   const tags = repeatedStringFlag(parsed, "tag");
   const search = stringFlag(parsed, "search");
-  const records = await store.list({
+  const listQuery = {
     ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
     ...(tags.length === 0 ? {} : { tags }),
     ...(search === undefined ? {} : { search }),
-  });
+  };
 
-  const rendered = formatOutput(format, records, () => {
+  const query = parseTransferQueryParams(params);
+  if (query.hasQuery && Object.keys(listQuery).length > 0) {
+    throw new CliUsageError(
+      "--metadata, --tag, and --search cannot be combined with paging or field filters",
+      { option: "search" },
+    );
+  }
+  let records: Awaited<ReturnType<typeof store.list>>;
+  let nextCursor: string | undefined;
+
+  if (query.hasQuery) {
+    const page = await queryTransferStore(store, query.filter, query.page);
+    records = page.transfers;
+    nextCursor = page.nextCursor;
+  } else {
+    records = await store.list(listQuery);
+  }
+
+  const payload = query.hasQuery
+    ? {
+        transfers: records,
+        ...(nextCursor !== undefined ? { nextCursor } : {}),
+      }
+    : records;
+  const rendered = formatOutput(format, payload, () => {
     if (records.length === 0) {
       return "No transfers.";
     }
-    const header =
-      "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED\tTAGS\tMETADATA";
-    const rows = records.map((record) =>
-      [
-        record.idempotencyKey,
-        record.phase,
-        `${record.from}->${record.to}`,
-        record.amount,
-        record.network,
-        new Date(record.updatedAt).toISOString(),
-        (record.tags ?? []).join(","),
-        Object.entries(record.metadata ?? {})
-          .map(([key, value]) => `${key}=${value}`)
-          .join(","),
-      ].join("\t"),
-    );
-    return [header, ...rows].join("\n");
+    const lines = [
+      "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED\tTAGS\tMETADATA",
+      ...records.map((record) =>
+        [
+          record.idempotencyKey,
+          record.phase,
+          `${record.from}->${record.to}`,
+          record.amount,
+          record.network,
+          new Date(record.updatedAt).toISOString(),
+          (record.tags ?? []).join(","),
+          Object.entries(record.metadata ?? {})
+            .map(([key, value]) => `${key}=${value}`)
+            .join(","),
+        ].join("\t"),
+      ),
+    ];
+    if (nextCursor !== undefined) {
+      lines.push(`nextCursor: ${nextCursor}`);
+    }
+    return lines.join("\n");
   });
 
   if (rendered !== "") {

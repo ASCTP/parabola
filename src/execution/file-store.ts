@@ -20,6 +20,12 @@ import type {
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import {
+  queryTransferRecords,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+} from "./query.js";
 import { extractRecentDurations, matchesTransferQuery } from "./record.js";
 import {
   type SchemaMigrationRegistry,
@@ -192,6 +198,14 @@ export class FileTransferStore implements TransferStore {
           a.createdAt - b.createdAt ||
           a.idempotencyKey.localeCompare(b.idempotencyKey),
       );
+  }
+
+  async query(
+    filter: TransferQuery = {},
+    page: TransferPageOptions = {},
+  ): Promise<TransferPage> {
+    const records = await this.list();
+    return queryTransferRecords(records, filter, page);
   }
 
   async listRecentDurations(query: TransferDurationQuery): Promise<number[]> {

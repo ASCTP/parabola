@@ -5,6 +5,11 @@ import type {
   TransferMode,
   TransferResult,
 } from "../types.js";
+import type {
+  TransferPage,
+  TransferPageOptions,
+  TransferQuery,
+} from "./query.js";
 
 export const TRANSFER_RECORD_SCHEMA_VERSION = 2;
 
@@ -69,6 +74,10 @@ export type TransferClaim =
 export interface TransferStore {
   get(idempotencyKey: string): Promise<TransferRecord | undefined>;
   list(query?: TransferListQuery): Promise<TransferRecord[]>;
+  query?(
+    filter?: TransferQuery,
+    page?: TransferPageOptions,
+  ): Promise<TransferPage>;
   /**
    * Returns recent completion durations in milliseconds (newest first) for
    * completed (`minted`) transfers matching the route, network, and speed.

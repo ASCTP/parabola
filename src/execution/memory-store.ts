@@ -7,6 +7,12 @@ import type {
   TransferStore,
 } from "./contracts.js";
 import {
+  queryTransferRecords,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+} from "./query.js";
+import {
   extractRecentDurations,
   matchesTransferQuery,
   migrateTransferRecord,
@@ -34,6 +40,13 @@ export class MemoryTransferStore implements TransferStore {
           a.createdAt - b.createdAt ||
           a.idempotencyKey.localeCompare(b.idempotencyKey),
       );
+  }
+
+  async query(
+    filter: TransferQuery = {},
+    page: TransferPageOptions = {},
+  ): Promise<TransferPage> {
+    return queryTransferRecords([...this.records.values()], filter, page);
   }
 
   async listRecentDurations(query: TransferDurationQuery): Promise<number[]> {

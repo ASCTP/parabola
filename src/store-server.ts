@@ -14,6 +14,7 @@ import {
   reportUnexpectedError,
   type ErrorReporter,
 } from "./error-reporting.js";
+import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
@@ -22,7 +23,6 @@ import {
   TransferNotFoundError,
 } from "./execution/errors.js";
 import { validateTransferMetadataAndTags } from "./execution/metadata.js";
-import { parseTransferListQuery } from "./execution/record.js";
 import {
   cursorSchemaRegistry,
   InvalidSchemaVersionError,
@@ -185,15 +185,19 @@ function routeFor(path: string): string {
   return "unknown";
 }
 
-function requestPath(request: IncomingMessage): string {
+function requestUrl(request: IncomingMessage): URL {
   try {
     return new URL(
       request.url ?? "/",
       `http://${request.headers.host ?? "localhost"}`,
-    ).pathname;
+    );
   } catch {
-    return "/";
+    return new URL("http://localhost/");
   }
+}
+
+function requestPath(request: IncomingMessage): string {
+  return requestUrl(request).pathname;
 }
 
 function decodeSegment(value: string): string {
@@ -254,10 +258,7 @@ async function handle(
   readiness: ReadinessProbeRunner,
   authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
-  const url = new URL(
-    request.url ?? "/",
-    `http://${request.headers.host ?? "localhost"}`,
-  );
+  const url = requestUrl(request);
   const path = url.pathname;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
 
@@ -329,7 +330,17 @@ async function handle(
 
   if (path === "/transfers") {
     if (request.method === "GET") {
-      const query = parseTransferListQuery(url.searchParams);
+      const parsed = parseTransferRequest(url.searchParams);
+      if (parsed.hasQuery) {
+        const page = await queryTransferStore(
+          options.transferStore,
+          parsed.filter,
+          parsed.page,
+        );
+        sendJson(response, 200, page);
+        return;
+      }
+      const query = parsed.list;
       sendJson(response, 200, {
         transfers: await options.transferStore.list(query),
       });

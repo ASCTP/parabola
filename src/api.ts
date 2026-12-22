@@ -10,6 +10,7 @@ import {
   type ErrorReporter,
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
+import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
@@ -30,7 +31,6 @@ import {
   TransferLeaseLostError,
   TransferNotFoundError,
 } from "./execution/errors.js";
-import { parseTransferListQuery } from "./execution/record.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   InboxEventMismatchError,
@@ -464,9 +464,18 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
-    const query = parseTransferListQuery(url.searchParams);
+    const parsed = parseTransferRequest(url.searchParams);
+    if (parsed.hasQuery) {
+      const page = await queryTransferStore(
+        options.store,
+        parsed.filter,
+        parsed.page,
+      );
+      sendJson(response, 200, page);
+      return;
+    }
     sendJson(response, 200, {
-      transfers: await options.store.list(query),
+      transfers: await options.store.list(parsed.list),
     });
     return;
   }

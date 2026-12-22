@@ -37,6 +37,19 @@ export {
   type TransferEvidence,
 } from "./reconciler.js";
 export {
+  DEFAULT_TRANSFER_PAGE_LIMIT,
+  MAX_TRANSFER_PAGE_LIMIT,
+  parseTransferQueryParams,
+  queryTransferRecords,
+  queryTransferStore,
+  serializeTransferQueryParams,
+  validateTransferQuery,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+  type TransferSortOrder,
+} from "./query.js";
+export {
   CURRENT_SCHEMA_VERSIONS,
   cursorSchemaRegistry,
   defaultRegistryForKind,

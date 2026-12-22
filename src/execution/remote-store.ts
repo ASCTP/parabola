@@ -10,6 +10,12 @@ import type {
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import {
+  serializeTransferQueryParams,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+} from "./query.js";
 
 function pathFor(idempotencyKey: string): string {
   return `/transfers/${encodeURIComponent(idempotencyKey)}`;
@@ -50,6 +56,21 @@ export class RemoteTransferStore implements TransferStore {
       transfers: TransferRecord[];
     };
     return body.transfers;
+  }
+
+  async query(
+    filter: TransferQuery = {},
+    page: TransferPageOptions = {},
+  ): Promise<TransferPage> {
+    const params = serializeTransferQueryParams(filter, page);
+    if (params.size === 0) {
+      params.set("order", "asc");
+    }
+    const response = await this.client.request(
+      "GET",
+      `/transfers?${params.toString()}`,
+    );
+    return ensureOk(response) as TransferPage;
   }
 
   async listRecentDurations(query: TransferDurationQuery): Promise<number[]> {
