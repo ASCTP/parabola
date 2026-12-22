@@ -733,6 +733,7 @@ This section collects what an integrator needs to know before running Parabola i
 - **Webhook delivery is at least once.** The dispatcher retries transient failures, so a receiver can see the same event more than once and must verify the signature and deduplicate on the event id. `FileWebhookEndpointStore` and `FileWebhookDeliveryStore` coordinate one host, so use shared stores when several dispatchers run. Failed deliveries are inspected and replayed with `WebhookEndpointManager`, `listFailed()`, and `redeliver()` from your own operator path.
 - **Metrics and logging connect to your own stack.** `SettlementMetrics` and `SettlementLogger` are contracts. `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` cover tests and structured stdout, and your Prometheus, OpenTelemetry, or log pipeline plugs in through the same contracts.
 - **The npm package contains `dist/`, this README, and the license.** [INTEGRATION.md](https://github.com/ASCTP/parabola/blob/main/INTEGRATION.md) and [ARCHITECTURE.md](https://github.com/ASCTP/parabola/blob/main/ARCHITECTURE.md) are in the repository.
+- **AWS deployments have a Terraform module.** [terraform/README.md](terraform/README.md) documents the ECS Fargate, RDS PostgreSQL, load balancer, security group, secret, and logging module, with minimal and high availability examples, cost drivers, and a testnet apply procedure.
 
 ## References
 
