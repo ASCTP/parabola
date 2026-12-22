@@ -1,0 +1,12 @@
+{
+  "root": 614400,
+  "execution": 409600,
+  "indexer": 409600,
+  "runtime": 819200,
+  "api": 512000,
+  "observability": 204800,
+  "conformance": 307200,
+  "providers": 307200,
+  "webhooks": 307200,
+  "cli": 819200
+}

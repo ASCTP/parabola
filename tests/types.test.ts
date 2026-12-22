@@ -3,10 +3,7 @@ import type {
   ArcSigner,
   ChainId,
   CompleteMintParams,
-  EstimateFeeParams,
-  ResolveBurnParams,
-  Signer,
-  SolanaSigner,
+  SimulateTransferParams,
   StellarSigner,
   TransferParams,
 } from "../src/types.js";
@@ -547,5 +544,44 @@ describe("estimateFee and resolveBurn params", () => {
       "solana",
       "solana",
     ]);
+  });
+});
+
+describe("simulateTransfer params", () => {
+  it("accepts TransferParams directly and also allows omitting signer", () => {
+    const fullTransfer: TransferParams = {
+      from: "arc",
+      to: "stellar",
+      amount: "10",
+      recipient: STELLAR_ACCOUNT,
+      speed: "fast",
+      signer: arcSigner,
+      options: { destinationSigner: keypairSigner },
+    };
+    const fromTransfer: SimulateTransferParams = fullTransfer;
+    const withoutSigner: SimulateTransferParams = {
+      from: "arc",
+      to: "stellar",
+      amount: "10",
+      recipient: STELLAR_ACCOUNT,
+      speed: "standard",
+      sourceAddress: EVM_ACCOUNT,
+    };
+
+    expect([fromTransfer.from, withoutSigner.from]).toEqual(["arc", "arc"]);
+  });
+
+  it("rejects a mismatched signer on simulateTransfer", () => {
+    // @ts-expect-error an Arc-sourced simulation cannot use a StellarSigner
+    const wrong: SimulateTransferParams = {
+      from: "arc",
+      to: "stellar",
+      amount: "10",
+      recipient: STELLAR_ACCOUNT,
+      speed: "standard",
+      signer: keypairSigner,
+    };
+
+    expect(wrong.from).toBe("arc");
   });
 });
