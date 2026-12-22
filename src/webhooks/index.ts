@@ -7,6 +7,7 @@ export type {
   WebhookDelivery,
   WebhookDeliveryStatus,
   WebhookDeliveryStore,
+  WebhookDestinationValidator,
   WebhookEndpoint,
   WebhookEndpointStore,
   WebhookEvent,
@@ -15,6 +16,7 @@ export type {
   WebhookHttpResponse,
   WebhookTransport,
   WebhookTransportMessage,
+  WebhookTransportRegistry,
   WebhookTransportResult,
 } from "./contracts.js";
 export {
@@ -30,6 +32,14 @@ export {
   assertWebhookEndpoint,
   assertWebhookEndpoints,
 } from "./endpoint-validation.js";
+export type { AssertWebhookEndpointOptions } from "./endpoint-validation.js";
+export {
+  assertHttpWebhookDestination,
+  DEFAULT_WEBHOOK_TRANSPORT,
+  defaultWebhookTransports,
+  HttpWebhookTransport,
+} from "./http-transport.js";
+export type { HttpWebhookTransportOptions } from "./http-transport.js";
 export {
   classifySqsError,
   isFifoQueueUrl,
@@ -44,6 +54,7 @@ export type {
   SqsWebhookTransportOptions,
 } from "./sqs-transport.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
+export type { WebhookEndpointManagerOptions } from "./endpoint-manager.js";
 export { MemoryWebhookEndpointStore } from "./endpoint-memory-store.js";
 export { FileWebhookEndpointStore } from "./endpoint-file-store.js";
 export { MemoryWebhookDeliveryStore } from "./memory-store.js";

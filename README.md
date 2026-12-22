@@ -626,6 +626,49 @@ Delivery is at least once. The dispatcher retries `408`, `429`, and `5xx` respon
 
 **Payload change:** the `data` object of each transfer webhook event is the stored record, and now includes `schemaVersion`, `metadata`, and `tags` when present. `metadata` and `tags` are stored in the transfer store and sent to webhook receivers, never placed on chain. Receivers that validate a strict payload shape must accept these additive fields. Transfer webhook events also carry a `traceContext` object (`traceId`, `spanId`, `traceFlags`, and `traceState` when set) at `event.traceContext` and inside `data`, so receivers can join their own telemetry to the transfer trace. It is omitted when the record has no trace.
 
+Endpoints default to the built-in `http` transport (`HttpWebhookTransport`), and `WebhookDispatcher` accepts custom `WebhookTransport` implementations by name (matching the `send(message)` contract used by `SqsWebhookTransport`) so signed events can be delivered to queues or streams with the same retry, dead-letter, and replay lifecycle:
+
+```typescript
+import {
+  WebhookConfigurationError,
+  WebhookDispatcher,
+  type WebhookTransport,
+} from "@asctp/parabola/webhooks";
+
+const queueTransport: WebhookTransport = {
+  name: "queue",
+  validateDestination(destination, endpointId) {
+    if (!destination.startsWith("queue://")) {
+      throw new WebhookConfigurationError(
+        "Queue endpoints must use queue://<topic>",
+        endpointId,
+      );
+    }
+  },
+  async send({ endpoint, headers, payload }) {
+    await broker.publish(
+      endpoint.url.slice("queue://".length),
+      payload,
+      headers,
+    );
+    return { ok: true };
+  },
+};
+
+const queueDispatcher = new WebhookDispatcher({
+  endpoints: [
+    {
+      id: "orders-stream",
+      url: "queue://orders",
+      secret: process.env.PARABOLA_WEBHOOK_SECRET!,
+      transport: "queue",
+    },
+  ],
+  store,
+  transports: { queue: queueTransport },
+});
+```
+
 Endpoints are read from the store on each enqueue and delivery, so a change applies without rebuilding the dispatcher. `WebhookEndpointManager` validates URLs and secrets, rejects duplicate ids, and reports missing endpoints. `listFailed()` returns terminal deliveries, and `redeliver(id)` resets a failed delivery to pending with a fresh attempt budget:
 
 ```typescript

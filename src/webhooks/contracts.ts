@@ -15,6 +15,7 @@ export interface WebhookEndpoint {
   id: string;
   url: string;
   secret: string;
+  transport?: string;
   events?: readonly string[];
   enabled?: boolean;
   queueUrl?: string;
@@ -101,13 +102,24 @@ export interface WebhookTransportResult {
   retryable?: boolean;
   statusCode?: number;
   error?: string;
+  retryDelayMs?: number;
   metadata?: Record<string, string>;
 }
 
+export type WebhookDestinationValidator = (
+  destination: string,
+  endpointId?: string,
+) => void;
+
 export interface WebhookTransport {
   readonly name: string;
+  validateDestination?: WebhookDestinationValidator;
   send(message: WebhookTransportMessage): Promise<WebhookTransportResult>;
 }
+
+export type WebhookTransportRegistry = Readonly<
+  Record<string, WebhookTransport>
+>;
 
 export type TransferWebhookEventType =
   | "transfer.updated"

@@ -1,6 +1,6 @@
 import {
-  reportUnexpectedError,
   type ErrorReporter,
+  reportUnexpectedError,
 } from "../error-reporting.js";
 import {
   injectTraceContext,
@@ -20,6 +20,8 @@ import type {
   WebhookEndpointStore,
   WebhookEvent,
   WebhookFetch,
+  WebhookTransport,
+  WebhookTransportRegistry,
 } from "./contracts.js";
 import {
   assertWebhookEndpoint,
@@ -31,6 +33,10 @@ import {
   WebhookDeliveryNotFoundError,
   WebhookDeliveryStateError,
 } from "./errors.js";
+import {
+  DEFAULT_WEBHOOK_TRANSPORT,
+  defaultWebhookTransports,
+} from "./http-transport.js";
 import { signWebhookPayload } from "./signature.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -44,6 +50,7 @@ export interface WebhookDispatcherOptions {
   endpoints?: readonly WebhookEndpoint[];
   endpointStore?: WebhookEndpointStore;
   store: WebhookDeliveryStore;
+  transports?: WebhookTransportRegistry;
   http?: WebhookFetch;
   timeoutMs?: number;
   maxAttempts?: number;
@@ -122,10 +129,44 @@ function extractTransferAttributes(data: unknown): SpanAttributes {
   return attributes;
 }
 
+function acceptRetryDelay(
+  retryDelayMs: number | undefined,
+): number | undefined {
+  return retryDelayMs !== undefined &&
+    Number.isFinite(retryDelayMs) &&
+    retryDelayMs >= 0
+    ? retryDelayMs
+    : undefined;
+}
+
+function resolveTransports(
+  options: WebhookDispatcherOptions,
+  timeoutMs: number,
+  now: () => number,
+): WebhookTransportRegistry {
+  const registry: Record<string, WebhookTransport> = defaultWebhookTransports({
+    http: options.http ?? (fetch as WebhookFetch),
+    timeoutMs,
+    now,
+  });
+  if (options.transports) {
+    for (const [key, transport] of Object.entries(options.transports)) {
+      if (key.trim() === "" || typeof transport?.send !== "function") {
+        throw new WebhookConfigurationError(
+          `Webhook transport ${key || "<empty>"} must provide a send function`,
+        );
+      }
+      registry[key] = transport;
+    }
+  }
+  return registry;
+}
+
 function endpointMap(
   endpoints: readonly WebhookEndpoint[],
+  transports: WebhookTransportRegistry,
 ): Map<string, WebhookEndpoint> {
-  assertWebhookEndpoints(endpoints);
+  assertWebhookEndpoints(endpoints, { transports });
   return new Map(endpoints.map((endpoint) => [endpoint.id, endpoint]));
 }
 
@@ -139,29 +180,6 @@ function matchesEvent(endpoint: WebhookEndpoint, event: WebhookEvent): boolean {
   return endpoint.events.includes("*") || endpoint.events.includes(event.type);
 }
 
-function isRetryableStatus(status: number): boolean {
-  return status === 408 || status === 429 || status >= 500;
-}
-
-function retryAfterMs(
-  response: { headers: { get(name: string): string | null } },
-  now: number,
-): number | undefined {
-  const raw = response.headers.get("retry-after");
-  if (!raw || raw.trim() === "") {
-    return undefined;
-  }
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return seconds * 1_000;
-  }
-  const date = Date.parse(raw);
-  if (Number.isNaN(date)) {
-    return undefined;
-  }
-  return Math.max(0, date - now);
-}
-
 export function webhookDeliveryId(eventId: string, endpointId: string): string {
   if (eventId === "" || endpointId === "") {
     throw new RangeError("Webhook event id and endpoint id must not be empty");
@@ -173,7 +191,7 @@ export class WebhookDispatcher {
   private readonly endpoints: Map<string, WebhookEndpoint> | undefined;
   private readonly endpointStore: WebhookEndpointStore | undefined;
   private readonly store: WebhookDeliveryStore;
-  private readonly http: WebhookFetch;
+  private readonly transports: WebhookTransportRegistry;
   private readonly timeoutMs: number;
   private readonly maxAttempts: number;
   private readonly baseDelayMs: number;
@@ -196,13 +214,7 @@ export class WebhookDispatcher {
         "Provide either endpoints or endpointStore",
       );
     }
-    this.endpoints =
-      options.endpoints === undefined
-        ? undefined
-        : endpointMap(options.endpoints);
-    this.endpointStore = options.endpointStore;
     this.store = options.store;
-    this.http = options.http ?? (fetch as WebhookFetch);
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     this.maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
     this.baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
@@ -220,6 +232,13 @@ export class WebhookDispatcher {
     assertPositiveInteger("baseDelayMs", this.baseDelayMs);
     assertPositiveInteger("maxDelayMs", this.maxDelayMs);
     assertPositiveInteger("batchSize", this.batchSize);
+
+    this.transports = resolveTransports(options, this.timeoutMs, this.now);
+    this.endpoints =
+      options.endpoints === undefined
+        ? undefined
+        : endpointMap(options.endpoints, this.transports);
+    this.endpointStore = options.endpointStore;
   }
 
   listEndpoints(): Promise<WebhookEndpoint[]> {
@@ -271,7 +290,10 @@ export class WebhookDispatcher {
       return [...this.endpoints.values()];
     }
     const endpoints = (await this.endpointStore?.list()) ?? [];
-    assertWebhookEndpoints(endpoints);
+    assertWebhookEndpoints(endpoints, {
+      transports: this.transports,
+      allowUnregisteredTransport: true,
+    });
     return endpoints;
   }
 
@@ -281,7 +303,10 @@ export class WebhookDispatcher {
     }
     const endpoint = await this.endpointStore?.get(id);
     if (endpoint) {
-      assertWebhookEndpoint(endpoint);
+      assertWebhookEndpoint(endpoint, {
+        transports: this.transports,
+        allowUnregisteredTransport: true,
+      });
     }
     return endpoint;
   }
@@ -341,7 +366,7 @@ export class WebhookDispatcher {
         timestamp: now,
         fields: {
           deliveryId: delivery.id,
-          eventId: event.id,
+          eventId: delivery.eventId,
           eventType: event.type,
           endpointId: endpoint.id,
         },
@@ -399,16 +424,30 @@ export class WebhookDispatcher {
       return this.resultFor(delivery);
     }
 
+    const transportName = endpoint.transport ?? DEFAULT_WEBHOOK_TRANSPORT;
+    const transport = Object.hasOwn(this.transports, transportName)
+      ? this.transports[transportName]
+      : undefined;
+    if (!transport) {
+      delivery.status = "failed";
+      delivery.attempts += 1;
+      delivery.lastError = `Webhook transport ${transportName} is not registered`;
+      delivery.updatedAt = this.now();
+      await this.store.put(delivery);
+      this.recordOutcome(delivery, "failed", 0);
+      return this.resultFor(delivery);
+    }
+
     const startedAt = this.now();
     const attempt = delivery.attempts + 1;
     delivery.status = "delivering";
     delivery.attempts = attempt;
 
-    const body = JSON.stringify(delivery.event, (_key, value) =>
+    const payload = JSON.stringify(delivery.event, (_key, value) =>
       typeof value === "bigint" ? value.toString() : value,
     );
     const timestamp = Math.floor(startedAt / 1_000);
-    const signature = signWebhookPayload(endpoint.secret, timestamp, body);
+    const signature = signWebhookPayload(endpoint.secret, timestamp, payload);
     const headers: Record<string, string> = {
       "content-type": "application/json",
       "user-agent": this.userAgent,
@@ -449,19 +488,28 @@ export class WebhookDispatcher {
         }
 
         try {
-          const response = await this.http(endpoint.url, {
-            method: "POST",
+          const result = await transport.send({
+            delivery,
+            endpoint,
+            payload,
+            timestamp,
+            signature,
+            keyId: endpoint.signingKeyId,
             headers,
-            body,
             signal: AbortSignal.timeout(this.timeoutMs),
           });
           const finishedAt = this.now();
           const duration = finishedAt - startedAt;
-          span.setAttribute("http.response.status_code", response.status);
 
-          if (response.ok) {
+          if (result.statusCode !== undefined) {
+            span.setAttribute("http.response.status_code", result.statusCode);
+          }
+
+          if (result.ok) {
             delivery.status = "delivered";
-            delivery.responseStatus = response.status;
+            if (result.statusCode !== undefined) {
+              delivery.responseStatus = result.statusCode;
+            }
             delivery.deliveredAt = finishedAt;
             delivery.updatedAt = finishedAt;
             delete delivery.lastError;
@@ -470,17 +518,19 @@ export class WebhookDispatcher {
             return this.resultFor(delivery);
           }
 
-          delivery.responseStatus = response.status;
-          delivery.lastError = `HTTP ${response.status}`;
+          if (result.statusCode !== undefined) {
+            delivery.responseStatus = result.statusCode;
+          }
+          delivery.lastError =
+            result.error ?? `Transport ${transportName} failed`;
           span.recordError(new Error(delivery.lastError));
           const retry =
-            isRetryableStatus(response.status) &&
-            attempt < delivery.maxAttempts;
+            result.retryable === true && attempt < delivery.maxAttempts;
           if (retry) {
             delivery.status = "pending";
             delivery.nextAttemptAt =
               finishedAt +
-              this.retryDelay(attempt, retryAfterMs(response, finishedAt));
+              this.retryDelay(attempt, acceptRetryDelay(result.retryDelayMs));
           } else {
             delivery.status = "failed";
           }

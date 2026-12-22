@@ -138,6 +138,8 @@ describe("package subpath exports", () => {
 
   it("exposes the webhook surface", () => {
     expect(webhooks.WebhookDispatcher).toBeTypeOf("function");
+    expect(webhooks.HttpWebhookTransport).toBeTypeOf("function");
+    expect(webhooks.defaultWebhookTransports).toBeTypeOf("function");
     expect(webhooks.WebhookReplayGuard).toBeTypeOf("function");
     expect(webhooks.WebhookEndpointManager).toBeTypeOf("function");
     expect(webhooks.MemoryWebhookEndpointStore).toBeTypeOf("function");
