@@ -62,7 +62,9 @@ const TRANSITIONS: Record<
     RECOVERY_REQUIRED: "recoverable",
   },
   minted: {},
-  pending: {},
+  pending: {
+    MINT_CONFIRMED: "minted",
+  },
   recoverable: {
     ATTESTATION_STARTED: "attesting",
   },
