@@ -91,7 +91,8 @@
     "docs:build": "pnpm --filter parabola-docs build",
     "smoke": "node scripts/testnet-smoke.mjs",
     "smoke:ops": "node scripts/testnet-ops-smoke.mjs",
-    "dev:wallet-transfer-demo": "pnpm --filter wallet-transfer-demo dev"
+    "dev:wallet-transfer-demo": "pnpm --filter wallet-transfer-demo dev",
+    "check:bundles": "node scripts/check-bundles.mjs"
   },
   "keywords": [
     "usdc",
@@ -119,5 +120,8 @@
     "tsup": "^8.3.0",
     "typescript": "^5.6.0",
     "vitest": "^4.1.12"
-  }
+  },
+  "sideEffects": [
+    "./dist/cli-entry.js"
+  ]
 }

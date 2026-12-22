@@ -36,6 +36,7 @@ jobs:
       - run: pnpm test:coverage
         if: matrix.node-version == 22
       - run: pnpm build
+      - run: pnpm check:bundles
       - run: npm pack --dry-run
 
   scaffold-templates:
