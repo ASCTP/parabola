@@ -27,9 +27,19 @@ import { Keypair } from "@asctp/parabola";
 
 Two copies of `@stellar/stellar-sdk` at different versions produce structurally similar but distinct `Keypair` types. TypeScript will not reconcile them, and the mismatch surfaces only in the signing path at runtime.
 
+## Creating a new project
+
+`create-parabola-app` scaffolds a working Parabola project from a template:
+
+```bash
+npx create-parabola-app my-app --template backend --store file --network testnet
+```
+
+Interactive mode prompts for the template (`backend`, `next`, `worker`), store (`file`, `postgres`), and network (`testnet`, `mainnet`). Pass `--template`, `--store`, and `--network` (plus `--yes`) to run without prompts. Generated projects include a configuration file, `.env.example` with no secrets, a `Dockerfile`, scripts, tests, and a README, and default to testnet.
+
 ## Choosing a network
 
-Every entry point (`transfer`, `estimateFee`, `completeMint`, `checkStellarRecipientReady`) accepts an optional `network` parameter: `"mainnet"` or `"testnet"`. It defaults to `"mainnet"`.
+Every entry point (`transfer`, `simulateTransfer`, `estimateFee`, `completeMint`, `checkStellarRecipientReady`) accepts an optional `network` parameter: `"mainnet"` or `"testnet"`. It defaults to `"mainnet"`.
 
 Mainnet moves real USDC and spends real Arc gas on every transfer. A caller that does not pass `network` transacts on mainnet. Pass `network: "testnet"` to run against Arc and Stellar testnet with faucet funds (fund via [faucet.circle.com](https://faucet.circle.com)) during development.
 
@@ -152,6 +162,54 @@ const estimate = await estimateFee({
 console.log(estimate);
 // { protocolFee: "0.01", estimatedDurationSeconds: 15, transferMode: "fast" }
 ```
+
+## Pre-flight simulation (`simulateTransfer`)
+
+`simulateTransfer()` runs every pre-flight check for a transfer and reports whether it will work and what it will cost, without calling any signing method or broadcasting any transaction. It accepts the same parameters as `transfer()` (or `sourceAddress` when simulating without a signer, as the CLI and HTTP API do):
+
+```typescript
+import { simulateTransfer } from "@asctp/parabola";
+
+const report = await simulateTransfer({
+  from: "arc",
+  to: "stellar",
+  amount: "10.50",
+  recipient: "GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI",
+  speed: "fast",
+  network: "testnet",
+  signer: arcSigner,
+  options: { maxFee: "0.05", destinationSigner },
+});
+```
+
+### Report shape
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `ok` | `boolean` | `true` when no check has status `"fail"`. `"unknown"` checks do not mark `ok` false. |
+| `from` | `"arc" \| "stellar"` | Source chain |
+| `to` | `"arc" \| "stellar"` | Destination chain |
+| `network` | `"mainnet" \| "testnet"` | Target deployment |
+| `amount` | `string` | Requested whole-USDC transfer amount |
+| `recipient` | `string` | Destination recipient address |
+| `transferMode` | `"fast" \| "standard" \| null` | Resolved mode after applying `maxFee` and `maxWait` fallback, or `null` when unknown |
+| `fee` | `string \| null` | Quoted protocol fee in whole USDC (`"0"` for standard), or `null` when unknown |
+| `minFinalityThreshold` | `number \| null` | CCTP finality threshold (`1000` for fast, `2000` for standard), or `null` when unknown |
+| `approvalNeeded` | `boolean \| null` | Whether an on-chain USDC `approve` transaction will be needed before burning, or `null` when unknown |
+| `singleCallCompletion` | `boolean` | `true` when a valid `options.destinationSigner` is supplied so `transfer()` can finish minting in one call |
+| `checks` | `SimulationCheck[]` | Ordered list of `{ name, status, reason }` entries |
+
+Each entry in `checks` yields `"pass"`, `"fail"`, or `"unknown"` (used when the check cannot be performed with the supplied options, such as `source_balance` when neither `signer` nor `sourceAddress` was given) with a human-readable `reason`:
+
+| Check name | What it checks |
+| --- | --- |
+| `route` | Source and destination chains differ and both adapters are registered |
+| `iris` | Circle Iris API reachability for `network` |
+| `fee` | Amount and `maxFee` validity, fast-fee quote, and finality mode fallback |
+| `source_balance` | Source USDC balance against `amount + fee` |
+| `allowance` | Source USDC allowance for the CCTP messenger and whether approval is needed |
+| `destination_recipient` | Recipient address validity and destination readiness (account existence and USDC trustline on Stellar) |
+| `destination_signer` | Whether a valid `options.destinationSigner` is present for single-call completion |
 
 ## How it works
 
@@ -365,13 +423,32 @@ await api.listen();
 
 | Route | Method | Purpose |
 | --- | --- | --- |
+| `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
 | `/transfers/:idempotencyKey/reconcile` | `POST` | Apply `burnTxHash`, `attestationHash`, or `mintTxHash` evidence |
 | `/index/:chain/:kind` | `POST` | Scan an Arc block range or Stellar ledger range for `burns` or `mints` |
 | `/sync/:chain/:kind` | `POST` | Advance a durable cursor for `burns` or `mints` |
 
-Request bodies are JSON objects. Block numbers and ledger numbers accept decimal strings or safe integers, and responses serialize `bigint` values as strings. Invalid input returns `400`, a missing record returns `404`, lease and cursor conflicts return `409`, and unauthenticated operations return `401`.
+Request bodies are JSON objects. Block numbers and ledger numbers accept decimal strings or safe integers, and responses serialize `bigint` values as strings. Invalid input returns `400`, a missing record returns `404`, lease and cursor conflicts return `409`, unauthenticated operations return `401`, and repeated authentication failures return `429` with `Retry-After`.
+
+When `token` is configured on `createApiServer()` or `createStoreServer()`, tokens are compared in constant time via SHA-256 digests (`timingSafeEqual`), short tokens are rejected at startup, and failed attempts are tracked per client address in a bounded table with exponential backoff and temporary blocking. Tokens are never logged; pass `logger` to record `auth.failed` and `auth.blocked` events with the client address and failure counter. Override the defaults through `auth`:
+
+| Option | Default | Purpose |
+| --- | --- | --- |
+| `minTokenLength` | `32` | Minimum configured bearer token length |
+| `maxFailedAttempts` | `5` | Consecutive failures before blocking with `429` |
+| `baseDelayMs` | `100` | Initial backoff delay in ms (doubles per failure) |
+| `maxDelayMs` | `2000` | Maximum per-failure delay in ms |
+| `blockDurationMs` | `300000` | Block window duration in ms (5 minutes) |
+| `failureWindowMs` | `300000` | Window in ms before prior failures expire |
+| `maxTrackedAddresses` | `10000` | Maximum client addresses tracked in memory |
+
+Generate a strong bearer token from the CLI:
+
+```bash
+parabola token generate
+```
 
 The CLI is published as the `parabola` bin:
 
@@ -379,13 +456,28 @@ The CLI is published as the `parabola` bin:
 parabola list --store-dir .parabola/transfers
 parabola reconcile --key order-123 --mint-tx 0x...
 parabola resolve --from arc --burn-tx 0x...
+parabola simulate --from arc --to stellar --amount 10 --recipient GBZX... --speed fast --source-address 0x...
 parabola sync --arc-start-block 1000000 --arc-confirmations 12
 parabola sync --stellar-start-ledger 500000 --watch --interval 15000
 parabola serve --token "$PARABOLA_API_TOKEN" --port 8787
 parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
 ```
 
-`--json` prints machine-readable output. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`.
+Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`.
+
+Errors are printed to standard error in the chosen format: `error [<CODE>]: <message>` in `table` mode, and `{"error":{"code":"...","message":"...","context":{...}}}` in `json` (pretty-printed) and `ndjson` (single-line) modes.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Success |
+| `1` | General runtime failure, or all tasks failed in a batch |
+| `2` | Invalid usage, unknown command/option, or invalid arguments |
+| `3` | Requested resource not found |
+| `4` | State, lease, cursor, or evidence conflict |
+| `5` | Upstream, network, or retryable service failure |
+| `6` | Partial success (some tasks in a batch succeeded, others failed) |
+
+The CLI output formats, error shape, stream separation, and exit codes are public behavior covered by [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## Observability
 
