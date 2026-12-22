@@ -13,6 +13,11 @@ import {
 import { FileTransferStore } from "./execution/file-store.js";
 import { MemoryTransferStore } from "./execution/memory-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
+import type {
+  IndexerKind,
+  IndexerLagThresholds,
+  IndexerStreamConfig,
+} from "./indexer/status.js";
 import { createSettlementRuntime } from "./runtime.js";
 import { createStoreServer } from "./store-server.js";
 import type {
@@ -106,10 +111,14 @@ sync:
   --interval <ms>         Watch interval (default: ${DEFAULT_INTERVAL_MS})
 
 serve:
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --host <name>           Bind address (default: 127.0.0.1)
-  --port <n>              Bind port (default: 8787)
-  --token <value>         Bearer token, or set PARABOLA_API_TOKEN
+  --cursor-dir <path>              Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --host <name>                    Bind address (default: 127.0.0.1)
+  --port <n>                       Bind port (default: 8787)
+  --token <value>                  Bearer token, or set PARABOLA_API_TOKEN
+  --health-streams <list>          Comma-separated streams for /health (e.g. arc:burns,stellar:mints)
+  --arc-max-lag <blocks>           Max Arc block lag before /health reports degraded (default: 50)
+  --stellar-max-lag <ledgers>      Max Stellar ledger lag before /health reports degraded (default: 30)
+  --indexer-max-staleness <secs>   Max seconds since cursor update before degraded (default: 300)
 
 store:
   --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -814,6 +823,53 @@ async function syncCommand(
   return CLI_EXIT_CODES.OK;
 }
 
+export function parseHealthStreamsFlag(
+  raw: string | undefined,
+  network: Network,
+): IndexerStreamConfig[] | undefined {
+  if (!raw) {
+    return undefined;
+  }
+  const streams: IndexerStreamConfig[] = [];
+  for (const part of raw.split(",")) {
+    const trimmed = part.trim();
+    if (!trimmed) {
+      continue;
+    }
+    const [chain, kind] = trimmed.split(":");
+    if (
+      (chain !== "arc" && chain !== "stellar") ||
+      (kind !== "burns" && kind !== "mints")
+    ) {
+      throw new Error(
+        `Invalid --health-streams entry "${trimmed}": expected <arc|stellar>:<burns|mints>`,
+      );
+    }
+    streams.push({ chain, kind: kind as IndexerKind, network });
+  }
+  return streams.length > 0 ? streams : undefined;
+}
+
+export function parseIndexerThresholdsFlags(
+  parsed: ParsedArgs,
+): IndexerLagThresholds | undefined {
+  const maxArcBlockLag = bigintFlag(parsed, "arc-max-lag");
+  const maxStellarLedgerLag = bigintFlag(parsed, "stellar-max-lag");
+  const maxStalenessSeconds = integerFlag(parsed, "indexer-max-staleness");
+  if (
+    maxArcBlockLag === undefined &&
+    maxStellarLedgerLag === undefined &&
+    maxStalenessSeconds === undefined
+  ) {
+    return undefined;
+  }
+  return {
+    ...(maxArcBlockLag !== undefined ? { maxArcBlockLag } : {}),
+    ...(maxStellarLedgerLag !== undefined ? { maxStellarLedgerLag } : {}),
+    ...(maxStalenessSeconds !== undefined ? { maxStalenessSeconds } : {}),
+  };
+}
+
 async function serveCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -822,12 +878,24 @@ async function serveCommand(
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "network",
     "host",
     "port",
     "token",
+    "health-streams",
+    "arc-max-lag",
+    "stellar-max-lag",
+    "indexer-max-staleness",
     "output",
     "json",
   ]);
+
+  const network = networkFlag(parsed);
+  const indexerStreams = parseHealthStreamsFlag(
+    stringFlag(parsed, "health-streams"),
+    network,
+  );
+  const indexerThresholds = parseIndexerThresholdsFlags(parsed);
 
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
@@ -841,6 +909,8 @@ async function serveCommand(
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
+    ...(indexerStreams ? { indexerStreams } : {}),
+    ...(indexerThresholds ? { indexerThresholds } : {}),
   });
 
   return await runUntilSignal(api, io, format);
