@@ -4,10 +4,12 @@ import {
 } from "./error-reporting.js";
 import type { ArcSyncResult } from "./indexer/arc-sync.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
+import type { EventInboxStore } from "./indexer/inbox.js";
 import type { StellarSyncResult } from "./indexer/stellar-sync.js";
 import type { SettlementMetrics } from "./observability.js";
 import type { SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
+import type { InboxWebhookEvent } from "./webhooks/contracts.js";
 
 export type IndexerTaskName =
   | "arc-burns"
@@ -82,6 +84,8 @@ export interface IndexerWorkerOptions {
     "syncArcBurns" | "syncArcMints" | "syncStellarBurns" | "syncStellarMints"
   >;
   cursorStore: IndexerCursorStore;
+  inboxStore?: EventInboxStore;
+  onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
   arc?: ArcWorkerStreamOptions;
   stellar?: StellarWorkerStreamOptions;
   intervalMs?: number;
@@ -186,6 +190,8 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             reorgWindow: stream.reorgWindow,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            inboxStore: options.inboxStore,
+            onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
           }),
       });
@@ -202,6 +208,8 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             reorgWindow: stream.reorgWindow,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            inboxStore: options.inboxStore,
+            onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
           }),
       });
@@ -219,6 +227,8 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             startLedger: stream.startLedger,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            inboxStore: options.inboxStore,
+            onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
           }),
       });
@@ -233,6 +243,8 @@ function configuredTasks(options: IndexerWorkerOptions): Task[] {
             startLedger: stream.startLedger,
             rpcUrl: stream.rpcUrl,
             cursorStore: options.cursorStore,
+            inboxStore: options.inboxStore,
+            onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
           }),
       });
