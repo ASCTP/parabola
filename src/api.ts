@@ -12,6 +12,12 @@ import {
 import type { TransferStore } from "./execution/contracts.js";
 import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
+  exportContentType,
+  exportRange,
+  exportTransfers,
+  parseExportFormat,
+} from "./export/index.js";
+import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   optionalBigInt,
@@ -228,6 +234,7 @@ function routeFor(path: string): string {
     path === "/readyz" ||
     path === "/metrics" ||
     path === "/transfers" ||
+    path === "/transfers/export" ||
     path === "/inbox" ||
     path === "/simulate"
   ) {
@@ -526,6 +533,39 @@ async function handle(
     sendJson(response, 200, {
       transfers: await options.store.list(parsed.list),
     });
+    return;
+  }
+
+  if (path === "/transfers/export") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    // Validate before the headers go out: a bad format or bound is a 400.
+    const format = parseExportFormat(
+      url.searchParams.get("format") ?? undefined,
+    );
+    const bound = (name: string): number | string | undefined => {
+      const value = url.searchParams.get(name);
+      if (value === null || value === "") return undefined;
+      return /^\d+$/.test(value) ? Number(value) : value;
+    };
+    const from = bound("from");
+    const to = bound("to");
+    exportRange(from, to);
+    response.writeHead(200, {
+      "content-type": exportContentType(format),
+      "cache-control": "no-store",
+    });
+    // The same rows and schema as `parabola export`, streamed a store page at
+    // a time. A failure after this point ends the response early.
+    await exportTransfers(options.store, {
+      format,
+      output: response,
+      ...(from !== undefined ? { from } : {}),
+      ...(to !== undefined ? { to } : {}),
+    });
+    response.end();
     return;
   }
 

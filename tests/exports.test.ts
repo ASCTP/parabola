@@ -23,6 +23,8 @@ describe("package subpath exports", () => {
     expect(execution.queryTransferRecords).toBeTypeOf("function");
     expect(execution.queryTransferStore).toBeTypeOf("function");
     expect(execution.MAX_TRANSFER_PAGE_LIMIT).toBe(200);
+    expect(execution.exportTransfers).toBeTypeOf("function");
+    expect(execution.SETTLEMENT_EXPORT_SCHEMA_VERSION).toBe("1.0");
     expect(execution.SchemaMigrationRegistry).toBeTypeOf("function");
     expect(execution.UnsupportedSchemaVersionError).toBeTypeOf("function");
     expect(execution.migrateFileStoreDirectory).toBeTypeOf("function");
