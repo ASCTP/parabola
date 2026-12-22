@@ -36,6 +36,15 @@ describe("transfer state machine", () => {
     );
   });
 
+  it("marks a burn submission timeout recoverable", () => {
+    expect(transition("burning", { type: "RECOVERY_REQUIRED" })).toBe(
+      "recoverable",
+    );
+    expect(() => transition("planned", { type: "RECOVERY_REQUIRED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
   it("marks a pre-burn failure failed", () => {
     expect(transition("planned", { type: "BURN_FAILED" })).toBe("failed");
     expect(transition("burning", { type: "BURN_FAILED" })).toBe("failed");
