@@ -53,7 +53,7 @@ describe("Interactive API Explorer and OpenAPI 3.1 description", () => {
       store,
       cursorStore,
       runtime: createSettlementRuntime(store),
-      token: "explorer-test-token",
+      token: "explorer-test-token-0123456789abcdef-long",
       port: 0,
     });
     servers.push(api);
@@ -63,7 +63,9 @@ describe("Interactive API Explorer and OpenAPI 3.1 description", () => {
     expect(healthRes.status).toBe(200);
 
     const transfersRes = await fetch(`${url}/transfers`, {
-      headers: { authorization: "Bearer explorer-test-token" },
+      headers: {
+        authorization: "Bearer explorer-test-token-0123456789abcdef-long",
+      },
     });
     expect(transfersRes.status).toBe(200);
     expect(await transfersRes.json()).toEqual({ transfers: [] });
