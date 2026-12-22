@@ -124,6 +124,7 @@ export default defineConfig({
           text: "Reference",
           items: [
             { text: "Compatibility policy", link: "/reference/compatibility" },
+            { text: "CLI reference", link: "/reference/cli" },
             { text: "Changelog", link: "/reference/changelog" },
           ],
         },

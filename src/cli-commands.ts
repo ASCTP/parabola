@@ -1,0 +1,342 @@
+// The operator CLI's commands and flags, defined once. The parser's allowed flags, every
+// help screen, the shell completions and the docs page are all read from this list, so a
+// flag cannot be accepted by one and missing from another.
+
+import { DEFAULT_GENERATED_TOKEN_BYTES } from "./auth.js";
+import { MAX_TRANSFER_PAGE_LIMIT } from "./execution/query.js";
+
+export const DEFAULT_STORE_DIR = ".parabola/transfers";
+export const DEFAULT_CURSOR_DIR = ".parabola/cursors";
+export const DEFAULT_INBOX_DIR = ".parabola/inbox";
+export const DEFAULT_ARC_CONFIRMATIONS = 12;
+export const DEFAULT_INTERVAL_MS = 15_000;
+export const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
+
+export interface CliFlag {
+  name: string;
+  /** Placeholder for the value. A flag without one is a switch. */
+  value?: string;
+  description: string;
+  default?: string | number;
+  /** The values it accepts, which completion offers. */
+  choices?: readonly string[];
+  required?: boolean;
+  repeatable?: boolean;
+  /** Written as --no-<name>, which turns the default on behaviour off. */
+  negated?: boolean;
+}
+
+export interface CliCommand {
+  /** The words that select it, such as "list" or "store migrate". */
+  name: string;
+  /** Positional arguments after the name, for the usage line. */
+  args?: string;
+  summary: string;
+  flags: readonly CliFlag[];
+  examples: readonly string[];
+}
+
+const CHAINS = ["arc", "stellar"] as const;
+const flag = (
+  name: string,
+  description: string,
+  extra: Partial<CliFlag> = {},
+): CliFlag => ({ name, description, ...extra });
+
+const STORE: readonly CliFlag[] = [
+  flag("store-dir", "Transfer store directory", {
+    value: "path",
+    default: DEFAULT_STORE_DIR,
+  }),
+  flag("store-url", "Remote store server URL, or set PARABOLA_STORE_URL", {
+    value: "url",
+  }),
+  flag("store-token", "Remote store bearer token, or PARABOLA_STORE_TOKEN", {
+    value: "value",
+  }),
+];
+export const CLI_OUTPUT_FLAGS: readonly CliFlag[] = [
+  flag("output", "Output format", {
+    value: "format",
+    choices: ["table", "json", "ndjson"],
+    default: "table",
+  }),
+  flag("json", "Alias for --output json"),
+];
+const NETWORK = flag("network", "Network", {
+  value: "name",
+  choices: ["mainnet", "testnet"],
+  default: "mainnet",
+});
+const CURSOR_DIR = flag("cursor-dir", "Cursor store directory", {
+  value: "path",
+  default: DEFAULT_CURSOR_DIR,
+});
+const INBOX_DIR = flag("inbox-dir", "Inbox store directory", {
+  value: "path",
+  default: DEFAULT_INBOX_DIR,
+});
+const HOST = flag("host", "Bind address", {
+  value: "name",
+  default: "127.0.0.1",
+});
+const chain = (name: string, description: string, required = false) =>
+  flag(name, description, { value: "chain", choices: CHAINS, required });
+const hash = (name: string, description: string, required = false) =>
+  flag(name, description, { value: "hash", required });
+const required = (name: string, value: string, description: string) =>
+  flag(name, description, { value, required: true });
+const optional = (name: string, value: string, description: string) =>
+  flag(name, description, { value });
+const inbox = (
+  name: string,
+  args: string | undefined,
+  summary: string,
+  example: string,
+): CliCommand => ({
+  name: `inbox ${name}`,
+  ...(args === undefined ? {} : { args }),
+  summary,
+  flags: [...STORE, INBOX_DIR, ...CLI_OUTPUT_FLAGS],
+  examples: [example],
+});
+
+export const CLI_COMMANDS: readonly CliCommand[] = [
+  {
+    name: "list",
+    summary: "List stored transfer records",
+    flags: [
+      ...STORE,
+      ...CLI_OUTPUT_FLAGS,
+      optional("phase", "list", "Comma-separated transfer phases"),
+      chain("from", "Filter by source chain"),
+      chain("to", "Filter by destination chain"),
+      { ...NETWORK, description: "Filter by network", default: undefined },
+      optional("recipient", "address", "Filter by recipient address"),
+      optional("source-address", "address", "Filter by source burn address"),
+      hash("burn-tx", "Filter by burn transaction hash"),
+      hash("attestation", "Filter by attestation hash"),
+      hash("mint-tx", "Filter by mint transaction hash"),
+      optional("created-after", "time", "Created at or after (ms or ISO)"),
+      optional("created-before", "time", "Created at or before (ms or ISO)"),
+      optional("limit", "n", `Page size (1..${MAX_TRANSFER_PAGE_LIMIT})`),
+      flag("order", "Sort order by creation time", {
+        value: "order",
+        choices: ["asc", "desc"],
+        default: "asc",
+      }),
+      optional("cursor", "token", "Pagination cursor from a previous page"),
+      flag("tag", "Only records with this tag", {
+        value: "tag",
+        repeatable: true,
+      }),
+      flag("metadata", "Only records with this metadata entry", {
+        value: "key=value",
+        repeatable: true,
+      }),
+      optional("search", "text", "Text search over the record"),
+    ],
+    examples: [
+      "parabola list --phase recoverable,failed --limit 20",
+      "parabola list --tag payroll --output json",
+    ],
+  },
+  {
+    name: "reconcile",
+    summary: "Apply burn, attestation, or mint evidence to a record",
+    flags: [
+      ...STORE,
+      ...CLI_OUTPUT_FLAGS,
+      required("key", "idempotencyKey", "Transfer to reconcile"),
+      hash("burn-tx", "Burn transaction hash"),
+      hash("attestation", "Attestation hash"),
+      hash("mint-tx", "Mint transaction hash"),
+    ],
+    examples: ["parabola reconcile --key order-123 --mint-tx 0xabc"],
+  },
+  {
+    name: "resolve",
+    summary: "Read what a burn has already committed to",
+    flags: [
+      ...STORE,
+      ...CLI_OUTPUT_FLAGS,
+      chain("from", "Source chain of the burn", true),
+      hash("burn-tx", "Burn transaction hash", true),
+      NETWORK,
+    ],
+    examples: ["parabola resolve --from arc --burn-tx 0xabc"],
+  },
+  inbox(
+    "list",
+    undefined,
+    "List unmatched and ambiguous inbox events",
+    "parabola inbox list --output json",
+  ),
+  inbox(
+    "show",
+    "<eventId>",
+    "Show details for an inbox event",
+    "parabola inbox show arc:0xabc",
+  ),
+  inbox(
+    "attach",
+    "<eventId> <idempotencyKey>",
+    "Verify and attach an inbox event to a transfer",
+    "parabola inbox attach arc:0xabc order-123",
+  ),
+  {
+    name: "simulate",
+    summary: "Run pre-flight checks for a transfer without signing",
+    flags: [
+      ...CLI_OUTPUT_FLAGS,
+      chain("from", "Source chain", true),
+      chain("to", "Destination chain", true),
+      required("amount", "usdc", "Amount in USDC"),
+      required("recipient", "address", "Destination recipient"),
+      flag("speed", "Transfer speed", {
+        value: "speed",
+        choices: ["standard", "fast"],
+        default: "standard",
+      }),
+      NETWORK,
+      optional("source-address", "address", "Source for balance checks"),
+      optional("max-fee", "usdc", "Max fast fee before using standard"),
+      optional("max-wait", "seconds", "Max fast wait before using standard"),
+      optional("arc-rpc-url", "url", "Override Arc RPC URL"),
+      optional("stellar-rpc-url", "url", "Override Stellar Soroban RPC URL"),
+    ],
+    examples: [
+      "parabola simulate --from arc --to stellar --amount 10 --recipient G...",
+    ],
+  },
+  {
+    name: "sync",
+    summary: "Advance indexer cursors once or continuously",
+    flags: [
+      ...STORE,
+      ...CLI_OUTPUT_FLAGS,
+      CURSOR_DIR,
+      INBOX_DIR,
+      NETWORK,
+      optional("arc-start-block", "n", "First Arc block to index"),
+      flag("arc-confirmations", "Arc confirmations before a block is read", {
+        value: "n",
+        default: DEFAULT_ARC_CONFIRMATIONS,
+      }),
+      optional("arc-reorg-window", "n", "Arc blocks re-read for reorgs"),
+      flag("arc-mode", "Arc sync mode", {
+        value: "mode",
+        choices: ["poll", "stream"],
+        default: "poll",
+      }),
+      optional("arc-ws-url", "url", "WebSocket endpoint for Arc streaming"),
+      optional("stellar-start-ledger", "n", "First Stellar ledger to index"),
+      flag("arc-burns", "Disable Arc burn indexing", { negated: true }),
+      flag("arc-mints", "Disable Arc mint indexing", { negated: true }),
+      flag("stellar-burns", "Disable Stellar burn indexing", { negated: true }),
+      flag("stellar-mints", "Disable Stellar mint indexing", { negated: true }),
+      flag("watch", "Keep running"),
+      flag("interval", "Watch interval in ms", {
+        value: "ms",
+        default: DEFAULT_INTERVAL_MS,
+      }),
+      flag("drain-timeout", "Shutdown drain deadline in ms", {
+        value: "ms",
+        default: DEFAULT_DRAIN_DEADLINE_MS,
+      }),
+    ],
+    examples: ["parabola sync --network testnet --watch"],
+  },
+  {
+    name: "serve",
+    summary: "Start the HTTP operations API",
+    flags: [
+      ...STORE,
+      ...CLI_OUTPUT_FLAGS,
+      CURSOR_DIR,
+      INBOX_DIR,
+      NETWORK,
+      HOST,
+      flag("port", "Bind port", { value: "n", default: 8787 }),
+      optional("token", "value", "Bearer token, or set PARABOLA_API_TOKEN"),
+      optional("health-streams", "list", "Streams for /health (arc:burns,...)"),
+      flag("arc-max-lag", "Arc block lag before /health is degraded", {
+        value: "blocks",
+        default: 50,
+      }),
+      flag("stellar-max-lag", "Stellar ledger lag before degraded", {
+        value: "ledgers",
+        default: 30,
+      }),
+      flag("indexer-max-staleness", "Seconds since a cursor moved", {
+        value: "seconds",
+        default: 300,
+      }),
+    ],
+    examples: ["parabola serve --port 8787 --health-streams arc:burns"],
+  },
+  {
+    name: "store",
+    summary: "Start the HTTP store and lease server",
+    flags: [
+      STORE[0] as CliFlag,
+      ...CLI_OUTPUT_FLAGS,
+      CURSOR_DIR,
+      INBOX_DIR,
+      HOST,
+      flag("port", "Bind port", { value: "n", default: 8788 }),
+      optional("token", "value", "Bearer token, or set PARABOLA_STORE_TOKEN"),
+    ],
+    examples: ["parabola store --port 8788"],
+  },
+  {
+    name: "store migrate",
+    summary: "Upgrade file stores to the current schema, with backups",
+    flags: [
+      STORE[0] as CliFlag,
+      ...CLI_OUTPUT_FLAGS,
+      CURSOR_DIR,
+      optional("webhook-endpoints-dir", "path", "Webhook endpoints store"),
+      optional("webhook-deliveries-dir", "path", "Webhook deliveries store"),
+      optional("backup-dir", "path", "Base backup directory"),
+    ],
+    examples: ["parabola store migrate --backup-dir .parabola/backups"],
+  },
+  {
+    name: "token generate",
+    summary: "Generate a strong bearer token",
+    flags: [
+      ...CLI_OUTPUT_FLAGS,
+      flag("bytes", "Random byte length, at least 24", {
+        value: "n",
+        default: DEFAULT_GENERATED_TOKEN_BYTES,
+      }),
+    ],
+    examples: ["parabola token generate --bytes 48"],
+  },
+  {
+    name: "completion",
+    args: "<bash|zsh|fish>",
+    summary: "Print a shell completion script",
+    flags: [],
+    examples: ["source <(parabola completion bash)"],
+  },
+];
+
+export const CLI_GLOBAL_FLAGS: readonly CliFlag[] = [
+  flag("help", "Show help for the command"),
+  flag(
+    "structured-exit-codes",
+    "Exit 2 to 6 by kind of failure; otherwise any failure exits 1",
+  ),
+];
+
+export const CLI_EXIT_CODE_DESCRIPTIONS: ReadonlyArray<[number, string]> = [
+  [0, "Success"],
+  [1, "General runtime failure (or all tasks failed in a batch)"],
+  [2, "Invalid usage, unknown command/option, or invalid arguments"],
+  [3, "Requested resource not found"],
+  [4, "State, lease, cursor, or evidence conflict"],
+  [5, "Upstream, network, or retryable service failure"],
+  [6, "Partial success (some tasks in a batch succeeded, others failed)"],
+];

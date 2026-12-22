@@ -484,6 +484,8 @@ Errors are printed to standard error in the chosen format: `error [<CODE>]: <mes
 
 The CLI output formats, error shape, stream separation, and exit codes are public behavior covered by [COMPATIBILITY.md](COMPATIBILITY.md).
 
+`parabola <command> --help` prints a command's options, and `parabola completion bash`, `zsh`, or `fish` prints a completion script, for example `source <(parabola completion bash)`. Commands and flags are defined once in [`src/cli-commands.ts`](src/cli-commands.ts). The parser, the help, the completions, and the [CLI reference](src/cli-commands.ts) page on the docs site are all built from it.
+
 ## Container image
 
 The image runs any CLI command, as an unprivileged user, on a read-only root file system:
