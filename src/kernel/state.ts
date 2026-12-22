@@ -67,6 +67,7 @@ const TRANSITIONS: Record<
   },
   recoverable: {
     ATTESTATION_STARTED: "attesting",
+    MINT_CONFIRMED: "minted",
   },
   failed: {},
 };

@@ -49,6 +49,9 @@ describe("transfer state machine", () => {
     expect(transition("recoverable", { type: "ATTESTATION_STARTED" })).toBe(
       "attesting",
     );
+    expect(transition("recoverable", { type: "MINT_CONFIRMED" })).toBe(
+      "minted",
+    );
     expect(() => transition("recoverable", { type: "MINT_STARTED" })).toThrow(
       InvalidStateTransitionError,
     );
