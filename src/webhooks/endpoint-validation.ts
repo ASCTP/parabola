@@ -5,6 +5,10 @@ import {
   DEFAULT_WEBHOOK_TRANSPORT,
 } from "./http-transport.js";
 
+const KAFKA_TRANSPORT = "kafka";
+const KAFKA_TOPIC_PATTERN = /^[a-zA-Z0-9._-]+$/;
+const MAX_KAFKA_TOPIC_LENGTH = 249;
+
 const SQS_HOST_PATTERN =
   /^sqs\.[a-z]{2}(?:-[a-z]+)+-\d+\.amazonaws\.com(?:\.cn)?$/i;
 const SQS_PATH_PATTERN = /^\/\d{12}\/[a-zA-Z0-9_-]{1,80}(?:\.fifo)?$/;
@@ -18,6 +22,22 @@ export interface AssertWebhookEndpointOptions {
    * transport fail at dispatch time.
    */
   allowUnregisteredTransport?: boolean;
+}
+
+export function assertKafkaTopicName(topic: string, endpointId?: string): void {
+  if (
+    typeof topic !== "string" ||
+    topic.length === 0 ||
+    topic.length > MAX_KAFKA_TOPIC_LENGTH ||
+    topic === "." ||
+    topic === ".." ||
+    !KAFKA_TOPIC_PATTERN.test(topic)
+  ) {
+    throw new WebhookConfigurationError(
+      `Invalid Kafka topic name: ${JSON.stringify(topic)}`,
+      endpointId,
+    );
+  }
 }
 
 export function assertSqsQueueUrl(queueUrl: string, endpointId?: string): void {
@@ -78,6 +98,9 @@ export function assertWebhookEndpoint(
       "Webhook endpoint transport must not be empty",
       endpoint.id,
     );
+  }
+  if (transportName === KAFKA_TRANSPORT && endpoint.topic !== undefined) {
+    assertKafkaTopicName(endpoint.topic, endpoint.id);
   }
 
   const transports = options.transports;

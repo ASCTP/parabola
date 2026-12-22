@@ -5,6 +5,8 @@ export type {
   TransferWebhookEvent,
   TransferWebhookEventType,
   WebhookDelivery,
+  WebhookDeliveryAttempt,
+  WebhookDeliveryAttemptOutcome,
   WebhookDeliveryStatus,
   WebhookDeliveryStore,
   WebhookDestinationValidator,
@@ -20,6 +22,16 @@ export type {
   WebhookTransportResult,
 } from "./contracts.js";
 export {
+  appendAttemptLog,
+  cloneAttemptLog,
+  DEFAULT_MAX_ATTEMPT_LOG_ENTRIES,
+  DEFAULT_MAX_RESPONSE_BODY_CHARS,
+  migrateWebhookDelivery,
+  migrateWebhookDeliveryStore,
+  sanitizeAttemptText,
+} from "./attempt-history.js";
+export type { WebhookDeliveryMigrationResult } from "./attempt-history.js";
+export {
   InvalidWebhookEventError,
   WebhookConfigurationError,
   WebhookDeliveryNotFoundError,
@@ -28,6 +40,7 @@ export {
   WebhookEndpointNotFoundError,
 } from "./errors.js";
 export {
+  assertKafkaTopicName,
   assertSqsQueueUrl,
   assertWebhookEndpoint,
   assertWebhookEndpoints,
@@ -53,6 +66,18 @@ export type {
   SqsSendMessageOutput,
   SqsWebhookTransportOptions,
 } from "./sqs-transport.js";
+export {
+  classifyKafkaError,
+  extractKafkaTransferKey,
+  KafkaWebhookTransport,
+} from "./kafka-transport.js";
+export type {
+  KafkaErrorClassification,
+  KafkaProducerLike,
+  KafkaProducerRecord,
+  KafkaRecordMessage,
+  KafkaWebhookTransportOptions,
+} from "./kafka-transport.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
 export type { WebhookEndpointManagerOptions } from "./endpoint-manager.js";
 export { MemoryWebhookEndpointStore } from "./endpoint-memory-store.js";
@@ -73,11 +98,14 @@ export type { TransferWebhookEventOptions } from "./transfer-event.js";
 export { inboxWebhookEvent } from "./inbox-event.js";
 export type { InboxWebhookEventOptions } from "./inbox-event.js";
 export {
+  selectRoundRobinByEndpoint,
   WebhookDispatcher,
   webhookDeliveryId,
 } from "./dispatcher.js";
 export type {
+  WebhookAdaptiveBackoffOptions,
   WebhookDeliveryResult,
   WebhookDispatchResult,
   WebhookDispatcherOptions,
+  WebhookEndpointRateLimit,
 } from "./dispatcher.js";
