@@ -606,7 +606,7 @@ resource "aws_ecs_task_definition" "api" {
       environment = concat(local.common_environment, local.database_environment, [
         {
           name  = "PARABOLA_STORE_URL"
-          value = "https://${aws_lb.store.dns_name}"
+          value = "https://${var.store_domain}"
         },
       ])
       secrets = [
@@ -651,7 +651,7 @@ resource "aws_ecs_task_definition" "worker" {
       environment = concat(local.common_environment, local.database_environment, [
         {
           name  = "PARABOLA_STORE_URL"
-          value = "https://${aws_lb.store.dns_name}"
+          value = "https://${var.store_domain}"
         },
       ])
       secrets = [

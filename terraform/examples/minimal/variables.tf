@@ -15,6 +15,11 @@ variable "certificate_arn" {
   type        = string
 }
 
+variable "store_domain" {
+  description = "Public DNS name for the store server. The ACM certificate in certificate_arn must cover this name."
+  type        = string
+}
+
 variable "api_token_secret_name" {
   description = "Name of an existing Secrets Manager secret holding the API bearer token. Do not pass the token value."
   type        = string

@@ -9,8 +9,8 @@ output "api_alb_dns_name" {
 }
 
 output "store_url" {
-  description = "HTTPS URL of the internal store server load balancer for clients inside the VPC."
-  value       = "https://${aws_lb.store.dns_name}"
+  description = "HTTPS URL of the internal store server for clients inside the VPC, built from store_domain."
+  value       = "https://${var.store_domain}"
 }
 
 output "store_alb_dns_name" {

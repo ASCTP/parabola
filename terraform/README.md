@@ -73,6 +73,7 @@ Required inputs:
 | `private_subnet_ids`                  | At least two private subnets in different AZs             |
 | `public_subnet_ids`                   | At least two public subnets in different AZs              |
 | `certificate_arn`                     | ACM certificate ARN for both HTTPS listeners              |
+| `store_domain`                        | DNS name for the store, covered by the certificate        |
 | `api_token_secret_name`               | Existing Secrets Manager secret name for the API token   |
 | `store_token_secret_name`             | Existing Secrets Manager secret name for the store token  |
 
@@ -90,7 +91,7 @@ Common optional inputs include `name` (default `parabola`), `network`
 | Output                      | Description                                                |
 | --------------------------- | ---------------------------------------------------------- |
 | `api_url`                   | HTTPS URL of the public API load balancer                  |
-| `store_url`                 | HTTPS URL of the internal store load balancer              |
+| `store_url`                 | HTTPS URL of the internal store server, built from `store_domain` |
 | `api_alb_dns_name`          | Public API ALB DNS name                                    |
 | `store_alb_dns_name`        | Internal store ALB DNS name                                |
 | `ecs_cluster_name`          | ECS cluster name                                           |
@@ -115,6 +116,7 @@ module "parabola" {
   private_subnet_ids      = aws_subnet.private[*].id
   public_subnet_ids       = aws_subnet.public[*].id
   certificate_arn         = var.certificate_arn
+  store_domain            = "store.parabola.example.com"
   api_token_secret_name   = "parabola/api-token"
   store_token_secret_name = "parabola/store-token"
 
@@ -133,6 +135,7 @@ cd terraform/examples/minimal
 terraform init
 terraform plan \
   -var="certificate_arn=arn:aws:acm:us-east-1:123456789012:certificate/..." \
+  -var="store_domain=store.parabola.example.com" \
   -var="api_token_secret_name=parabola/api-token" \
   -var="store_token_secret_name=parabola/store-token"
 ```
@@ -173,7 +176,9 @@ completing a testnet transfer. It is not executed by CI.
 
 1. Prerequisites: Terraform `>= 1.7`, AWS CLI v2, and credentials for a test
    account in a single region. Request or create an ACM certificate for a test
-   domain in that region and complete DNS validation.
+   domain in that region and complete DNS validation. The certificate must also
+   cover the store domain passed as `store_domain`; the module does not create
+   the DNS record for it.
 2. Create the two bearer-token secrets in Secrets Manager without putting values
    in Terraform files or shell history:
 
@@ -194,6 +199,7 @@ completing a testnet transfer. It is not executed by CI.
    terraform init
    terraform plan -out=tfplan \
      -var="certificate_arn=$CERTIFICATE_ARN" \
+     -var="store_domain=$STORE_DOMAIN" \
      -var="api_token_secret_name=parabola/api-token" \
      -var="store_token_secret_name=parabola/store-token" \
      -var="image=$IMAGE_URI"
@@ -226,6 +232,7 @@ completing a testnet transfer. It is not executed by CI.
    ```bash
    terraform destroy \
      -var="certificate_arn=$CERTIFICATE_ARN" \
+     -var="store_domain=$STORE_DOMAIN" \
      -var="api_token_secret_name=parabola/api-token" \
      -var="store_token_secret_name=parabola/store-token" \
      -var="image=$IMAGE_URI"

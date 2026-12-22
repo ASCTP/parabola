@@ -78,6 +78,16 @@ variable "certificate_arn" {
   }
 }
 
+variable "store_domain" {
+  description = "Public DNS name that serves the store server over HTTPS. The ACM certificate in certificate_arn must cover this name. The module does not create the DNS record that points this name at the internal store load balancer."
+  type        = string
+
+  validation {
+    condition     = can(regex("^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z]{2,63}$", var.store_domain))
+    error_message = "store_domain must be a fully qualified domain name without a scheme, port, or path, for example store.parabola.example.com."
+  }
+}
+
 variable "api_token_secret_name" {
   description = "Name of an existing AWS Secrets Manager secret whose value is the API bearer token. Provide the secret name, never the token value."
   type        = string

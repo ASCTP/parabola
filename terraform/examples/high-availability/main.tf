@@ -108,6 +108,7 @@ module "parabola" {
   private_subnet_ids      = aws_subnet.private[*].id
   public_subnet_ids       = aws_subnet.public[*].id
   certificate_arn         = var.certificate_arn
+  store_domain            = var.store_domain
   api_token_secret_name   = var.api_token_secret_name
   store_token_secret_name = var.store_token_secret_name
 

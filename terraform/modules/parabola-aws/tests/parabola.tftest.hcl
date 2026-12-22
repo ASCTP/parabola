@@ -38,6 +38,7 @@ run "module_plan" {
     private_subnet_ids      = ["subnet-aaaaaaaaaaaaaaaa1", "subnet-aaaaaaaaaaaaaaaa2"]
     public_subnet_ids       = ["subnet-bbbbbbbbbbbbbbbb1", "subnet-bbbbbbbbbbbbbbbb2"]
     certificate_arn         = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+    store_domain            = "store.parabola.example.com"
     api_token_secret_name   = "parabola/api-token"
     store_token_secret_name = "parabola/store-token"
   }
@@ -73,6 +74,7 @@ run "rejects_unknown_network" {
     private_subnet_ids      = ["subnet-aaaaaaaaaaaaaaaa1", "subnet-aaaaaaaaaaaaaaaa2"]
     public_subnet_ids       = ["subnet-bbbbbbbbbbbbbbbb1", "subnet-bbbbbbbbbbbbbbbb2"]
     certificate_arn         = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+    store_domain            = "store.parabola.example.com"
     api_token_secret_name   = "parabola/api-token"
     store_token_secret_name = "parabola/store-token"
   }
@@ -89,6 +91,7 @@ run "rejects_invalid_certificate" {
     private_subnet_ids      = ["subnet-aaaaaaaaaaaaaaaa1", "subnet-aaaaaaaaaaaaaaaa2"]
     public_subnet_ids       = ["subnet-bbbbbbbbbbbbbbbb1", "subnet-bbbbbbbbbbbbbbbb2"]
     certificate_arn         = "not-a-certificate-arn"
+    store_domain            = "store.parabola.example.com"
     api_token_secret_name   = "parabola/api-token"
     store_token_secret_name = "parabola/store-token"
   }
@@ -105,6 +108,7 @@ run "minimal_example_plans" {
 
   variables {
     certificate_arn         = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+    store_domain            = "store.parabola.example.com"
     api_token_secret_name   = "parabola/api-token"
     store_token_secret_name = "parabola/store-token"
   }
@@ -134,6 +138,7 @@ run "high_availability_example_plans" {
 
   variables {
     certificate_arn         = "arn:aws:acm:us-east-1:123456789012:certificate/00000000-0000-0000-0000-000000000000"
+    store_domain            = "store.parabola.example.com"
     api_token_secret_name   = "parabola/api-token"
     store_token_secret_name = "parabola/store-token"
   }
