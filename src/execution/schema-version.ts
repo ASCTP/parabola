@@ -14,7 +14,7 @@ export const PACKAGE_NAME = "@asctp/parabola";
 export const PACKAGE_VERSION = "0.5.0";
 
 export const CURRENT_SCHEMA_VERSIONS = {
-  transfer: 2,
+  transfer: 3,
   cursor: 1,
   webhookEndpoint: 1,
   webhookDelivery: 1,
@@ -200,8 +200,12 @@ export const transferSchemaRegistry = new SchemaMigrationRegistry<{
 }>({
   kind: "transfer",
   currentVersion: CURRENT_SCHEMA_VERSIONS.transfer,
-  // Version 1 records carry no other changes; version 2 added metadata and tags, which are optional.
-  migrations: [{ fromVersion: 1, toVersion: 2, migrate: (record) => record }],
+  // Each version only added optional fields, so older records upgrade unchanged:
+  // version 2 added metadata and tags, and version 3 added costs.
+  migrations: [
+    { fromVersion: 1, toVersion: 2, migrate: (record) => record },
+    { fromVersion: 2, toVersion: 3, migrate: (record) => record },
+  ],
 });
 
 export const cursorSchemaRegistry = new SchemaMigrationRegistry<{

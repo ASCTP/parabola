@@ -26,7 +26,7 @@ describe("package subpath exports", () => {
     expect(execution.SchemaMigrationRegistry).toBeTypeOf("function");
     expect(execution.UnsupportedSchemaVersionError).toBeTypeOf("function");
     expect(execution.migrateFileStoreDirectory).toBeTypeOf("function");
-    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(2);
+    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(3);
   });
 
   it("exposes the indexer surface", () => {

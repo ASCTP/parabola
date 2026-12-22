@@ -1,3 +1,8 @@
+import {
+  type CostReader,
+  mergeTransferCosts,
+  readNetworkFee,
+} from "../costs.js";
 import { randomUUID } from "node:crypto";
 import type { TransferResult } from "../types.js";
 import type { TransferRecord, TransferStore } from "./contracts.js";
@@ -23,6 +28,8 @@ export interface ReconcileTransferOptions {
   evidence: TransferEvidence;
   owner?: string;
   leaseMs?: number;
+  /** Reads the network fee of burn and mint transactions the record has no cost for yet. */
+  costs?: CostReader;
 }
 
 export interface ReconcileTransferOutcome {
@@ -192,6 +199,39 @@ function reconcileRecord(
   return changed;
 }
 
+async function addMissingNetworkFees(
+  record: TransferRecord,
+  reader: CostReader,
+): Promise<boolean> {
+  const steps = [
+    { step: "burn" as const, chain: record.from, hash: record.burnTxHash },
+    { step: "mint" as const, chain: record.to, hash: record.mintTxHash },
+  ];
+  let added = false;
+  for (const { step, chain, hash } of steps) {
+    const known = record.costs?.networkFees.some(
+      (fee) => fee.step === step && fee.transactionHash === hash,
+    );
+    if (hash === undefined || known) {
+      continue;
+    }
+    const fee = await readNetworkFee(reader, {
+      step,
+      chain,
+      transactionHash: hash,
+      network: record.network,
+    });
+    if (fee) {
+      record.costs = mergeTransferCosts(record.costs, { networkFees: [fee] });
+      added = true;
+    }
+  }
+  if (added) {
+    record.updatedAt = Date.now();
+  }
+  return added;
+}
+
 export async function reconcileTransfer(
   store: TransferStore,
   options: ReconcileTransferOptions,
@@ -219,7 +259,12 @@ export async function reconcileTransfer(
       throw new TransferNotFoundError(idempotencyKey);
     }
 
-    const changed = reconcileRecord(record, evidence);
+    let changed = reconcileRecord(record, evidence);
+    if (options.costs && (await addMissingNetworkFees(record, options.costs))) {
+      changed = true;
+      delete record.result;
+      record.result = resultFromRecord(record);
+    }
     if (changed) {
       try {
         await store.put(record);

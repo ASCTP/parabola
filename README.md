@@ -163,6 +163,15 @@ console.log(estimate);
 // { protocolFee: "0.01", estimatedDurationSeconds: 15, transferMode: "fast" }
 ```
 
+### What a transfer actually cost
+
+`fee` on a record is the quote. Once a step confirms, the record's `costs` holds what was paid:
+
+- `costs.protocolFee` is the CCTP fee the attestation executed (`feeExecuted` in the attested message), in source-chain USDC, with `burned` and `minted`. For a fast transfer, `burned - minted` is the fee. For a standard transfer it is `0`.
+- `costs.networkFees` has one entry per burn and mint transaction, in that chain's fee asset. Arc entries are USDC at 18 decimals from the receipt's `gasUsed × effectiveGasPrice`. Stellar entries are XLM from `getTransaction`'s `feeCharged`, with the Soroban `resourceFee` parts.
+
+The default dependencies read these over RPC (`rpcCostReader`). Custom dependencies get costs by passing `costs: CostReader`. Without one, records carry no `costs`. Records written before schema version 3 have no `costs`. Pass `costs` to `reconcileTransfer()` to fill fees for evidence it applies, and call `recordTransferCostMetrics(metrics, record.costs)` to count them. A fee that cannot be read never fails the transfer. The component is left out instead.
+
 ## Pre-flight simulation (`simulateTransfer`)
 
 `simulateTransfer()` runs every pre-flight check for a transfer and reports whether it will work and what it will cost, without calling any signing method or broadcasting any transaction. It accepts the same parameters as `transfer()` (or `sourceAddress` when simulating without a signer, as the CLI and HTTP API do):

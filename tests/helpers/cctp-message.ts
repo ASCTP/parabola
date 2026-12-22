@@ -1,7 +1,11 @@
 import { encodeStellarForwardHook } from "../../src/utils/encoding.js";
 
 export function buildBurnMessage(
-  options: { forwardRecipient?: string } = {},
+  options: {
+    forwardRecipient?: string;
+    amountRaw?: bigint;
+    feeExecutedRaw?: bigint;
+  } = {},
 ): `0x${string}` {
   const header = Buffer.alloc(148);
   header.writeUInt32BE(1, 0);
@@ -10,6 +14,10 @@ export function buildBurnMessage(
 
   const body = Buffer.alloc(228);
   body.writeUInt32BE(1, 0);
+  const uint256 = (value: bigint) =>
+    Buffer.from(value.toString(16).padStart(64, "0"), "hex");
+  uint256(options.amountRaw ?? 0n).copy(body, 68);
+  uint256(options.feeExecutedRaw ?? 0n).copy(body, 164);
 
   const hook =
     options.forwardRecipient === undefined

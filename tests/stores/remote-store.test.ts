@@ -28,7 +28,7 @@ function record(
   overrides: Partial<TransferRecord> = {},
 ): TransferRecord {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     idempotencyKey,
     phase: "planned",
     from: "arc",

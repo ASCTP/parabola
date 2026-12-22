@@ -1,4 +1,4 @@
-export { defaultSettlementDependencies } from "./default.js";
+export { defaultSettlementDependencies, rpcCostReader } from "./default.js";
 export {
   ChainAdapterRegistry,
   ProviderRegistryError,

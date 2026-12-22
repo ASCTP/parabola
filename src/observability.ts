@@ -395,6 +395,21 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
+  parabola_transfer_protocol_fees_total: {
+    name: "parabola_transfer_protocol_fees_total",
+    kind: "counter",
+    unit: "USDC",
+    description: "Total CCTP protocol fees charged, from attested messages.",
+    labels: ["chain"],
+  },
+  parabola_transfer_network_fees_total: {
+    name: "parabola_transfer_network_fees_total",
+    kind: "counter",
+    unit: "{asset}",
+    description:
+      "Total network fees paid by burn and mint transactions, in the chain's fee asset.",
+    labels: ["chain", "asset", "step"],
+  },
 };
 
 export interface OpenTelemetryMetricsOptions {
