@@ -28,6 +28,7 @@ import {
   type IndexerCursor,
   MemoryIndexerCursorStore,
 } from "../src/indexer/cursor.js";
+import { MemoryEventInboxStore } from "../src/indexer/inbox.js";
 import { MemoryMetrics } from "../src/observability.js";
 import {
   API_ROUTE_TABLE,
@@ -40,6 +41,7 @@ import {
   metricRouteFor,
   type OpenApiDocument,
   type OpenApiOperation,
+  type RouteSpec,
   reconcileRequestSchema,
   STORE_ROUTE_TABLE,
 } from "../src/openapi.js";
@@ -1147,5 +1149,209 @@ describe("Store server contract tests", () => {
       405,
       await response.json(),
     );
+  });
+});
+
+function concretePath(path: string): string {
+  return path
+    .replace("{idempotencyKey}", "order-1")
+    .replace("{stream}", "arc%3Aburns")
+    .replace("{eventId}", "evt-1")
+    .replace("{kind}", "burns");
+}
+
+async function exerciseRouteTable<OpId extends string>(
+  table: readonly RouteSpec<OpId>[],
+  doc: OpenApiDocument,
+  baseUrl: string,
+): Promise<string[]> {
+  const exercised: string[] = [];
+  for (const route of table) {
+    const operation = route.operation;
+    const controller = new AbortController();
+    const response = await fetch(`${baseUrl}${concretePath(route.path)}`, {
+      method: route.method,
+      headers: {
+        authorization: `Bearer ${TOKEN}`,
+        "content-type": "application/json",
+      },
+      body:
+        route.method === "POST" || route.method === "PUT" ? "{}" : undefined,
+      signal: controller.signal,
+    });
+    const status = response.status;
+    const documented = operation.responses[String(status)];
+    const isStream =
+      status === 200 &&
+      documented?.content?.["text/event-stream"] !== undefined;
+    let body: unknown;
+    if (isStream) {
+      controller.abort();
+    } else {
+      const raw = await response.text();
+      if (
+        (response.headers.get("content-type") ?? "").includes(
+          "application/json",
+        )
+      ) {
+        body = JSON.parse(raw);
+      }
+    }
+
+    expect(
+      documented,
+      `${route.method} ${route.path} answered undocumented status ${status}`,
+    ).toBeDefined();
+    const schema = documented?.content?.["application/json"]?.schema;
+    if (body !== undefined && schema !== undefined) {
+      expect(
+        validateAgainstSchema(body, schema, doc.components.schemas),
+        `${route.method} ${route.path} ${status} body`,
+      ).toEqual([]);
+    }
+    exercised.push(operation.operationId);
+  }
+  return exercised.sort();
+}
+
+describe("Route table coverage over HTTP dispatch", () => {
+  it("dispatches every operations API table entry and documents each answer", async () => {
+    const server = createApiServer({
+      store: new MemoryTransferStore(),
+      cursorStore: new MemoryIndexerCursorStore(),
+      inboxStore: new MemoryEventInboxStore(),
+      runtime: makeRuntime(),
+      token: TOKEN,
+      console: true,
+      metrics: new MemoryMetrics(),
+      port: 0,
+    });
+    apiServers.push(server);
+    const { url } = await server.listen();
+    const doc = createApiOpenApiDocument();
+
+    const exercised = await exerciseRouteTable(API_ROUTE_TABLE, doc, url);
+    expect(exercised).toEqual(
+      API_ROUTE_TABLE.map((route) => route.operation.operationId).sort(),
+    );
+
+    for (const path of ["/simulate/extra", "/livez/extra", "/inbox/a/b/c"]) {
+      const response = await fetch(`${url}${path}`, {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      });
+      expect(response.status, path).toBe(404);
+    }
+  });
+
+  it("dispatches every store server table entry and documents each answer", async () => {
+    const server = createStoreServer({
+      transferStore: new MemoryTransferStore(),
+      cursorStore: new MemoryIndexerCursorStore(),
+      inboxStore: new MemoryEventInboxStore(),
+      token: TOKEN,
+      metrics: new MemoryMetrics(),
+      port: 0,
+    });
+    storeServers.push(server);
+    const { url } = await server.listen();
+    const doc = createStoreOpenApiDocument();
+
+    const exercised = await exerciseRouteTable(STORE_ROUTE_TABLE, doc, url);
+    expect(exercised).toEqual(
+      STORE_ROUTE_TABLE.map((route) => route.operation.operationId).sort(),
+    );
+
+    for (const path of ["/transfers/durations/extra", "/inbox/a/b/c"]) {
+      const response = await fetch(`${url}${path}`, {
+        headers: { authorization: `Bearer ${TOKEN}` },
+      });
+      expect(response.status, path).toBe(404);
+    }
+  });
+
+  it("serves operational routes with their documented auth behavior", async () => {
+    const api = createApiServer({
+      store: new MemoryTransferStore(),
+      cursorStore: new MemoryIndexerCursorStore(),
+      inboxStore: new MemoryEventInboxStore(),
+      runtime: makeRuntime(),
+      token: TOKEN,
+      metrics: new MemoryMetrics(),
+      port: 0,
+    });
+    apiServers.push(api);
+    const { url } = await api.listen();
+    const doc = createApiOpenApiDocument();
+
+    const livez = await fetch(`${url}/livez`);
+    expect(livez.status).toBe(200);
+    assertResponseMatchesSpec(doc, "GET", "/livez", 200, await livez.json());
+
+    const readyz = await fetch(`${url}/readyz`);
+    expect([200, 503]).toContain(readyz.status);
+    assertResponseMatchesSpec(
+      doc,
+      "GET",
+      "/readyz",
+      readyz.status,
+      await readyz.json(),
+    );
+
+    const metricsUnauth = await fetch(`${url}/metrics`);
+    expect(metricsUnauth.status).toBe(401);
+    const metricsAuth = await fetch(`${url}/metrics`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(metricsAuth.status).toBe(200);
+    expect(metricsAuth.headers.get("content-type")).toContain("text/plain");
+
+    const simulateUnauth = await fetch(`${url}/simulate`);
+    expect(simulateUnauth.status).toBe(401);
+    assertResponseMatchesSpec(
+      doc,
+      "GET",
+      "/simulate",
+      401,
+      await simulateUnauth.json(),
+    );
+
+    const consoleOff = await fetch(`${url}/console`);
+    expect(consoleOff.status).toBe(404);
+
+    const inboxList = await fetch(`${url}/inbox`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(inboxList.status).toBe(200);
+    assertResponseMatchesSpec(
+      doc,
+      "GET",
+      "/inbox",
+      200,
+      await inboxList.json(),
+    );
+
+    const attachUnauth = await fetch(`${url}/inbox/evt-1/attach`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "{}",
+    });
+    expect(attachUnauth.status).toBe(401);
+  });
+
+  it("returns 501 for inbox routes when no inbox store is configured", async () => {
+    const server = createStoreServer({
+      transferStore: new MemoryTransferStore(),
+      token: TOKEN,
+      port: 0,
+    });
+    storeServers.push(server);
+    const { url } = await server.listen();
+    const doc = createStoreOpenApiDocument();
+
+    const response = await fetch(`${url}/inbox`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(response.status).toBe(501);
+    assertResponseMatchesSpec(doc, "GET", "/inbox", 501, await response.json());
   });
 });
