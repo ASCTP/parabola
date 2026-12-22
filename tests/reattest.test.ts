@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { REATTESTATION_TIMEOUT_MS } from "../src/constants.js";
 import {
   ReattestationError,
   isAttestationExpired,
@@ -66,6 +67,96 @@ describe("Iris reattestation for expired fast transfers", () => {
     );
   });
 
+  it("returns the refreshed attestation rather than the expired one", async () => {
+    vi.spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: "reattestation queued" }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            messages: [
+              {
+                message: "0xexpiredmessage",
+                attestation: "0xexpiredattestation",
+                status: "pending_confirmations",
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            messages: [
+              {
+                message: "0xnewmessage",
+                attestation: "0xnewattestation",
+                status: "complete",
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const result = await reattestAndPoll({
+      sourceDomain: 26,
+      transactionHash: "0xburn1",
+      nonce: SAMPLE_NONCE,
+      useSandbox: true,
+      pollInterval: 10,
+      pollTimeout: 1000,
+    });
+
+    expect(result.attestation).toBe("0xnewattestation");
+    expect(result.attestation).not.toBe("0xexpiredattestation");
+  });
+
+  it("keeps polling when the onReattested callback throws", async () => {
+    const fetchSpy = vi
+      .spyOn(globalThis, "fetch")
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ message: "reattestation queued" }), {
+          status: 200,
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            messages: [
+              {
+                message: "0xnewmessage",
+                attestation: "0xnewattestation",
+                status: "complete",
+              },
+            ],
+          }),
+          { status: 200 },
+        ),
+      );
+
+    const onReattested = vi.fn(() => {
+      throw new Error("observer failed");
+    });
+    const result = await reattestAndPoll({
+      sourceDomain: 26,
+      transactionHash: "0xburn1",
+      nonce: SAMPLE_NONCE,
+      useSandbox: true,
+      pollInterval: 10,
+      pollTimeout: 1000,
+      onReattested,
+    });
+
+    expect(onReattested).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenCalledTimes(2);
+    expect(result.attestation).toBe("0xnewattestation");
+  });
+
   it("throws ReattestationError on non-2xx responses or empty nonce", async () => {
     await expect(
       requestReattestation({ nonce: "   ", useSandbox: true }),
@@ -87,5 +178,80 @@ describe("Iris reattestation for expired fast transfers", () => {
       status: 404,
       nonce: SAMPLE_NONCE,
     });
+  });
+
+  it("maps a network failure to ReattestationError without a status", async () => {
+    const networkFailFetch = vi.fn(async () => {
+      throw new TypeError("fetch failed");
+    });
+
+    const failure = requestReattestation({
+      nonce: SAMPLE_NONCE,
+      useSandbox: true,
+      fetchFn: networkFailFetch as unknown as typeof fetch,
+    });
+
+    await expect(failure).rejects.toBeInstanceOf(ReattestationError);
+    await expect(failure).rejects.toMatchObject({
+      name: "ReattestationError",
+      status: undefined,
+      nonce: SAMPLE_NONCE,
+      message: expect.stringContaining("fetch failed"),
+    });
+  });
+
+  it("returns an undefined message when the 200 response body is null", async () => {
+    const nullBodyFetch = vi.fn(
+      async () =>
+        new Response("null", {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        }),
+    );
+
+    const result = await requestReattestation({
+      nonce: SAMPLE_NONCE,
+      useSandbox: true,
+      fetchFn: nullBodyFetch as unknown as typeof fetch,
+    });
+
+    expect(result).toEqual({
+      nonce: SAMPLE_NONCE,
+      accepted: true,
+      message: undefined,
+    });
+  });
+
+  it("maps a stalled request that hits the timeout to ReattestationError", async () => {
+    const controller = new AbortController();
+    const timeoutSpy = vi
+      .spyOn(AbortSignal, "timeout")
+      .mockReturnValue(controller.signal);
+
+    // Honors the signal: the request stays pending until the signal aborts.
+    const stalledFetch = vi.fn(
+      (_url: string, init?: RequestInit) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        }),
+    );
+
+    const pending = requestReattestation({
+      nonce: SAMPLE_NONCE,
+      useSandbox: true,
+      fetchFn: stalledFetch as unknown as typeof fetch,
+    });
+    controller.abort(new DOMException("timed out", "TimeoutError"));
+
+    await expect(pending).rejects.toBeInstanceOf(ReattestationError);
+    await expect(pending).rejects.toMatchObject({
+      name: "ReattestationError",
+      status: undefined,
+      nonce: SAMPLE_NONCE,
+      message: expect.stringContaining("timed out"),
+    });
+    expect(timeoutSpy).toHaveBeenCalledWith(REATTESTATION_TIMEOUT_MS);
   });
 });
