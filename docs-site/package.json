@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "sync": "node scripts/sync.mjs",
-    "api": "typedoc",
+    "api": "node scripts/api.mjs",
     "dev": "pnpm sync && pnpm api && vitepress dev",
     "build": "pnpm sync && pnpm api && vitepress build",
     "preview": "vitepress preview"

@@ -48,3 +48,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag
+      # Built from the tag and attached to this release only, so older snapshots are
+      # never touched. scripts/docs-versions.mjs assembles the full versioned site.
+      - name: Attach documentation snapshot
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          node scripts/docs-versions.mjs build "$GITHUB_REF_NAME" --out docs-snapshot
+          tar -czf "parabola-docs-$GITHUB_REF_NAME.tar.gz" -C docs-snapshot "$GITHUB_REF_NAME"
+          gh release upload "$GITHUB_REF_NAME" "parabola-docs-$GITHUB_REF_NAME.tar.gz"
