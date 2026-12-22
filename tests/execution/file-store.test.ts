@@ -13,6 +13,7 @@ const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
 
 function record(overrides: Partial<TransferRecord> = {}): TransferRecord {
   return {
+    schemaVersion: 2,
     idempotencyKey: "order-1",
     phase: "planned",
     from: "arc",
@@ -328,5 +329,41 @@ describe("file transfer store", () => {
     await writer.put(record({ idempotencyKey: "late-1", phase: "burning" }));
     await delay(60);
     expect(changes).toHaveLength(1);
+  });
+
+  it("filters records by metadata, tags, and search", async () => {
+    const store = new FileTransferStore(directory);
+    await store.create(
+      record({
+        idempotencyKey: "order-1",
+        metadata: { order_id: "order-123", customer: "acme" },
+        tags: ["payroll", "eu-west"],
+      }),
+    );
+    await store.create(
+      record({
+        idempotencyKey: "order-2",
+        metadata: { order_id: "order-456" },
+        tags: ["payroll"],
+      }),
+    );
+    await store.create(record({ idempotencyKey: "order-3" }));
+
+    await expect(
+      store.list({ metadata: { customer: "acme" } }),
+    ).resolves.toMatchObject([{ idempotencyKey: "order-1" }]);
+    await expect(
+      store.list({ tags: ["payroll", "eu-west"] }),
+    ).resolves.toMatchObject([{ idempotencyKey: "order-1" }]);
+    await expect(store.list({ search: "ORDER-456" })).resolves.toMatchObject([
+      { idempotencyKey: "order-2" },
+    ]);
+    await expect(store.list({ search: "order-123" })).resolves.toMatchObject([
+      { idempotencyKey: "order-1" },
+    ]);
+    await expect(store.list({ search: "eu-west" })).resolves.toMatchObject([
+      { idempotencyKey: "order-1" },
+    ]);
+    await expect(store.list()).resolves.toHaveLength(3);
   });
 });

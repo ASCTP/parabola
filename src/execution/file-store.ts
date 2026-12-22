@@ -18,10 +18,23 @@ import type {
   TransferChangeListener,
   TransferChangeUnsubscribe,
   TransferClaim,
+  TransferDurationQuery,
   TransferLease,
+  TransferListQuery,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import {
+  queryTransferRecords,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+} from "./query.js";
+import { extractRecentDurations, matchesTransferQuery } from "./record.js";
+import {
+  type SchemaMigrationRegistry,
+  transferSchemaRegistry,
+} from "./schema-version.js";
 
 const LEASE_LOCK_STALE_MS = 5_000;
 const LEASE_LOCK_RETRY_MS = 10;
@@ -31,6 +44,8 @@ const DEFAULT_POLL_INTERVAL_MS = 500;
 export interface FileTransferStoreOptions {
   /** Interval in milliseconds between modification-time polls while subscribers are attached. Default: 500. */
   pollIntervalMs?: number;
+  /** Schema registry used to upgrade records on read. Default: the transfer schema registry. */
+  registry?: SchemaMigrationRegistry<TransferRecord>;
 }
 
 interface ObservedFile {
@@ -56,6 +71,7 @@ function isAlreadyPresent(err: unknown): boolean {
 export class FileTransferStore implements TransferStore {
   private readonly directory: string;
   private readonly pollIntervalMs: number;
+  private readonly registry: SchemaMigrationRegistry<TransferRecord>;
   private readonly listeners = new Set<TransferChangeListener>();
   private readonly observed = new Map<string, ObservedFile>();
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
@@ -64,6 +80,9 @@ export class FileTransferStore implements TransferStore {
 
   constructor(directory: string, options: FileTransferStoreOptions = {}) {
     this.directory = directory;
+    this.registry =
+      options.registry ??
+      (transferSchemaRegistry as SchemaMigrationRegistry<TransferRecord>);
     const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS;
     if (!Number.isInteger(pollIntervalMs) || pollIntervalMs <= 0) {
       throw new RangeError("pollIntervalMs must be a positive integer");
@@ -118,9 +137,9 @@ export class FileTransferStore implements TransferStore {
       const filePath = join(this.directory, name);
       try {
         const info = statSync(filePath);
-        const record = JSON.parse(
-          readFileSync(filePath, "utf8"),
-        ) as TransferRecord;
+        const record = this.registry.upgrade(
+          JSON.parse(readFileSync(filePath, "utf8")) as Record<string, unknown>,
+        ).record;
         this.observed.set(name, {
           mtimeMs: info.mtimeMs,
           ctimeMs: info.ctimeMs,
@@ -259,9 +278,12 @@ export class FileTransferStore implements TransferStore {
         }
         let record: TransferRecord;
         try {
-          record = JSON.parse(
-            await readFile(filePath, "utf8"),
-          ) as TransferRecord;
+          record = this.registry.upgrade(
+            JSON.parse(await readFile(filePath, "utf8")) as Record<
+              string,
+              unknown
+            >,
+          ).record;
         } catch {
           continue;
         }
@@ -367,9 +389,15 @@ export class FileTransferStore implements TransferStore {
   }
 
   async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
+    const path = this.pathFor(idempotencyKey);
     try {
-      const raw = await readFile(this.pathFor(idempotencyKey), "utf8");
-      return JSON.parse(raw) as TransferRecord;
+      const raw = await readFile(path, "utf8");
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const upgraded = this.registry.upgrade(parsed);
+      if (upgraded.migrated) {
+        await this.writeJson(path, upgraded.record);
+      }
+      return upgraded.record;
     } catch (err) {
       if (isNotFound(err)) {
         return undefined;
@@ -378,7 +406,7 @@ export class FileTransferStore implements TransferStore {
     }
   }
 
-  async list(): Promise<TransferRecord[]> {
+  async list(query: TransferListQuery = {}): Promise<TransferRecord[]> {
     let names: string[];
     try {
       names = await readdir(this.directory);
@@ -400,6 +428,7 @@ export class FileTransferStore implements TransferStore {
 
     return records
       .filter((record): record is TransferRecord => record !== undefined)
+      .filter((record) => matchesTransferQuery(record, query))
       .sort(
         (a, b) =>
           a.createdAt - b.createdAt ||
@@ -407,9 +436,22 @@ export class FileTransferStore implements TransferStore {
       );
   }
 
+  async query(
+    filter: TransferQuery = {},
+    page: TransferPageOptions = {},
+  ): Promise<TransferPage> {
+    const records = await this.list();
+    return queryTransferRecords(records, filter, page);
+  }
+
+  async listRecentDurations(query: TransferDurationQuery): Promise<number[]> {
+    return extractRecentDurations(await this.list(), query);
+  }
+
   async create(record: TransferRecord): Promise<boolean> {
+    const stamped = this.registry.stamp(record);
     await mkdir(this.directory, { recursive: true });
-    const path = this.pathFor(record.idempotencyKey);
+    const path = this.pathFor(stamped.idempotencyKey);
     let handle: Awaited<ReturnType<typeof open>>;
     try {
       handle = await open(path, "wx");
@@ -421,21 +463,22 @@ export class FileTransferStore implements TransferStore {
     }
 
     try {
-      await handle.writeFile(JSON.stringify(record, null, 2), "utf8");
+      await handle.writeFile(JSON.stringify(stamped, null, 2), "utf8");
     } catch (err) {
       await handle.close().catch(() => undefined);
       await unlink(path).catch(() => undefined);
       throw err;
     }
     await handle.close();
-    await this.notifyLocalWrite(record);
+    await this.notifyLocalWrite(stamped);
     return true;
   }
 
   async put(record: TransferRecord): Promise<void> {
+    const stamped = this.registry.stamp(record);
     await mkdir(this.directory, { recursive: true });
-    await this.writeJson(this.pathFor(record.idempotencyKey), record);
-    await this.notifyLocalWrite(record);
+    await this.writeJson(this.pathFor(stamped.idempotencyKey), stamped);
+    await this.notifyLocalWrite(stamped);
   }
 
   async delete(idempotencyKey: string): Promise<void> {

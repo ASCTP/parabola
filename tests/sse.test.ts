@@ -23,7 +23,7 @@ import type { TransferWebhookEvent } from "../src/webhooks/contracts.js";
 const STELLAR_RECIPIENT =
   "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
 const ARC_RECIPIENT = "0x70997970C51812dc3A010C7d01b50e0d17dc79C8";
-const TOKEN = "secret-token";
+const TOKEN = "sse-secret-token-0123456789abcdefghijkl";
 
 interface ParsedSseEvent {
   id?: string;
@@ -544,15 +544,18 @@ describe("GET /events SSE stream", () => {
   it("enforces per-token connection limits, frees slots on disconnect, and emits metrics", async () => {
     const { address, store, metrics } = await startApi({
       token: undefined,
-      tokens: ["token-a", "token-b"],
+      tokens: [
+        "sse-token-a-0123456789abcdefghijk",
+        "sse-token-b-0123456789abcdefghijk",
+      ],
       events: { maxConnectionsPerToken: 2 },
     });
 
     const a1 = await openSse(`${address.url}/events`, {
-      authorization: "Bearer token-a",
+      authorization: "Bearer sse-token-a-0123456789abcdefghijk",
     });
     const a2 = await openSse(`${address.url}/events`, {
-      authorization: "Bearer token-a",
+      authorization: "Bearer sse-token-a-0123456789abcdefghijk",
     });
     await Promise.all([
       a1.waitForComment("connected"),
@@ -560,7 +563,7 @@ describe("GET /events SSE stream", () => {
     ]);
 
     const rejected = await fetch(`${address.url}/events`, {
-      headers: { authorization: "Bearer token-a" },
+      headers: { authorization: "Bearer sse-token-a-0123456789abcdefghijk" },
     });
     expect(rejected.status).toBe(429);
     await expect(rejected.json()).resolves.toEqual({
@@ -569,14 +572,14 @@ describe("GET /events SSE stream", () => {
 
     // A separate token has its own connection quota.
     const b1 = await openSse(`${address.url}/events`, {
-      authorization: "Bearer token-b",
+      authorization: "Bearer sse-token-b-0123456789abcdefghijk",
     });
     await b1.waitForComment("connected");
 
     await store.create(record({ idempotencyKey: "m-1", phase: "planned" }));
     await a1.waitForEvents(1);
 
-    // Disconnecting a1 frees a slot for token-a.
+    // Disconnecting a1 frees a slot for sse-token-a-0123456789abcdefghijk.
     await a1.close();
     await waitUntil(() => {
       const activeGauges = metrics
@@ -586,7 +589,7 @@ describe("GET /events SSE stream", () => {
     });
 
     const a3 = await openSse(`${address.url}/events`, {
-      authorization: "Bearer token-a",
+      authorization: "Bearer sse-token-a-0123456789abcdefghijk",
     });
     expect(a3.status).toBe(200);
     await a3.waitForComment("connected");
@@ -712,7 +715,7 @@ describe("GET /events SSE stream", () => {
     const storeServer = createStoreServer({
       transferStore: new MemoryTransferStore(),
       port: 0,
-      token: "store-secret",
+      token: "store-secret-0123456789abcdefghijklmn",
       onRequest: (event) => {
         if (event.route === "/events" && event.status === 200) {
           storeStreamConnected = true;
@@ -724,12 +727,12 @@ describe("GET /events SSE stream", () => {
 
     const remoteStore = new RemoteTransferStore({
       url: storeAddress.url,
-      token: "store-secret",
+      token: "store-secret-0123456789abcdefghijklmn",
       reconnectDelayMs: 20,
     });
     const remoteWriter = new RemoteTransferStore({
       url: storeAddress.url,
-      token: "store-secret",
+      token: "store-secret-0123456789abcdefghijklmn",
     });
     const remoteApi = await startApi({ store: remoteStore });
 
