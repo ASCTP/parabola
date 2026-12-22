@@ -90,7 +90,7 @@ const STELLAR_BURN_TX = "stellar-burn-1";
 const STELLAR_BURN_TX_2 = "stellar-burn-2";
 const STELLAR_MINT_TX = "stellar-mint-1";
 const STELLAR_MINT_TX_2 = "stellar-mint-2";
-const TOKEN = "inbox-secret";
+const TOKEN = "inbox-test-bearer-token-with-32-chars";
 
 function arcBurnArgs(overrides: Record<string, unknown> = {}) {
   return {
