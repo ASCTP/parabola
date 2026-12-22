@@ -5,6 +5,10 @@ import {
   probeChainAdapter,
 } from "../../src/conformance/chain-adapter.js";
 import { createSimulatedNetwork } from "../../src/conformance/simulated-network.js";
+import {
+  isStellarTransactionHash,
+  stellarAdapterValidators,
+} from "../../src/conformance/validators.js";
 import { AttestationNotReadyError } from "../../src/errors.js";
 import { createSettlementKernel } from "../../src/kernel/kernel.js";
 import type { ArcSigner, StellarSigner } from "../../src/types.js";
@@ -46,8 +50,10 @@ describe("createSimulatedNetwork", () => {
       message: buildBurnMessage({ forwardRecipient: STELLAR_ADDR }),
       attestation: `0x${"11".repeat(65)}`,
     });
-    expect(arcProbe.burn.transactionHash).toMatch(/^0x/);
-    expect(arcProbe.mint.transactionHash).toMatch(/^0x/);
+    // The burn settles on Arc (0x-prefixed); the mint settles on the Stellar
+    // destination named in the message (unprefixed).
+    expect(arcProbe.burn.transactionHash).toMatch(/^0x[0-9a-f]{64}$/);
+    expect(arcProbe.mint.transactionHash).toMatch(/^[0-9a-f]{64}$/);
     expect(arcProbe.recipientCheck).toBe("passed");
 
     const sim2 = createSimulatedNetwork();
@@ -62,8 +68,36 @@ describe("createSimulatedNetwork", () => {
         attestation: `0x${"22".repeat(65)}`,
       },
     );
-    expect(stellarProbe.burn.transactionHash).toMatch(/^0x/);
-    expect(stellarProbe.mint.transactionHash).toMatch(/^0x/);
+    expect(stellarProbe.burn.transactionHash).toMatch(/^[0-9a-f]{64}$/);
+    expect(stellarProbe.mint.transactionHash).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("emits Stellar hashes that pass the Stellar adapter validators", async () => {
+    const sim = createSimulatedNetwork();
+    const stellar = sim.dependencies.chains.stellar;
+
+    expect(() =>
+      assertChainAdapterConforms(stellar, {
+        validators: stellarAdapterValidators,
+      }),
+    ).not.toThrow();
+
+    const probe = await probeChainAdapter(stellar, {
+      network: "testnet",
+      amountRaw: 1_000_000n,
+      recipient: STELLAR_ADDR,
+      signer: stellarSigner,
+      message: buildBurnMessage({ forwardRecipient: STELLAR_ADDR }),
+      attestation: `0x${"33".repeat(65)}`,
+      validators: stellarAdapterValidators,
+    });
+    expect(isStellarTransactionHash(probe.burn.transactionHash)).toBe(true);
+    expect(isStellarTransactionHash(probe.mint.transactionHash)).toBe(true);
+    expect(probe.burn.transactionHash.startsWith("0x")).toBe(false);
+
+    const [burn] = sim.listBurns();
+    expect(burn?.burnTxHash).toBe(probe.burn.transactionHash);
+    expect(isStellarTransactionHash(burn?.burnTxHash ?? "")).toBe(true);
   });
 
   it("runs full transfers in both directions under 1 second with balances, fees, and replay protection", async () => {
@@ -262,7 +296,7 @@ describe("createSimulatedNetwork", () => {
       attestation: attested.attestation as `0x${string}`,
       signer: stellarSigner,
     });
-    expect(mintReceipt.transactionHash).toMatch(/^0x/);
+    expect(mintReceipt.transactionHash).toMatch(/^[0-9a-f]{64}$/);
     expect(sim.isNonceUsed("stellar", 1n)).toBe(true);
   });
 });
