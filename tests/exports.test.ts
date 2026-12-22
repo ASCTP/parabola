@@ -51,6 +51,19 @@ describe("package subpath exports", () => {
       "function",
     );
     expect(conformance.probeChainAdapter).toBeTypeOf("function");
+    expect(conformance.probeSolanaDevnet).toBeTypeOf("function");
+    expect(conformance.runChainAdapterTestKit).toBeTypeOf("function");
+    expect(conformance.createAllowedChainsValidator).toBeTypeOf("function");
+    expect(conformance.isEvmAddress).toBeTypeOf("function");
+    expect(conformance.isEvmTransactionHash).toBeTypeOf("function");
+    expect(conformance.isStellarAddress).toBeTypeOf("function");
+    expect(conformance.isStellarTransactionHash).toBeTypeOf("function");
+    expect(conformance.isSolanaAddress).toBeTypeOf("function");
+    expect(conformance.isSolanaTransactionSignature).toBeTypeOf("function");
+    expect(conformance.isNonEmptyString).toBeTypeOf("function");
+    expect(conformance.arcAdapterValidators).toBeDefined();
+    expect(conformance.stellarAdapterValidators).toBeDefined();
+    expect(conformance.solanaAdapterValidators).toBeDefined();
   });
 
   it("exposes the provider surface", () => {
