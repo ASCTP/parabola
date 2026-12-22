@@ -1,4 +1,20 @@
 import { createApiServer } from "./api.js";
+import {
+  CLI_COMMANDS,
+  DEFAULT_ARC_CONFIRMATIONS,
+  DEFAULT_CURSOR_DIR,
+  DEFAULT_DRAIN_DEADLINE_MS,
+  DEFAULT_INBOX_DIR,
+  DEFAULT_INTERVAL_MS,
+  DEFAULT_STORE_DIR,
+} from "./cli-commands.js";
+import {
+  COMPLETION_SHELLS,
+  type CompletionShell,
+  renderCliUsage,
+  renderCommandHelp,
+  renderCompletion,
+} from "./cli-reference.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
 import {
   CLI_EXIT_CODES,
@@ -14,7 +30,6 @@ import type { TransferStore } from "./execution/contracts.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { RemoteTransferStore } from "./execution/remote-store.js";
 import {
-  MAX_TRANSFER_PAGE_LIMIT,
   parseTransferQueryParams,
   queryTransferStore,
 } from "./execution/query.js";
@@ -75,137 +90,6 @@ export interface CliDependencies {
   createRuntime?: typeof createSettlementRuntime;
   createWorker?: typeof createIndexerWorker;
 }
-
-const DEFAULT_STORE_DIR = ".parabola/transfers";
-const DEFAULT_CURSOR_DIR = ".parabola/cursors";
-const DEFAULT_INBOX_DIR = ".parabola/inbox";
-const DEFAULT_ARC_CONFIRMATIONS = 12;
-const DEFAULT_INTERVAL_MS = 15_000;
-const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
-
-const USAGE = `Usage: parabola <command> [options]
-
-Commands:
-  list       List stored transfer records (--tag, --metadata key=value, --search)
-  reconcile  Apply burn, attestation, or mint evidence to a record
-  resolve    Read what a burn has already committed to
-  inbox      Inspect and attach unmatched or ambiguous indexed events
-  simulate   Run pre-flight checks for a transfer without signing
-  sync       Advance indexer cursors once or continuously
-  serve      Start the HTTP operations API
-  store      Start the HTTP store and lease server
-  token      Generate strong bearer tokens
-
-Common options:
-  --store-dir <path>            Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --store-url <url>             Remote store server URL, or set PARABOLA_STORE_URL
-  --store-token <value>         Remote store bearer token, or set PARABOLA_STORE_TOKEN
-  --network <name>              mainnet or testnet (default: mainnet)
-  --output <table|json|ndjson>  Output format (default: table)
-  --json                        Alias for --output json
-  --structured-exit-codes       Use the structured exit codes (0 ok, 2 usage, 3 not found, 4 conflict, 5 upstream, 6 partial)
-
-list:
-  --phase <list>          Comma-separated transfer phases
-  --from <arc|stellar>    Filter by source chain
-  --to <arc|stellar>      Filter by destination chain
-  --network <name>        Filter by network (mainnet or testnet)
-  --recipient <addr>      Filter by recipient address
-  --source-address <addr> Filter by source burn address
-  --burn-tx <hash>        Filter by burn transaction hash
-  --attestation <hash>    Filter by attestation hash
-  --mint-tx <hash>        Filter by mint transaction hash
-  --created-after <time>  Filter by createdAt >= epoch ms or ISO timestamp
-  --created-before <time> Filter by createdAt <= epoch ms or ISO timestamp
-  --limit <n>             Page size (1..${MAX_TRANSFER_PAGE_LIMIT})
-  --order <asc|desc>      Sort order by creation time (default: asc)
-  --cursor <token>        Opaque pagination cursor from a previous page
-
-reconcile:
-  --key <idempotencyKey>  Required
-  --burn-tx <hash>
-  --attestation <hash>
-  --mint-tx <hash>
-
-resolve:
-  --from <arc|stellar>    Required
-  --burn-tx <hash>        Required
-
-inbox:
-  list                              List unmatched and ambiguous inbox events
-  show <eventId>                    Show details for an inbox event
-  attach <eventId> <idempotencyKey> Verify and attach an inbox event to a transfer
-  --inbox-dir <path>                Inbox store directory (default: ${DEFAULT_INBOX_DIR})
-
-simulate:
-  --from <arc|stellar>    Required
-  --to <arc|stellar>      Required
-  --amount <usdc>         Required
-  --recipient <address>   Required
-  --speed <standard|fast> Default: standard
-  --source-address <addr> Source address for balance and allowance checks
-  --max-fee <usdc>        Max fast fee tolerated before falling back to standard
-  --max-wait <seconds>    Max fast wait seconds before falling back to standard
-  --arc-rpc-url <url>     Override Arc RPC URL
-  --stellar-rpc-url <url> Override Stellar Soroban RPC URL
-
-sync:
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --inbox-dir <path>      Inbox store directory (default: ${DEFAULT_INBOX_DIR})
-  --arc-start-block <n>
-  --arc-confirmations <n> Default: ${DEFAULT_ARC_CONFIRMATIONS}
-  --arc-reorg-window <n>
-  --arc-mode <poll|stream> Arc sync mode (default: poll)
-  --arc-ws-url <url>      WebSocket endpoint override for Arc streaming
-  --stellar-start-ledger <n>
-  --no-arc-burns          Disable Arc burn indexing
-  --no-arc-mints          Disable Arc mint indexing
-  --no-stellar-burns      Disable Stellar burn indexing
-  --no-stellar-mints      Disable Stellar mint indexing
-  --watch                 Keep running
-  --interval <ms>         Watch interval (default: ${DEFAULT_INTERVAL_MS})
-  --drain-timeout <ms>    Graceful shutdown drain deadline in ms (default: ${DEFAULT_DRAIN_DEADLINE_MS})
-
-serve:
-  --cursor-dir <path>              Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --inbox-dir <path>               Inbox store directory (default: ${DEFAULT_INBOX_DIR})
-  --host <name>                    Bind address (default: 127.0.0.1)
-  --port <n>                       Bind port (default: 8787)
-  --token <value>                  Bearer token, or set PARABOLA_API_TOKEN
-  --health-streams <list>          Comma-separated streams for /health (e.g. arc:burns,stellar:mints)
-  --arc-max-lag <blocks>           Max Arc block lag before /health reports degraded (default: 50)
-  --stellar-max-lag <ledgers>      Max Stellar ledger lag before /health reports degraded (default: 30)
-  --indexer-max-staleness <secs>   Max seconds since cursor update before degraded (default: 300)
-
-store:
-  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --inbox-dir <path>              Inbox store directory (default: ${DEFAULT_INBOX_DIR})
-  --host <name>                   Bind address (default: 127.0.0.1)
-  --port <n>                      Bind port (default: 8788)
-  --token <value>                 Bearer token, or set PARABOLA_STORE_TOKEN
-
-store migrate:
-  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --webhook-endpoints-dir <path>  Optional webhook endpoints file store directory
-  --webhook-deliveries-dir <path> Optional webhook deliveries file store directory
-  --backup-dir <path>             Optional base backup directory
-  --json                          Print machine-readable JSON
-
-token generate:
-  --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
-  --json                  Print machine-readable JSON
-
-Exit codes:
-  0  Success
-  1  General runtime failure (or all tasks failed in a batch)
-  2  Invalid usage, unknown command/option, or invalid arguments
-  3  Requested resource not found
-  4  State, lease, cursor, or evidence conflict
-  5  Upstream, network, or retryable service failure
-  6  Partial success (some tasks in a batch succeeded, others failed)
-`;
 
 type FlagValue = string | true | false | string[];
 
@@ -290,8 +174,12 @@ function bestEffortOutputFormat(argv: string[]): CliOutputFormat {
   return "table";
 }
 
-function assertKnownFlags(parsed: ParsedArgs, allowed: string[]): void {
-  const known = new Set(allowed);
+function assertKnownFlags(parsed: ParsedArgs, commandName: string): void {
+  const known = new Set(
+    CLI_COMMANDS.find((command) => command.name === commandName)?.flags.map(
+      (flag) => flag.name,
+    ),
+  );
   for (const name of parsed.values.keys()) {
     if (!known.has(name)) {
       throw new CliUsageError(`Unknown option: --${name}`, { option: name });
@@ -523,35 +411,12 @@ function openStores(parsed: ParsedArgs): StoreHandles {
   };
 }
 
-const STORE_OPTIONS = ["store-dir", "store-url", "store-token"];
-
 async function listCommand(
   parsed: ParsedArgs,
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    ...STORE_OPTIONS,
-    "output",
-    "json",
-    "phase",
-    "from",
-    "to",
-    "network",
-    "recipient",
-    "source-address",
-    "burn-tx",
-    "attestation",
-    "mint-tx",
-    "created-after",
-    "created-before",
-    "limit",
-    "order",
-    "cursor",
-    "tag",
-    "metadata",
-    "search",
-  ]);
+  assertKnownFlags(parsed, "list");
   const { store } = openStores(parsed);
 
   const flagToParam: ReadonlyArray<readonly [string, string]> = [
@@ -661,15 +526,7 @@ async function reconcileCommand(
   format: CliOutputFormat,
   deps: CliDependencies,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    ...STORE_OPTIONS,
-    "key",
-    "burn-tx",
-    "attestation",
-    "mint-tx",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "reconcile");
   const idempotencyKey = requiredStringFlag(parsed, "key");
   const evidence = {
     burnTxHash: stringFlag(parsed, "burn-tx"),
@@ -714,14 +571,7 @@ async function resolveCommand(
   format: CliOutputFormat,
   deps: CliDependencies,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    ...STORE_OPTIONS,
-    "from",
-    "burn-tx",
-    "network",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "resolve");
   const from = chainFlag(parsed);
   const burnTxHash = requiredStringFlag(parsed, "burn-tx");
   const network = networkFlag(parsed);
@@ -802,21 +652,7 @@ async function simulateCommand(
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    "from",
-    "to",
-    "amount",
-    "recipient",
-    "speed",
-    "network",
-    "source-address",
-    "max-fee",
-    "max-wait",
-    "arc-rpc-url",
-    "stellar-rpc-url",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "simulate");
   const from = requiredStringFlag(parsed, "from") as ChainId;
   const to = requiredStringFlag(parsed, "to") as ChainId;
   const amount = requiredStringFlag(parsed, "amount");
@@ -1000,7 +836,7 @@ async function inboxCommand(
   const { inboxStore } = openStores(parsed);
 
   if (subcommand === "list") {
-    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
+    assertKnownFlags(parsed, "inbox list");
     if (args.length > 0) {
       throw new Error(`Unexpected argument: ${args[0]}`);
     }
@@ -1033,7 +869,7 @@ async function inboxCommand(
   }
 
   if (subcommand === "show") {
-    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
+    assertKnownFlags(parsed, "inbox show");
     const [eventId, extra] = args;
     if (!eventId) {
       throw new Error("inbox show requires an event id");
@@ -1062,7 +898,7 @@ async function inboxCommand(
   }
 
   if (subcommand === "attach") {
-    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
+    assertKnownFlags(parsed, "inbox attach");
     const [eventId, idempotencyKey, extra] = args;
     if (!eventId || !idempotencyKey) {
       throw new Error("inbox attach requires <eventId> <idempotencyKey>");
@@ -1099,27 +935,7 @@ async function syncCommand(
   format: CliOutputFormat,
   deps: CliDependencies,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    ...STORE_OPTIONS,
-    "cursor-dir",
-    "inbox-dir",
-    "network",
-    "arc-start-block",
-    "arc-confirmations",
-    "arc-reorg-window",
-    "arc-mode",
-    "arc-ws-url",
-    "arc-burns",
-    "arc-mints",
-    "stellar-start-ledger",
-    "stellar-burns",
-    "stellar-mints",
-    "watch",
-    "interval",
-    "drain-timeout",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "sync");
 
   const network = networkFlag(parsed);
   const arc = arcOptions(parsed, network);
@@ -1237,21 +1053,7 @@ async function serveCommand(
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    ...STORE_OPTIONS,
-    "cursor-dir",
-    "inbox-dir",
-    "network",
-    "host",
-    "port",
-    "token",
-    "health-streams",
-    "arc-max-lag",
-    "stellar-max-lag",
-    "indexer-max-staleness",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "serve");
 
   const network = networkFlag(parsed);
   const indexerStreams = parseHealthStreamsFlag(
@@ -1280,15 +1082,7 @@ async function storeMigrateCommand(
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    "store-dir",
-    "cursor-dir",
-    "webhook-endpoints-dir",
-    "webhook-deliveries-dir",
-    "backup-dir",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "store migrate");
 
   const backupBase = stringFlag(parsed, "backup-dir");
   const targets: Array<{ kind: VersionedRecordKind; directory: string }> = [
@@ -1337,16 +1131,7 @@ async function storeCommand(
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    "store-dir",
-    "cursor-dir",
-    "inbox-dir",
-    "host",
-    "port",
-    "token",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "store");
 
   const server = createStoreServer({
     transferStore: new FileTransferStore(
@@ -1376,7 +1161,7 @@ async function tokenCommand(
       { command: "token" },
     );
   }
-  assertKnownFlags(parsed, ["bytes", "output", "json"]);
+  assertKnownFlags(parsed, "token generate");
   const bytes = integerFlag(
     parsed,
     "bytes",
@@ -1421,6 +1206,22 @@ async function runUntilSignal(
   return CLI_EXIT_CODES.OK;
 }
 
+function completionCommand(parsed: ParsedArgs, io: CliIo): CliExitCode {
+  const [shell, ...extra] = parsed.positionals;
+  assertKnownFlags(parsed, "completion");
+  if (
+    extra.length > 0 ||
+    !COMPLETION_SHELLS.includes(shell as CompletionShell)
+  ) {
+    throw new CliUsageError(
+      `Usage: parabola completion <${COMPLETION_SHELLS.join("|")}>`,
+      { command: "completion" },
+    );
+  }
+  write(io, renderCompletion(shell as CompletionShell));
+  return CLI_EXIT_CODES.OK;
+}
+
 const STRUCTURED_EXIT_CODES_FLAG = "--structured-exit-codes";
 
 export async function main(
@@ -1450,11 +1251,22 @@ async function runCli(
 
   try {
     if (command === undefined || command === "help" || command === "--help") {
-      write(io, USAGE.trimEnd());
+      write(io, (rest[0] && renderCommandHelp(rest)) || renderCliUsage());
       return CLI_EXIT_CODES.OK;
     }
 
     const parsed = parseArgs(rest);
+    if (parsed.values.has("help")) {
+      const help = renderCommandHelp([command, ...parsed.positionals]);
+      if (help === undefined) {
+        throw new CliUsageError(`Unknown command: ${command}`, { command });
+      }
+      write(io, help);
+      return CLI_EXIT_CODES.OK;
+    }
+    if (command === "completion") {
+      return completionCommand(parsed, io);
+    }
     if (command === "token") {
       format = outputFormatFlag(parsed);
       return await tokenCommand(parsed, io, format);
