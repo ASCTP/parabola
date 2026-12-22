@@ -11,6 +11,13 @@ const SQS_PATH_PATTERN = /^\/\d{12}\/[a-zA-Z0-9_-]{1,80}(?:\.fifo)?$/;
 
 export interface AssertWebhookEndpointOptions {
   transports?: WebhookTransportRegistry;
+  /**
+   * When true, an endpoint whose transport is not in the registry is accepted
+   * once its URL is checked. Stored endpoints use this so a process that lacks
+   * a transport can still load the store; only deliveries that need the missing
+   * transport fail at dispatch time.
+   */
+  allowUnregisteredTransport?: boolean;
 }
 
 export function assertSqsQueueUrl(queueUrl: string, endpointId?: string): void {
@@ -33,6 +40,15 @@ export function assertSqsQueueUrl(queueUrl: string, endpointId?: string): void {
     throw new WebhookConfigurationError(
       `Invalid SQS queue URL: ${JSON.stringify(queueUrl)}`,
       endpointId,
+    );
+  }
+}
+
+function assertNonEmptyUrl(endpoint: WebhookEndpoint): void {
+  if (endpoint.url.trim() === "") {
+    throw new WebhookConfigurationError(
+      "Webhook endpoint url must not be empty",
+      endpoint.id,
     );
   }
 }
@@ -84,6 +100,10 @@ export function assertWebhookEndpoint(
   if (!transport) {
     if (transportName === DEFAULT_WEBHOOK_TRANSPORT) {
       assertHttpWebhookDestination(endpoint.url, endpoint.id);
+      return;
+    }
+    if (options.allowUnregisteredTransport) {
+      assertNonEmptyUrl(endpoint);
       return;
     }
     throw new WebhookConfigurationError(

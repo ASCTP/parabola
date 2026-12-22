@@ -280,7 +280,10 @@ export class WebhookDispatcher {
       return [...this.endpoints.values()];
     }
     const endpoints = (await this.endpointStore?.list()) ?? [];
-    assertWebhookEndpoints(endpoints, { transports: this.transports });
+    assertWebhookEndpoints(endpoints, {
+      transports: this.transports,
+      allowUnregisteredTransport: true,
+    });
     return endpoints;
   }
 
@@ -290,7 +293,10 @@ export class WebhookDispatcher {
     }
     const endpoint = await this.endpointStore?.get(id);
     if (endpoint) {
-      assertWebhookEndpoint(endpoint, { transports: this.transports });
+      assertWebhookEndpoint(endpoint, {
+        transports: this.transports,
+        allowUnregisteredTransport: true,
+      });
     }
     return endpoint;
   }
