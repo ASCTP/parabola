@@ -33,7 +33,7 @@ describe("liveness and readiness probes (#123)", () => {
     const api = createApiServer({
       store: new MemoryTransferStore(),
       cursorStore: new MemoryIndexerCursorStore(),
-      token: "super-secret-token",
+      token: "probe-test-bearer-token-at-least-32-chars",
       port: 0,
       metrics,
     });
@@ -179,7 +179,7 @@ describe("liveness and readiness probes (#123)", () => {
     const store = new MemoryTransferStore();
     const server = createStoreServer({
       transferStore: store,
-      token: "store-token",
+      token: "probe-test-bearer-token-at-least-32-chars",
       port: 0,
     });
     servers.push(server);
