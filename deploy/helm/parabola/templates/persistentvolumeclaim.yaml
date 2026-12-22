@@ -1,0 +1,17 @@
+{{- if and .Values.store.file.enabled (not .Values.store.file.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "parabola.storeClaimName" . }}
+  labels:
+    {{- include "parabola.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    {{- toYaml .Values.store.file.accessModes | nindent 4 }}
+  {{- with .Values.store.file.storageClass }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.store.file.size }}
+{{- end }}

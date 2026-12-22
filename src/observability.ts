@@ -1,3 +1,17 @@
+export {
+  isUnexpectedError,
+  MemoryErrorReporter,
+  noopErrorReporter,
+  REDACTED_VALUE,
+  redactSensitiveString,
+  redactSensitiveValue,
+  reportUnexpectedError,
+  scrubErrorContext,
+  type CapturedErrorEvent,
+  type ErrorReportContext,
+  type ErrorReporter,
+} from "./error-reporting.js";
+
 export type MetricKind = "counter" | "gauge" | "histogram";
 
 export type MetricLabels = Record<string, string>;
@@ -173,6 +187,21 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     labels: ["method", "route", "status"],
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.storeRequestDurationMs,
   },
+  parabola_probe_check_ok: {
+    name: "parabola_probe_check_ok",
+    kind: "gauge",
+    unit: "1",
+    description:
+      "Whether a readiness dependency check passed (1) or failed (0).",
+    labels: ["check", "required"],
+  },
+  parabola_probe_check_duration_ms: {
+    name: "parabola_probe_check_duration_ms",
+    kind: "gauge",
+    unit: "ms",
+    description: "Duration of the latest readiness dependency check run.",
+    labels: ["check", "required"],
+  },
   parabola_indexer_task_total: {
     name: "parabola_indexer_task_total",
     kind: "counter",
@@ -201,6 +230,87 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     unit: "ms",
     description: "Duration of complete indexer worker cycles.",
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.indexerCycleDurationMs,
+  },
+  parabola_indexer_stream_breaker_state: {
+    name: "parabola_indexer_stream_breaker_state",
+    kind: "gauge",
+    unit: "{state}",
+    description:
+      "Circuit breaker state per indexer stream (0=closed, 1=half_open, 2=open).",
+    labels: ["task"],
+  },
+  parabola_indexer_stream_consecutive_failures: {
+    name: "parabola_indexer_stream_consecutive_failures",
+    kind: "gauge",
+    unit: "{failure}",
+    description: "Consecutive failure count per supervised indexer stream.",
+    labels: ["task"],
+  },
+  parabola_indexer_stream_backoff_ms: {
+    name: "parabola_indexer_stream_backoff_ms",
+    kind: "gauge",
+    unit: "ms",
+    description:
+      "Current backoff or probe delay per supervised indexer stream.",
+    labels: ["task"],
+  },
+  parabola_indexer_stream_skipped_total: {
+    name: "parabola_indexer_stream_skipped_total",
+    kind: "counter",
+    unit: "{skip}",
+    description:
+      "Total indexer stream runs skipped due to backoff or an open circuit breaker.",
+    labels: ["task", "reason"],
+  },
+  parabola_indexer_head_position: {
+    name: "parabola_indexer_head_position",
+    kind: "gauge",
+    unit: "{block}",
+    description:
+      "Latest observed chain head block or ledger for an indexer stream.",
+    labels: ["chain", "kind", "network"],
+  },
+  parabola_indexer_cursor_position: {
+    name: "parabola_indexer_cursor_position",
+    kind: "gauge",
+    unit: "{block}",
+    description: "Latest persisted indexer cursor block or ledger position.",
+    labels: ["chain", "kind", "network"],
+  },
+  parabola_indexer_lag: {
+    name: "parabola_indexer_lag",
+    kind: "gauge",
+    unit: "{block}",
+    description: "Blocks or ledgers behind chain head for an indexer stream.",
+    labels: ["chain", "kind", "network"],
+  },
+  parabola_indexer_cursor_age_seconds: {
+    name: "parabola_indexer_cursor_age_seconds",
+    kind: "gauge",
+    unit: "s",
+    description: "Seconds elapsed since the indexer cursor was last updated.",
+    labels: ["chain", "kind", "network"],
+  },
+  parabola_indexer_sync_cycles_total: {
+    name: "parabola_indexer_sync_cycles_total",
+    kind: "counter",
+    unit: "{cycle}",
+    description: "Total indexer stream sync cycles executed by status.",
+    labels: ["chain", "kind", "network", "status"],
+  },
+  parabola_indexer_sync_failures_total: {
+    name: "parabola_indexer_sync_failures_total",
+    kind: "counter",
+    unit: "{failure}",
+    description: "Total failed indexer stream sync cycles.",
+    labels: ["chain", "kind", "network"],
+  },
+  parabola_indexer_events_total: {
+    name: "parabola_indexer_events_total",
+    kind: "counter",
+    unit: "{event}",
+    description: "Total chain events processed by indexer outcome.",
+    labels: ["chain", "kind", "network", "outcome"],
   },
   parabola_webhook_enqueued_total: {
     name: "parabola_webhook_enqueued_total",
@@ -433,4 +543,529 @@ export class MemoryLogger implements SettlementLogger {
   reset(): void {
     this.records.length = 0;
   }
+}
+
+export const PROMETHEUS_CONTENT_TYPE =
+  "text/plain; version=0.0.4; charset=utf-8";
+
+/**
+ * Default upper histogram bucket boundaries used when a metric has no custom
+ * boundaries and is not listed in `PARABOLA_METRIC_DEFINITIONS`.
+ */
+export const DEFAULT_PROMETHEUS_HISTOGRAM_BUCKETS: readonly number[] = [
+  1, 5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000, 60_000,
+];
+
+export const DEFAULT_MAX_LABEL_VALUES = 100;
+export const DEFAULT_MAX_SERIES_PER_METRIC = 1_000;
+export const OVERFLOW_LABEL_VALUE = "__other__";
+
+export interface RenderPrometheusOptions {
+  /** Optional custom or overridden instrument metadata keyed by metric name. */
+  definitions?: Readonly<Record<string, MetricInstrumentDefinition>>;
+  /** Optional per-metric histogram bucket boundaries overriding definitions and defaults. */
+  buckets?: Readonly<Record<string, readonly number[]>>;
+  /** Default histogram bucket boundaries when neither `buckets` nor `definitions` specifies them. */
+  defaultBuckets?: readonly number[];
+}
+
+export interface PrometheusMetricsOptions extends RenderPrometheusOptions {
+  /** Maximum distinct label values tracked per `(metric, label)` pair before collapsing. Defaults to 100. */
+  maxLabelValuesPerLabel?: number;
+  /** Maximum distinct label combinations tracked per metric before collapsing. Defaults to 1000. */
+  maxSeriesPerMetric?: number;
+  /** Replacement label value used when a cardinality limit is exceeded. Defaults to `"__other__"`. */
+  overflowLabelValue?: string;
+}
+
+export interface PrometheusCardinalityStats {
+  overflowEvents: number;
+  collapsedLabels: Record<string, number>;
+}
+
+interface HistogramAccumulator {
+  boundaries: readonly number[];
+  bucketCounts: number[];
+  count: number;
+  sum: number;
+  labels?: MetricLabels;
+}
+
+interface ScalarAccumulator {
+  value: number;
+  labels?: MetricLabels;
+}
+
+function sanitizeMetricName(name: string): string {
+  const cleaned = name.replace(/[^a-zA-Z0-9_:]/g, "_");
+  return /^[a-zA-Z_:]/.test(cleaned) ? cleaned : `_${cleaned}`;
+}
+
+function sanitizeLabelName(name: string): string {
+  const cleaned = name.replace(/[^a-zA-Z0-9_]/g, "_");
+  return /^[a-zA-Z_]/.test(cleaned) ? cleaned : `_${cleaned}`;
+}
+
+function escapeHelpText(text: string): string {
+  return text.replace(/\\/g, "\\\\").replace(/\n/g, "\\n");
+}
+
+function escapeLabelValue(value: string): string {
+  return value
+    .replace(/\\/g, "\\\\")
+    .replace(/\n/g, "\\n")
+    .replace(/"/g, '\\"');
+}
+
+function formatPrometheusNumber(value: number): string {
+  if (Number.isNaN(value)) {
+    return "NaN";
+  }
+  if (value === Number.POSITIVE_INFINITY) {
+    return "+Inf";
+  }
+  if (value === Number.NEGATIVE_INFINITY) {
+    return "-Inf";
+  }
+  return String(value);
+}
+
+function formatLabelSet(
+  labels: MetricLabels | undefined,
+  extra?: readonly [string, string],
+): string {
+  const entries: Array<[string, string]> = [];
+  if (labels) {
+    for (const [key, value] of Object.entries(labels)) {
+      const sanitized = sanitizeLabelName(key);
+      if (extra && sanitized === extra[0]) {
+        continue;
+      }
+      entries.push([sanitized, value]);
+    }
+    entries.sort(([left], [right]) => left.localeCompare(right));
+  }
+  if (extra) {
+    entries.push([extra[0], extra[1]]);
+  }
+  if (entries.length === 0) {
+    return "";
+  }
+  const rendered = entries
+    .map(([key, value]) => `${key}="${escapeLabelValue(value)}"`)
+    .join(",");
+  return `{${rendered}}`;
+}
+
+function normalizeBoundaries(boundaries: readonly number[]): number[] {
+  const finite = boundaries.filter((b) => Number.isFinite(b));
+  const unique = Array.from(new Set(finite)).sort((a, b) => a - b);
+  return unique;
+}
+
+function resolveBoundaries(
+  name: string,
+  definitions: Readonly<Record<string, MetricInstrumentDefinition>>,
+  options: RenderPrometheusOptions,
+): number[] {
+  const custom = options.buckets?.[name];
+  if (custom && custom.length > 0) {
+    return normalizeBoundaries(custom);
+  }
+  const defined = definitions[name]?.boundaries;
+  if (defined && defined.length > 0) {
+    return normalizeBoundaries(defined);
+  }
+  return normalizeBoundaries(
+    options.defaultBuckets ?? DEFAULT_PROMETHEUS_HISTOGRAM_BUCKETS,
+  );
+}
+
+function recordHistogramValue(acc: HistogramAccumulator, value: number): void {
+  acc.count += 1;
+  acc.sum += value;
+  for (let i = 0; i < acc.boundaries.length; i += 1) {
+    const boundary = acc.boundaries[i] as number;
+    if (value <= boundary) {
+      acc.bucketCounts[i] = (acc.bucketCounts[i] ?? 0) + 1;
+    }
+  }
+}
+
+interface MetricFamilyState {
+  name: string;
+  kind: MetricKind;
+  scalars?: Map<string, ScalarAccumulator>;
+  histograms?: Map<string, HistogramAccumulator>;
+}
+
+function renderFamilies(
+  families: ReadonlyMap<string, MetricFamilyState>,
+  definitions: Readonly<Record<string, MetricInstrumentDefinition>>,
+): string {
+  const sortedNames = Array.from(families.keys()).sort((a, b) =>
+    a.localeCompare(b),
+  );
+  if (sortedNames.length === 0) {
+    return "";
+  }
+
+  const lines: string[] = [];
+  for (const rawName of sortedNames) {
+    const family = families.get(rawName);
+    if (!family) {
+      continue;
+    }
+    const metricName = sanitizeMetricName(family.name);
+    const definition = definitions[family.name];
+    const help = definition?.description ?? `Metric ${family.name}.`;
+    lines.push(`# HELP ${metricName} ${escapeHelpText(help)}`);
+    lines.push(`# TYPE ${metricName} ${family.kind}`);
+
+    if (family.kind === "histogram" && family.histograms) {
+      const seriesKeys = Array.from(family.histograms.keys()).sort((a, b) =>
+        a.localeCompare(b),
+      );
+      for (const seriesKey of seriesKeys) {
+        const hist = family.histograms.get(seriesKey);
+        if (!hist) {
+          continue;
+        }
+        for (let i = 0; i < hist.boundaries.length; i += 1) {
+          const le = formatPrometheusNumber(hist.boundaries[i] as number);
+          const count = hist.bucketCounts[i] ?? 0;
+          lines.push(
+            `${metricName}_bucket${formatLabelSet(hist.labels, ["le", le])} ${count}`,
+          );
+        }
+        lines.push(
+          `${metricName}_bucket${formatLabelSet(hist.labels, ["le", "+Inf"])} ${hist.count}`,
+        );
+        lines.push(
+          `${metricName}_sum${formatLabelSet(hist.labels)} ${formatPrometheusNumber(hist.sum)}`,
+        );
+        lines.push(
+          `${metricName}_count${formatLabelSet(hist.labels)} ${hist.count}`,
+        );
+      }
+    } else if (family.scalars) {
+      const seriesKeys = Array.from(family.scalars.keys()).sort((a, b) =>
+        a.localeCompare(b),
+      );
+      for (const seriesKey of seriesKeys) {
+        const entry = family.scalars.get(seriesKey);
+        if (!entry) {
+          continue;
+        }
+        lines.push(
+          `${metricName}${formatLabelSet(entry.labels)} ${formatPrometheusNumber(entry.value)}`,
+        );
+      }
+    }
+  }
+
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Aggregate raw `MetricSample` records and format them in Prometheus text
+ * exposition format 0.0.4.
+ */
+export function renderPrometheus(
+  samples: readonly MetricSample[],
+  options: RenderPrometheusOptions = {},
+): string {
+  const definitions = options.definitions
+    ? { ...PARABOLA_METRIC_DEFINITIONS, ...options.definitions }
+    : PARABOLA_METRIC_DEFINITIONS;
+  const families = new Map<string, MetricFamilyState>();
+
+  for (const sample of samples) {
+    let family = families.get(sample.name);
+    if (!family) {
+      family = {
+        name: sample.name,
+        kind: sample.kind,
+        scalars: sample.kind === "histogram" ? undefined : new Map(),
+        histograms: sample.kind === "histogram" ? new Map() : undefined,
+      };
+      families.set(sample.name, family);
+    }
+
+    const key = labelSeriesKey(sample.labels);
+    if (family.kind === "counter" && family.scalars) {
+      const existing = family.scalars.get(key);
+      if (existing) {
+        existing.value += sample.value;
+      } else {
+        family.scalars.set(key, {
+          value: sample.value,
+          labels: copyLabels(sample.labels),
+        });
+      }
+    } else if (family.kind === "gauge" && family.scalars) {
+      family.scalars.set(key, {
+        value: sample.value,
+        labels: copyLabels(sample.labels),
+      });
+    } else if (family.kind === "histogram" && family.histograms) {
+      let hist = family.histograms.get(key);
+      if (!hist) {
+        const boundaries = resolveBoundaries(sample.name, definitions, options);
+        hist = {
+          boundaries,
+          bucketCounts: new Array<number>(boundaries.length).fill(0),
+          count: 0,
+          sum: 0,
+          labels: copyLabels(sample.labels),
+        };
+        family.histograms.set(key, hist);
+      }
+      recordHistogramValue(hist, sample.value);
+    }
+  }
+
+  return renderFamilies(families, definitions);
+}
+
+/**
+ * In-place aggregating `SettlementMetrics` implementation with bounded label
+ * cardinality and Prometheus text exposition output (`render()`).
+ */
+export class PrometheusMetrics implements SettlementMetrics {
+  private readonly definitions: Readonly<
+    Record<string, MetricInstrumentDefinition>
+  >;
+  private readonly maxLabelValuesPerLabel: number;
+  private readonly maxSeriesPerMetric: number;
+  private readonly overflowLabelValue: string;
+  private readonly options: RenderPrometheusOptions;
+  private readonly families = new Map<string, MetricFamilyState>();
+  private readonly seenLabelValues = new Map<string, Set<string>>();
+  private overflowEvents = 0;
+  private readonly collapsedLabels = new Map<string, number>();
+
+  constructor(options: PrometheusMetricsOptions = {}) {
+    if (
+      options.maxLabelValuesPerLabel !== undefined &&
+      (!Number.isInteger(options.maxLabelValuesPerLabel) ||
+        options.maxLabelValuesPerLabel < 1)
+    ) {
+      throw new RangeError("maxLabelValuesPerLabel must be a positive integer");
+    }
+    if (
+      options.maxSeriesPerMetric !== undefined &&
+      (!Number.isInteger(options.maxSeriesPerMetric) ||
+        options.maxSeriesPerMetric < 1)
+    ) {
+      throw new RangeError("maxSeriesPerMetric must be a positive integer");
+    }
+    this.options = options;
+    this.definitions = options.definitions
+      ? { ...PARABOLA_METRIC_DEFINITIONS, ...options.definitions }
+      : PARABOLA_METRIC_DEFINITIONS;
+    this.maxLabelValuesPerLabel =
+      options.maxLabelValuesPerLabel ?? DEFAULT_MAX_LABEL_VALUES;
+    this.maxSeriesPerMetric =
+      options.maxSeriesPerMetric ?? DEFAULT_MAX_SERIES_PER_METRIC;
+    this.overflowLabelValue =
+      options.overflowLabelValue ?? OVERFLOW_LABEL_VALUE;
+  }
+
+  counter(name: string, value = 1, labels?: MetricLabels): void {
+    const family = this.getOrCreateFamily(name, "counter");
+    if (!family.scalars) {
+      return;
+    }
+    const bounded = this.boundLabels(name, labels, family.scalars);
+    const key = labelSeriesKey(bounded);
+    const existing = family.scalars.get(key);
+    if (existing) {
+      existing.value += value;
+    } else {
+      family.scalars.set(key, { value, labels: bounded });
+    }
+  }
+
+  gauge(name: string, value: number, labels?: MetricLabels): void {
+    const family = this.getOrCreateFamily(name, "gauge");
+    if (!family.scalars) {
+      return;
+    }
+    const bounded = this.boundLabels(name, labels, family.scalars);
+    const key = labelSeriesKey(bounded);
+    family.scalars.set(key, { value, labels: bounded });
+  }
+
+  histogram(name: string, value: number, labels?: MetricLabels): void {
+    const family = this.getOrCreateFamily(name, "histogram");
+    if (!family.histograms) {
+      return;
+    }
+    const bounded = this.boundLabels(name, labels, family.histograms);
+    const key = labelSeriesKey(bounded);
+    let hist = family.histograms.get(key);
+    if (!hist) {
+      const boundaries = resolveBoundaries(
+        name,
+        this.definitions,
+        this.options,
+      );
+      hist = {
+        boundaries,
+        bucketCounts: new Array<number>(boundaries.length).fill(0),
+        count: 0,
+        sum: 0,
+        labels: bounded,
+      };
+      family.histograms.set(key, hist);
+    }
+    recordHistogramValue(hist, value);
+  }
+
+  render(): string {
+    if (this.overflowEvents === 0) {
+      return renderFamilies(this.families, this.definitions);
+    }
+    const withOverflow = new Map(this.families);
+    const overflowScalars = new Map<string, ScalarAccumulator>();
+    for (const [compound, count] of this.collapsedLabels.entries()) {
+      const separator = compound.indexOf(":");
+      const metric = separator >= 0 ? compound.slice(0, separator) : compound;
+      const label = separator >= 0 ? compound.slice(separator + 1) : "*";
+      const labels: MetricLabels = { metric, label };
+      overflowScalars.set(labelSeriesKey(labels), { value: count, labels });
+    }
+    withOverflow.set("parabola_metrics_cardinality_overflow_total", {
+      name: "parabola_metrics_cardinality_overflow_total",
+      kind: "counter",
+      scalars: overflowScalars,
+    });
+    const definitions: Record<string, MetricInstrumentDefinition> = {
+      ...this.definitions,
+      parabola_metrics_cardinality_overflow_total: {
+        name: "parabola_metrics_cardinality_overflow_total",
+        kind: "counter",
+        unit: "{event}",
+        description:
+          "Total metric recordings whose label values were collapsed due to cardinality limits.",
+        labels: ["metric", "label"],
+      },
+    };
+    return renderFamilies(withOverflow, definitions);
+  }
+
+  getCardinalityStats(): PrometheusCardinalityStats {
+    const collapsedLabels: Record<string, number> = {};
+    for (const [key, count] of this.collapsedLabels.entries()) {
+      collapsedLabels[key] = count;
+    }
+    return {
+      overflowEvents: this.overflowEvents,
+      collapsedLabels,
+    };
+  }
+
+  reset(): void {
+    this.families.clear();
+    this.seenLabelValues.clear();
+    this.collapsedLabels.clear();
+    this.overflowEvents = 0;
+  }
+
+  private getOrCreateFamily(name: string, kind: MetricKind): MetricFamilyState {
+    const existing = this.families.get(name);
+    if (existing) {
+      return existing;
+    }
+    const created: MetricFamilyState = {
+      name,
+      kind,
+      scalars: kind === "histogram" ? undefined : new Map(),
+      histograms: kind === "histogram" ? new Map() : undefined,
+    };
+    this.families.set(name, created);
+    return created;
+  }
+
+  private recordOverflow(metricName: string, labelName: string): void {
+    this.overflowEvents += 1;
+    const key = `${metricName}:${labelName}`;
+    this.collapsedLabels.set(key, (this.collapsedLabels.get(key) ?? 0) + 1);
+  }
+
+  private boundLabels(
+    metricName: string,
+    labels: MetricLabels | undefined,
+    seriesMap: ReadonlyMap<string, unknown>,
+  ): MetricLabels | undefined {
+    if (!labels) {
+      return undefined;
+    }
+    const result: MetricLabels = {};
+    for (const [labelName, rawValue] of Object.entries(labels)) {
+      const trackerKey = `${metricName}\u0000${labelName}`;
+      let seen = this.seenLabelValues.get(trackerKey);
+      if (!seen) {
+        seen = new Set<string>();
+        this.seenLabelValues.set(trackerKey, seen);
+      }
+      if (seen.has(rawValue)) {
+        result[labelName] = rawValue;
+      } else if (seen.size < this.maxLabelValuesPerLabel) {
+        seen.add(rawValue);
+        result[labelName] = rawValue;
+      } else {
+        result[labelName] = this.overflowLabelValue;
+        this.recordOverflow(metricName, labelName);
+      }
+    }
+
+    const candidateKey = labelSeriesKey(result);
+    if (
+      !seriesMap.has(candidateKey) &&
+      seriesMap.size >= this.maxSeriesPerMetric
+    ) {
+      const collapsed: MetricLabels = {};
+      for (const labelName of Object.keys(result)) {
+        collapsed[labelName] = this.overflowLabelValue;
+      }
+      this.recordOverflow(metricName, "*");
+      return collapsed;
+    }
+
+    return result;
+  }
+}
+
+export function createPrometheusMetrics(
+  options?: PrometheusMetricsOptions,
+): PrometheusMetrics {
+  return new PrometheusMetrics(options);
+}
+
+/**
+ * Render Prometheus text exposition from a `SettlementMetrics` instance when
+ * supported (`PrometheusMetrics` or `MemoryMetrics`). Returns `undefined` when
+ * metrics are not configured or cannot be scraped as Prometheus text.
+ */
+export function renderMetricsForScrape(
+  metrics: SettlementMetrics | undefined,
+): string | undefined {
+  if (!metrics) {
+    return undefined;
+  }
+  if (
+    "render" in metrics &&
+    typeof (metrics as { render?: unknown }).render === "function"
+  ) {
+    return (metrics as { render(): string }).render();
+  }
+  if (
+    "snapshot" in metrics &&
+    typeof (metrics as { snapshot?: unknown }).snapshot === "function"
+  ) {
+    return renderPrometheus((metrics as MemoryMetrics).snapshot());
+  }
+  return undefined;
 }
