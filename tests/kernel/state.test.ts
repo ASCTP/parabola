@@ -68,4 +68,33 @@ describe("transfer state machine", () => {
       InvalidStateTransitionError,
     );
   });
+
+  it("holds a planned transfer for approval and releases it", () => {
+    expect(transition("planned", { type: "APPROVAL_REQUESTED" })).toBe(
+      "awaiting_approval",
+    );
+    expect(transition("awaiting_approval", { type: "APPROVAL_GRANTED" })).toBe(
+      "planned",
+    );
+    expect(transition("awaiting_approval", { type: "APPROVAL_REJECTED" })).toBe(
+      "failed",
+    );
+    expect(transition("awaiting_approval", { type: "APPROVAL_EXPIRED" })).toBe(
+      "failed",
+    );
+  });
+
+  it.each([
+    ["awaiting_approval", "BURN_STARTED"],
+    ["awaiting_approval", "APPROVAL_REQUESTED"],
+    ["burning", "APPROVAL_REQUESTED"],
+    ["planned", "APPROVAL_GRANTED"],
+    ["planned", "APPROVAL_REJECTED"],
+    ["failed", "APPROVAL_GRANTED"],
+    ["minted", "APPROVAL_EXPIRED"],
+  ] as const)("rejects %s on %s", (phase, type) => {
+    expect(() => transition(phase, { type })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
 });

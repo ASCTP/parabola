@@ -112,9 +112,10 @@ export class MemoryTransferStore implements TransferStore {
     owner: string,
     leaseMs: number,
   ): Promise<TransferClaim> {
+    const record = await this.get(idempotencyKey);
+    // No await between reading and setting the lease, or two concurrent claims both win.
     const now = Date.now();
     const lease = this.leases.get(idempotencyKey);
-    const record = await this.get(idempotencyKey);
     if (lease && lease.expiresAt > now && lease.owner !== owner) {
       return { status: "busy", record };
     }
