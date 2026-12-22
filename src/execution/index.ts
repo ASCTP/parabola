@@ -14,6 +14,7 @@ export {
 export {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
+  PolicyDeniedError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,
@@ -31,6 +32,22 @@ export {
   type FileTransferStoreOptions,
 } from "./file-store.js";
 export { MemoryTransferStore } from "./memory-store.js";
+export {
+  evaluateTransferPolicy,
+  InvalidTransferPolicyError,
+  loadTransferPolicyFile,
+  parseTransferPolicy,
+  POLICY_COUNTED_PHASES,
+  type PolicyTransfer,
+  type RollingLimitRule,
+  storeUsage,
+  type TransferPolicy,
+  type TransferPolicyContext,
+  type TransferPolicyDecision,
+  type TransferPolicyRule,
+  type TransferPolicyRuleType,
+  type TransferPolicyWindow,
+} from "./policy.js";
 export {
   RemoteTransferStore,
   type RemoteTransferStoreOptions,

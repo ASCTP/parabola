@@ -59,6 +59,8 @@ const VALID_PHASES: ReadonlySet<string> = new Set<TransferPhase>([
   "attested",
   "minting",
   "minted",
+  "pending",
+  "recoverable",
   "failed",
 ]);
 

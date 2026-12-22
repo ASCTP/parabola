@@ -18,11 +18,19 @@ import {
 } from "./contracts.js";
 import {
   InvalidIdempotencyKeyError,
+  PolicyDeniedError,
   TransferConflictError,
   TransferLeaseLostError,
   TransferPersistenceError,
 } from "./errors.js";
+import type { SettlementMetrics } from "../observability.js";
 import { validateTransferMetadataAndTags } from "./metadata.js";
+import {
+  evaluateTransferPolicy,
+  storeUsage,
+  type TransferPolicy,
+  withPolicyLock,
+} from "./policy.js";
 import { resultFromRecord } from "./record.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
@@ -31,6 +39,13 @@ export interface ExecuteTransferOptions {
   idempotencyKey: string;
   owner?: string;
   leaseMs?: number;
+  /**
+   * Evaluated after the record is created and before the burn. A loader function is
+   * called on every execution, so a policy kept in a file or a store can change.
+   */
+  policy?: TransferPolicy | (() => TransferPolicy | Promise<TransferPolicy>);
+  /** Records `parabola_policy_decisions_total`. */
+  metrics?: SettlementMetrics;
 }
 
 export interface ExecuteTransferOutcome {
@@ -190,6 +205,47 @@ async function persistFailure(
       result,
       { cause: err },
     );
+  }
+}
+
+async function applyTransferPolicy(
+  store: TransferStore,
+  record: TransferRecord,
+  options: ExecuteTransferOptions,
+  startBurning: () => Promise<void>,
+): Promise<void> {
+  try {
+    const source = options.policy as NonNullable<
+      ExecuteTransferOptions["policy"]
+    >;
+    const policy = typeof source === "function" ? await source() : source;
+    // The record moves to burning inside the lock, so the next evaluation counts it.
+    await withPolicyLock(store, policy, async () => {
+      const decision = await evaluateTransferPolicy(policy, record, {
+        usage: storeUsage(store, record.idempotencyKey),
+      });
+      record.policyDecision = decision;
+      options.metrics?.counter("parabola_policy_decisions_total", 1, {
+        policy: policy.id,
+        decision: decision.allowed ? "allowed" : "denied",
+        rule: decision.ruleId ?? "none",
+      });
+      if (!decision.allowed) {
+        const denied = new PolicyDeniedError(decision, record);
+        record.phase = "failed";
+        record.error = denied.message;
+        record.updatedAt = Date.now();
+        await persistFailure(store, record);
+        throw denied;
+      }
+      await startBurning();
+    });
+  } catch (err) {
+    // A policy that could not be loaded or locked decided nothing, so the key stays free.
+    if (record.phase === "planned") {
+      await store.delete(record.idempotencyKey).catch(() => undefined);
+    }
+    throw err;
   }
 }
 
@@ -375,17 +431,24 @@ export async function executeTransfer(
       );
     }
 
-    record.phase = "burning";
-    record.updatedAt = Date.now();
-    try {
-      await store.put(record);
-    } catch (err) {
-      throw new TransferPersistenceError(
-        "Failed to persist transfer start",
-        record,
-        undefined,
-        { cause: err },
-      );
+    const startBurning = async () => {
+      record.phase = "burning";
+      record.updatedAt = Date.now();
+      try {
+        await store.put(record);
+      } catch (err) {
+        throw new TransferPersistenceError(
+          "Failed to persist transfer start",
+          record,
+          undefined,
+          { cause: err },
+        );
+      }
+    };
+    if (options.policy) {
+      await applyTransferPolicy(store, record, options, startBurning);
+    } else {
+      await startBurning();
     }
 
     let result: TransferResult;

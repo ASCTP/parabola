@@ -1,3 +1,4 @@
+import type { TransferPolicyDecision } from "./policy.js";
 import type { TransferPhase } from "../kernel/state.js";
 import type {
   ChainId,
@@ -42,6 +43,8 @@ export interface TransferRecord {
   metadata?: TransferMetadata;
   /** Caller tags. Stored and filtered in the transfer store, never placed on chain. */
   tags?: string[];
+  /** The transfer policy's decision, when the execution ran under one. */
+  policyDecision?: TransferPolicyDecision;
   createdAt: number;
   updatedAt: number;
 }
