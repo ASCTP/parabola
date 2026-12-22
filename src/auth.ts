@@ -49,7 +49,7 @@ interface FailureEntry {
 }
 
 export type AuthCheckResult =
-  | { ok: true }
+  | { ok: true; tokenIndex: number }
   | { ok: false; status: 401; error: string }
   | { ok: false; status: 429; error: string; retryAfterSeconds: number };
 
@@ -136,7 +136,7 @@ function assertNonNegativeInt(value: number, name: string): void {
 }
 
 export class BearerAuthGuard {
-  private readonly expectedToken: string;
+  private readonly expectedTokens: readonly string[];
   private readonly maxFailedAttempts: number;
   private readonly baseDelayMs: number;
   private readonly maxDelayMs: number;
@@ -148,15 +148,26 @@ export class BearerAuthGuard {
   private readonly logger?: SettlementLogger;
   private readonly entries = new Map<string, FailureEntry>();
 
+  /**
+   * Accepts one bearer token or a list of tokens. Every configured token must
+   * meet the minimum length policy. A request matches when it presents any of
+   * the configured tokens.
+   */
   constructor(
-    token: string,
+    tokens: string | readonly string[],
     options: AuthOptions = {},
     logger?: SettlementLogger,
   ) {
     const minTokenLength = options.minTokenLength ?? DEFAULT_MIN_TOKEN_LENGTH;
-    validateAuthToken(token, minTokenLength);
+    const unique = [...new Set(typeof tokens === "string" ? [tokens] : tokens)];
+    if (unique.length === 0) {
+      throw new RangeError("At least one bearer token must be configured");
+    }
+    for (const token of unique) {
+      validateAuthToken(token, minTokenLength);
+    }
 
-    this.expectedToken = token;
+    this.expectedTokens = unique;
     this.maxFailedAttempts =
       options.maxFailedAttempts ?? DEFAULT_AUTH_MAX_FAILED_ATTEMPTS;
     this.baseDelayMs = options.baseDelayMs ?? DEFAULT_AUTH_BASE_DELAY_MS;
@@ -214,14 +225,20 @@ export class BearerAuthGuard {
     }
 
     const presented = extractBearerToken(authorization);
-    // Always run constant-time comparison even when header is missing/malformed.
-    const matches =
-      compareTokens(presented ?? "", this.expectedToken) &&
-      presented !== undefined;
+    // Compare against every configured token, even after a match, so the
+    // timing does not reveal which token (or how many) matched.
+    let matchIndex = -1;
+    this.expectedTokens.forEach((expected, index) => {
+      const matched =
+        compareTokens(presented ?? "", expected) && presented !== undefined;
+      if (matched && matchIndex === -1) {
+        matchIndex = index;
+      }
+    });
 
-    if (matches) {
+    if (matchIndex !== -1) {
       this.entries.delete(address);
-      return { ok: true };
+      return { ok: true, tokenIndex: matchIndex };
     }
 
     const failures = (existing?.failures ?? 0) + 1;

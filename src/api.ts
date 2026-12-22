@@ -78,7 +78,17 @@ import {
   clientAddressFor,
   sendAuthFailure,
 } from "./auth.js";
+import {
+  createApiOpenApiDocument,
+  type ApiOpenApiDocument,
+  type OpenApiDocumentOptions,
+} from "./openapi.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
+import {
+  TransferEventHub,
+  type ApiEventsOptions,
+  type TransferEventRoute,
+} from "./sse.js";
 import type {
   ChainId,
   Network,
@@ -120,10 +130,14 @@ export interface ApiServerOptions {
   host?: string;
   port?: number;
   token?: string;
+  /** Additional bearer tokens accepted alongside `token`. Each must meet the minimum token length. */
+  tokens?: readonly string[];
   /** Enable the read-only operator console at `/console`. Default: false. */
   console?: boolean;
   auth?: AuthOptions;
   maxBodyBytes?: number;
+  /** Options for the `GET /events` transfer change stream. */
+  events?: ApiEventsOptions;
   metrics?: SettlementMetrics;
   /** Optional indexer streams checked on `GET /health` for lag/freshness degradation. */
   indexerStreams?: readonly IndexerStreamConfig[];
@@ -208,6 +222,8 @@ function methodNotAllowed(response: ServerResponse): void {
 function routeFor(path: string): string {
   if (
     path === "/health" ||
+    path === "/openapi.json" ||
+    path === "/events" ||
     path === "/livez" ||
     path === "/readyz" ||
     path === "/metrics" ||
@@ -319,6 +335,17 @@ function requestPath(request: IncomingMessage): string {
   }
 }
 
+function resolveAllowedTokens(options: ApiServerOptions): string[] {
+  const unique = new Set<string>();
+  if (options.token !== undefined) {
+    unique.add(options.token);
+  }
+  for (const entry of options.tokens ?? []) {
+    unique.add(entry);
+  }
+  return [...unique];
+}
+
 async function handle(
   request: IncomingMessage,
   response: ServerResponse,
@@ -326,6 +353,8 @@ async function handle(
   runtime: ApiRuntime,
   readiness: ReadinessProbeRunner,
   authGuard: BearerAuthGuard | undefined,
+  eventHub: TransferEventHub,
+  openApiDocument: ApiOpenApiDocument,
 ): Promise<void> {
   const url = new URL(
     request.url ?? "/",
@@ -408,6 +437,7 @@ async function handle(
     }
   }
 
+  let tokenBucket = "anonymous";
   if (authGuard !== undefined) {
     const auth = await authGuard.verify(
       clientAddressFor(request),
@@ -417,6 +447,25 @@ async function handle(
       sendAuthFailure(response, auth);
       return;
     }
+    tokenBucket = `token:${auth.tokenIndex}`;
+  }
+
+  if (path === "/openapi.json") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    sendJson(response, 200, openApiDocument);
+    return;
+  }
+
+  if (path === "/events") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    eventHub.connect(request, response, url, tokenBucket);
+    return;
   }
 
   if (path === "/metrics") {
@@ -637,7 +686,7 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
-    if (options.token === undefined) {
+    if (authGuard === undefined) {
       sendJson(response, 403, {
         error: "Inbox attach requires bearer token authentication",
       });
@@ -721,6 +770,12 @@ export {
   type AuthOptions,
 } from "./auth.js";
 export {
+  createApiOpenApiDocument,
+  type ApiOpenApiDocument,
+  type OpenApiDocumentOptions,
+};
+export type { ApiEventsOptions, TransferEventRoute };
+export {
   createStoreServer,
   type StoreAddress,
   type StoreRequestEvent,
@@ -729,10 +784,17 @@ export {
 } from "./store-server.js";
 
 export function createApiServer(options: ApiServerOptions): ApiServer {
+  const allowedTokens = resolveAllowedTokens(options);
   const authGuard =
-    options.token !== undefined
-      ? new BearerAuthGuard(options.token, options.auth, options.logger)
+    allowedTokens.length > 0
+      ? new BearerAuthGuard(allowedTokens, options.auth, options.logger)
       : undefined;
+  const eventHub = new TransferEventHub(
+    options.store,
+    options.events,
+    options.metrics,
+  );
+  const openApiDocument = createApiOpenApiDocument();
   const runtime =
     options.runtime ??
     createSettlementRuntime(options.store, {
@@ -775,33 +837,37 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, runtime, readiness, authGuard).then(
-      observe,
-      (error) => {
-        const traceHeader =
-          request.headers["x-trace-id"] ?? request.headers["x-request-id"];
-        const traceId = Array.isArray(traceHeader)
-          ? traceHeader[0]
-          : traceHeader;
-        reportUnexpectedError(options.errorReporter, error, {
-          component: "api",
-          phase: route,
-          traceId,
-          extra: { method, route },
-        });
-        if (response.headersSent) {
-          response.destroy();
-          observe();
-          return;
-        }
-        const body =
-          error instanceof InboxEventMismatchError
-            ? { error: messageFor(error), differences: error.differences }
-            : { error: messageFor(error) };
-        sendJson(response, statusFor(error), body);
+    void handle(
+      request,
+      response,
+      options,
+      runtime,
+      readiness,
+      authGuard,
+      eventHub,
+      openApiDocument,
+    ).then(observe, (error) => {
+      const traceHeader =
+        request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+      const traceId = Array.isArray(traceHeader) ? traceHeader[0] : traceHeader;
+      reportUnexpectedError(options.errorReporter, error, {
+        component: "api",
+        phase: route,
+        traceId,
+        extra: { method, route },
+      });
+      if (response.headersSent) {
+        response.destroy();
         observe();
-      },
-    );
+        return;
+      }
+      const body =
+        error instanceof InboxEventMismatchError
+          ? { error: messageFor(error), differences: error.differences }
+          : { error: messageFor(error) };
+      sendJson(response, statusFor(error), body);
+      observe();
+    });
   });
 
   return {
@@ -814,6 +880,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
         };
         const onListening = () => {
           server.off("error", onError);
+          eventHub.start();
           const address = server.address();
           if (typeof address !== "object" || address === null) {
             reject(new Error("API server did not expose a TCP address"));
@@ -831,6 +898,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       });
     },
     close() {
+      eventHub.close();
       return new Promise((resolve, reject) => {
         if (!server.listening) {
           resolve();
