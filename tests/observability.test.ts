@@ -254,6 +254,17 @@ describe("OpenTelemetry metrics adapter", () => {
     });
     metrics.counter("parabola_indexer_cycle_total", 1, { status: "ok" });
     metrics.histogram("parabola_indexer_cycle_duration_ms", 310);
+    metrics.gauge("parabola_indexer_stream_state", 1, {
+      stream: "arc:testnet:burns",
+      state: "connected",
+    });
+    metrics.counter("parabola_indexer_stream_events_total", 1, {
+      stream: "arc:testnet:burns",
+      outcome: "reconciled",
+    });
+    metrics.counter("parabola_indexer_stream_reconnects_total", 1, {
+      stream: "arc:testnet:burns",
+    });
     metrics.gauge("parabola_indexer_stream_breaker_state", 0, {
       task: "arc-burns",
     });
@@ -355,7 +366,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(15);
+    expect(fake.counterAdds).toHaveLength(17);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
@@ -372,6 +383,11 @@ describe("OpenTelemetry metrics adapter", () => {
         name: "parabola_api_sse_connections_active",
         value: 2,
         attributes: undefined,
+      },
+      {
+        name: "parabola_indexer_stream_state",
+        value: 1,
+        attributes: { stream: "arc:testnet:burns", state: "connected" },
       },
       {
         name: "parabola_indexer_stream_breaker_state",
