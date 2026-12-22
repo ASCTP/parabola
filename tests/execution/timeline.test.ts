@@ -10,6 +10,7 @@ import { TransferError } from "../../src/errors.js";
 import type {
   TransferRecord,
   TransferStore,
+  TransferTimelineEntry,
 } from "../../src/execution/contracts.js";
 import { TransferLeaseLostError } from "../../src/execution/errors.js";
 import { executeTransfer } from "../../src/execution/executor.js";
@@ -262,9 +263,9 @@ describe("transfer phase-transition timeline", () => {
     expect(mintSummary.reconciled[0]?.record.mintTxHash).toBe(
       "stellar-mint-tx",
     );
-    expect(mintSummary.reconciled[0]?.record.timeline?.map((e) => e.to)).toEqual(
-      ["burned"],
-    );
+    expect(
+      mintSummary.reconciled[0]?.record.timeline?.map((e) => e.to),
+    ).toEqual(["burned"]);
 
     await store.create(
       legacyRecord({
@@ -724,7 +725,9 @@ describe("transfer phase-transition timeline", () => {
       ],
       "success",
     );
-    await executeTransfer(kernel, store, PARAMS, { idempotencyKey: "exec-replay" });
+    await executeTransfer(kernel, store, PARAMS, {
+      idempotencyKey: "exec-replay",
+    });
     const before = (await store.get("exec-replay"))?.timeline;
 
     const replay = await executeTransfer(kernel, store, PARAMS, {
@@ -772,5 +775,147 @@ describe("transfer phase-transition timeline", () => {
       "planned",
       "burning",
     ]);
+  });
+
+  it("does not append a recoverable to recoverable entry on burn reconcile", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(
+      legacyRecord({ idempotencyKey: "recoverable-1", phase: "recoverable" }),
+    );
+
+    const outcome = await reconcileTransfer(store, {
+      idempotencyKey: "recoverable-1",
+      evidence: { burnTxHash: "0xburn-recoverable" },
+    });
+
+    expect(outcome.changed).toBe(true);
+    expect(outcome.record.phase).toBe("recoverable");
+    expect(outcome.record.burnTxHash).toBe("0xburn-recoverable");
+    expect(outcome.record.timeline ?? []).toEqual([]);
+  });
+
+  it("keys the compact evidence ref to the entry phase", () => {
+    const entries: TransferTimelineEntry[] = [
+      {
+        from: "attesting",
+        to: "burned",
+        timestamp: 1_000,
+        source: "reconciler",
+        evidence: { burnTxHash: "0xburn-key", attestationHash: "0xatt-key" },
+      },
+      {
+        from: "minting",
+        to: "minted",
+        timestamp: 2_000,
+        source: "executor",
+        evidence: {
+          burnTxHash: "0xburn-key",
+          attestationHash: "0xatt-key",
+          mintTxHash: "0xmint-key",
+        },
+      },
+    ];
+
+    expect(compactTimeline(entries).map((entry) => entry.evidenceRef)).toEqual([
+      "0xburn-key",
+      "0xmint-key",
+    ]);
+  });
+
+  it("rejects non-positive compact timeline limits", () => {
+    const entries = [
+      {
+        to: "burned" as const,
+        timestamp: 1_000,
+        source: "executor" as const,
+      },
+    ];
+    expect(() => compactTimeline(entries, 0)).toThrow(RangeError);
+    expect(() => compactTimeline(entries, -1)).toThrow(RangeError);
+    expect(() => compactTimeline(entries, 1.5)).toThrow(RangeError);
+    expect(() => compactTimeline(undefined, 0)).toThrow(RangeError);
+    expect(() =>
+      transferWebhookEvent(legacyRecord(), {
+        includeTimeline: true,
+        maxTimelineEntries: 0,
+      }),
+    ).toThrow(RangeError);
+  });
+
+  it("flags a webhook timeline as truncated when the compact slice drops entries", () => {
+    const record = legacyRecord({ idempotencyKey: "slice-1" });
+    for (let index = 1; index <= 3; index += 1) {
+      appendTimelineEntry(record, {
+        from: "burning",
+        to: "recoverable",
+        source: "executor",
+        timestamp: index * 1_000,
+        note: `attempt-${index}`,
+      });
+    }
+
+    const full = transferWebhookEvent(record, {
+      id: "evt-full",
+      createdAt: 4_000,
+      includeTimeline: true,
+    });
+    expect(full.data.timeline).toHaveLength(3);
+    expect(full.data.timelineTruncated).toBeUndefined();
+
+    const sliced = transferWebhookEvent(record, {
+      id: "evt-slice",
+      createdAt: 4_000,
+      includeTimeline: true,
+      maxTimelineEntries: 2,
+    });
+    expect(sliced.data.timeline?.map((entry) => entry.note)).toEqual([
+      "attempt-2",
+      "attempt-3",
+    ]);
+    expect(sliced.data.timelineTruncated).toBe(true);
+    expect(sliced.data.timelineOmittedCount).toBe(1);
+    expect(sliced.data.timelineTruncationNote).toContain("1 earlier");
+  });
+
+  it("lists a show key beyond the first page and rejects show with paging", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "parabola-timeline-show-"));
+    tempDirs.push(dir);
+    const store = new FileTransferStore(dir);
+    for (const key of ["show-a", "show-b", "show-c"]) {
+      const record = legacyRecord({ idempotencyKey: key, createdAt: 1_000 });
+      appendTimelineEntry(record, {
+        from: "planned",
+        to: "burning",
+        source: "executor",
+        timestamp: 1_000,
+      });
+      await store.create(record);
+    }
+
+    const keyed = captureCli();
+    await expect(
+      main(
+        ["list", "--store-dir", dir, "--show", "show-c", "--limit", "1"],
+        keyed.io,
+      ),
+    ).resolves.not.toBe(0);
+    expect(keyed.stderr.join("")).toContain("cannot be combined");
+
+    const direct = captureCli();
+    await expect(
+      main(["list", "--store-dir", dir, "--show", "show-c"], direct.io),
+    ).resolves.toBe(0);
+    const directOutput = direct.stdout.join("");
+    expect(directOutput).toContain("show-c");
+    expect(directOutput).toContain("planned->burning");
+    expect(directOutput).not.toContain("No transfers.");
+
+    const paged = captureCli();
+    await expect(
+      main(["list", "--store-dir", dir, "--limit", "1", "--show"], paged.io),
+    ).resolves.toBe(0);
+    const pagedOutput = paged.stdout.join("");
+    expect(pagedOutput).toContain("nextCursor:");
+    expect(pagedOutput).toContain("timeline:");
   });
 });
