@@ -38,6 +38,11 @@ import {
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
 import {
+  getIndexerStatus,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+} from "./indexer/status.js";
+import {
   PROMETHEUS_CONTENT_TYPE,
   renderMetricsForScrape,
   type SettlementLogger,
@@ -93,6 +98,10 @@ export interface ApiServerOptions {
   auth?: AuthOptions;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  /** Optional indexer streams checked on `GET /health` for lag/freshness degradation. */
+  indexerStreams?: readonly IndexerStreamConfig[];
+  /** Lag and freshness thresholds used when evaluating `indexerStreams` on `GET /health`. */
+  indexerThresholds?: IndexerLagThresholds;
   /** When true, `GET /metrics` bypasses bearer token authentication for scrapers. Defaults to false. */
   metricsPublic?: boolean;
   logger?: SettlementLogger;
@@ -279,6 +288,19 @@ async function handle(
   if (path === "/health") {
     if (request.method !== "GET") {
       methodNotAllowed(response);
+      return;
+    }
+    if (options.indexerStreams && options.indexerStreams.length > 0) {
+      const indexer = await getIndexerStatus({
+        cursorStore: options.cursorStore,
+        streams: options.indexerStreams,
+        thresholds: options.indexerThresholds,
+      });
+      sendJson(response, 200, {
+        status: indexer.status,
+        ...(indexer.reasons.length > 0 ? { reasons: indexer.reasons } : {}),
+        indexer,
+      });
       return;
     }
     sendJson(response, 200, { status: "ok" });
@@ -507,6 +529,16 @@ async function handle(
   sendJson(response, 404, { error: "Not found" });
 }
 
+export {
+  DEFAULT_INDEXER_THRESHOLDS,
+  getIndexerStatus,
+  type GetIndexerStatusOptions,
+  type IndexerHealthStatus,
+  type IndexerKind,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+  type IndexerStreamStatus,
+} from "./indexer/status.js";
 export {
   BearerAuthGuard,
   compareTokens,
