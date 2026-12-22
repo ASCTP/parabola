@@ -38,12 +38,17 @@ import {
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
 import {
+  PROMETHEUS_CONTENT_TYPE,
+  renderMetricsForScrape,
+  type SettlementLogger,
+  type SettlementMetrics,
+} from "./observability.js";
+import {
   type AuthOptions,
   BearerAuthGuard,
   clientAddressFor,
   sendAuthFailure,
 } from "./auth.js";
-import type { SettlementLogger, SettlementMetrics } from "./observability.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import type {
   ChainId,
@@ -88,6 +93,8 @@ export interface ApiServerOptions {
   auth?: AuthOptions;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  /** When true, `GET /metrics` bypasses bearer token authentication for scrapers. Defaults to false. */
+  metricsPublic?: boolean;
   logger?: SettlementLogger;
   errorReporter?: ErrorReporter;
   onRequest?: (event: ApiRequestEvent) => void;
@@ -152,7 +159,12 @@ function methodNotAllowed(response: ServerResponse): void {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers" || path === "/simulate") {
+  if (
+    path === "/health" ||
+    path === "/metrics" ||
+    path === "/transfers" ||
+    path === "/simulate"
+  ) {
     return path;
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
@@ -293,6 +305,19 @@ async function handle(
     return;
   }
 
+  if (path === "/metrics" && options.metricsPublic === true) {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
+  }
+
   if (authGuard !== undefined) {
     const auth = await authGuard.verify(
       clientAddressFor(request),
@@ -300,6 +325,19 @@ async function handle(
     );
     if (!auth.ok) {
       sendAuthFailure(response, auth);
+      return;
+    }
+  }
+
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
       return;
     }
   }
@@ -316,6 +354,19 @@ async function handle(
     const report = await simulate(simulateParams);
     sendJson(response, 200, report);
     return;
+  }
+
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
   }
 
   if (path === "/transfers") {

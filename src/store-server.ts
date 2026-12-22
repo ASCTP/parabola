@@ -41,12 +41,17 @@ import {
   InvalidIndexerCursorError,
 } from "./indexer/errors.js";
 import {
+  PROMETHEUS_CONTENT_TYPE,
+  renderMetricsForScrape,
+  type SettlementLogger,
+  type SettlementMetrics,
+} from "./observability.js";
+import {
   type AuthOptions,
   BearerAuthGuard,
   clientAddressFor,
   sendAuthFailure,
 } from "./auth.js";
-import type { SettlementLogger, SettlementMetrics } from "./observability.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
@@ -60,6 +65,8 @@ export interface StoreServerOptions {
   auth?: AuthOptions;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  /** When true, `GET /metrics` bypasses bearer token authentication for scrapers. Defaults to false. */
+  metricsPublic?: boolean;
   logger?: SettlementLogger;
   errorReporter?: ErrorReporter;
   onRequest?: (event: StoreRequestEvent) => void;
@@ -121,7 +128,7 @@ function messageFor(error: unknown): string {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers") {
+  if (path === "/health" || path === "/metrics" || path === "/transfers") {
     return path;
   }
   const actionMatch = /^\/transfers\/[^/]+\/(claim|renew|release)$/.exec(path);
@@ -221,6 +228,19 @@ async function handle(
     return;
   }
 
+  if (path === "/metrics" && options.metricsPublic === true) {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
+  }
+
   if (authGuard !== undefined) {
     const auth = await authGuard.verify(
       clientAddressFor(request),
@@ -228,6 +248,19 @@ async function handle(
     );
     if (!auth.ok) {
       sendAuthFailure(response, auth);
+      return;
+    }
+  }
+
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
       return;
     }
   }
