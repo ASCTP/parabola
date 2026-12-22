@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   createOpenTelemetryMetrics,
+  createPrometheusMetrics,
+  DEFAULT_PROMETHEUS_HISTOGRAM_BUCKETS,
   JsonLogger,
   MemoryLogger,
   MemoryMetrics,
@@ -11,7 +13,10 @@ import {
   type OtelMetricOptions,
   type OtelObservableCallback,
   PARABOLA_METRIC_DEFINITIONS,
+  PROMETHEUS_CONTENT_TYPE,
+  PrometheusMetrics,
   RECOMMENDED_HISTOGRAM_BOUNDARIES,
+  renderPrometheus,
 } from "../src/observability.js";
 
 describe("memory metrics", () => {
@@ -403,5 +408,322 @@ describe("OpenTelemetry metrics adapter", () => {
       adapter.gauge("parabola_inflight_transfers", 1, { network: "testnet" });
       adapter.dispose();
     }).not.toThrow();
+  });
+});
+
+interface ParsedPromSample {
+  name: string;
+  labels: Record<string, string>;
+  value: number;
+}
+
+interface ParsedPromFamily {
+  name: string;
+  help?: string;
+  type?: string;
+  samples: ParsedPromSample[];
+}
+
+/**
+ * Strict Prometheus text exposition format 0.0.4 parser used to validate
+ * generated output without external runtime dependencies.
+ */
+function parsePrometheusText(text: string): ParsedPromFamily[] {
+  const families = new Map<string, ParsedPromFamily>();
+  const ensureFamily = (name: string): ParsedPromFamily => {
+    let existing = families.get(name);
+    if (!existing) {
+      existing = { name, samples: [] };
+      families.set(name, existing);
+    }
+    return existing;
+  };
+
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (line === "") {
+      continue;
+    }
+    if (line.startsWith("# HELP ")) {
+      const rest = line.slice("# HELP ".length);
+      const sep = rest.indexOf(" ");
+      if (sep <= 0) {
+        throw new Error(`Invalid HELP line: ${line}`);
+      }
+      const name = rest.slice(0, sep);
+      ensureFamily(name).help = rest.slice(sep + 1);
+      continue;
+    }
+    if (line.startsWith("# TYPE ")) {
+      const match =
+        /^# TYPE ([a-zA-Z_:][a-zA-Z0-9_:]*) (counter|gauge|histogram|summary|untyped)$/.exec(
+          line,
+        );
+      if (!match) {
+        throw new Error(`Invalid TYPE line: ${line}`);
+      }
+      ensureFamily(match[1] as string).type = match[2];
+      continue;
+    }
+    if (line.startsWith("#")) {
+      continue;
+    }
+
+    const sampleMatch =
+      /^([a-zA-Z_:][a-zA-Z0-9_:]*)(?:\{([^}]*)\})?\s+(\+Inf|-Inf|NaN|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)$/.exec(
+        line,
+      );
+    if (!sampleMatch) {
+      throw new Error(`Invalid Prometheus sample line: ${line}`);
+    }
+    const metricName = sampleMatch[1] as string;
+    const rawLabels = sampleMatch[2];
+    const rawValue = sampleMatch[3] as string;
+    const labels: Record<string, string> = {};
+
+    if (rawLabels !== undefined && rawLabels.length > 0) {
+      let i = 0;
+      while (i < rawLabels.length) {
+        const nameMatch = /^([a-zA-Z_][a-zA-Z0-9_]*)="/.exec(
+          rawLabels.slice(i),
+        );
+        if (!nameMatch) {
+          throw new Error(`Invalid label syntax in line: ${line}`);
+        }
+        const labelName = nameMatch[1] as string;
+        i += nameMatch[0].length;
+        let value = "";
+        let closed = false;
+        while (i < rawLabels.length) {
+          const ch = rawLabels[i] as string;
+          if (ch === "\\") {
+            const next = rawLabels[i + 1];
+            if (next === "\\") {
+              value += "\\";
+            } else if (next === '"') {
+              value += '"';
+            } else if (next === "n") {
+              value += "\n";
+            } else {
+              throw new Error(`Invalid escape sequence \\${next} in ${line}`);
+            }
+            i += 2;
+            continue;
+          }
+          if (ch === '"') {
+            i += 1;
+            closed = true;
+            break;
+          }
+          if (ch === "\n") {
+            throw new Error(`Unescaped newline in label value: ${line}`);
+          }
+          value += ch;
+          i += 1;
+        }
+        if (!closed) {
+          throw new Error(`Unterminated label string in line: ${line}`);
+        }
+        labels[labelName] = value;
+        if (i < rawLabels.length) {
+          if (rawLabels[i] !== ",") {
+            throw new Error(`Expected comma between labels in line: ${line}`);
+          }
+          i += 1;
+        }
+      }
+    }
+
+    const baseName = metricName.replace(/_(bucket|sum|count)$/, "");
+    const targetName = families.has(metricName) ? metricName : baseName;
+    const numeric =
+      rawValue === "+Inf"
+        ? Number.POSITIVE_INFINITY
+        : rawValue === "-Inf"
+          ? Number.NEGATIVE_INFINITY
+          : rawValue === "NaN"
+            ? Number.NaN
+            : Number(rawValue);
+    ensureFamily(targetName).samples.push({
+      name: metricName,
+      labels,
+      value: numeric,
+    });
+  }
+
+  return Array.from(families.values());
+}
+
+describe("Prometheus exposition", () => {
+  it("aggregates counters, gauges, and histograms in valid Prometheus 0.0.4 text format", () => {
+    const memory = new MemoryMetrics();
+    memory.counter("parabola_api_requests_total", 1, {
+      method: "GET",
+      route: "/health",
+      status: "200",
+    });
+    memory.counter("parabola_api_requests_total", 2, {
+      method: "GET",
+      route: "/health",
+      status: "200",
+    });
+    memory.gauge("custom_inflight", 5, { network: "testnet" });
+    memory.gauge("custom_inflight", 2, { network: "testnet" });
+    memory.histogram("custom_latency_ms", 4, { route: "/transfers" });
+    memory.histogram("custom_latency_ms", 12, { route: "/transfers" });
+
+    const text = renderPrometheus(memory.snapshot(), {
+      buckets: { custom_latency_ms: [5, 10, 25] },
+    });
+    const families = parsePrometheusText(text);
+
+    const counter = families.find(
+      (f) => f.name === "parabola_api_requests_total",
+    );
+    expect(counter?.type).toBe("counter");
+    expect(counter?.help).toBe(
+      PARABOLA_METRIC_DEFINITIONS.parabola_api_requests_total?.description,
+    );
+    expect(counter?.samples).toEqual([
+      {
+        name: "parabola_api_requests_total",
+        labels: { method: "GET", route: "/health", status: "200" },
+        value: 3,
+      },
+    ]);
+
+    const gauge = families.find((f) => f.name === "custom_inflight");
+    expect(gauge?.type).toBe("gauge");
+    expect(gauge?.samples).toEqual([
+      {
+        name: "custom_inflight",
+        labels: { network: "testnet" },
+        value: 2,
+      },
+    ]);
+
+    const hist = families.find((f) => f.name === "custom_latency_ms");
+    expect(hist?.type).toBe("histogram");
+    expect(hist?.samples).toEqual([
+      {
+        name: "custom_latency_ms_bucket",
+        labels: { route: "/transfers", le: "5" },
+        value: 1,
+      },
+      {
+        name: "custom_latency_ms_bucket",
+        labels: { route: "/transfers", le: "10" },
+        value: 1,
+      },
+      {
+        name: "custom_latency_ms_bucket",
+        labels: { route: "/transfers", le: "25" },
+        value: 2,
+      },
+      {
+        name: "custom_latency_ms_bucket",
+        labels: { route: "/transfers", le: "+Inf" },
+        value: 2,
+      },
+      {
+        name: "custom_latency_ms_sum",
+        labels: { route: "/transfers" },
+        value: 16,
+      },
+      {
+        name: "custom_latency_ms_count",
+        labels: { route: "/transfers" },
+        value: 2,
+      },
+    ]);
+  });
+
+  it("escapes quotes, backslashes, and newlines in label values cleanly", () => {
+    const metrics = createPrometheusMetrics();
+    const tricky = 'line1\n"quoted" \\ path\\to\\file';
+    metrics.counter("parabola_test_events_total", 1, {
+      detail: tricky,
+    });
+
+    const text = metrics.render();
+    expect(text).toContain(
+      'detail="line1\\n\\"quoted\\" \\\\ path\\\\to\\\\file"',
+    );
+    const families = parsePrometheusText(text);
+    expect(families[0]?.samples[0]?.labels.detail).toBe(tricky);
+  });
+
+  it("enforces bounded label cardinality and reports overflow", () => {
+    const metrics = new PrometheusMetrics({
+      maxLabelValuesPerLabel: 2,
+      overflowLabelValue: "__overflow__",
+    });
+
+    metrics.counter("parabola_route_hits_total", 1, { route: "/a" });
+    metrics.counter("parabola_route_hits_total", 1, { route: "/b" });
+    metrics.counter("parabola_route_hits_total", 1, { route: "/c" });
+    metrics.counter("parabola_route_hits_total", 1, { route: "/d" });
+    // Existing seen label still passes through without overflow
+    metrics.counter("parabola_route_hits_total", 1, { route: "/a" });
+
+    expect(metrics.getCardinalityStats()).toEqual({
+      overflowEvents: 2,
+      collapsedLabels: { "parabola_route_hits_total:route": 2 },
+    });
+
+    const families = parsePrometheusText(metrics.render());
+    const hits = families.find((f) => f.name === "parabola_route_hits_total");
+    expect(hits?.samples).toEqual([
+      {
+        name: "parabola_route_hits_total",
+        labels: { route: "__overflow__" },
+        value: 2,
+      },
+      {
+        name: "parabola_route_hits_total",
+        labels: { route: "/a" },
+        value: 2,
+      },
+      {
+        name: "parabola_route_hits_total",
+        labels: { route: "/b" },
+        value: 1,
+      },
+    ]);
+
+    const overflow = families.find(
+      (f) => f.name === "parabola_metrics_cardinality_overflow_total",
+    );
+    expect(overflow?.samples).toEqual([
+      {
+        name: "parabola_metrics_cardinality_overflow_total",
+        labels: { metric: "parabola_route_hits_total", label: "route" },
+        value: 2,
+      },
+    ]);
+
+    metrics.reset();
+    expect(metrics.render()).toBe("");
+    expect(metrics.getCardinalityStats().overflowEvents).toBe(0);
+  });
+
+  it("uses default histogram boundaries for unknown histograms and validates limits", () => {
+    const metrics = createPrometheusMetrics();
+    metrics.histogram("unknown_duration_ms", 42);
+    const families = parsePrometheusText(metrics.render());
+    const bucketSamples =
+      families[0]?.samples.filter((s) => s.name.endsWith("_bucket")) ?? [];
+    expect(bucketSamples).toHaveLength(
+      DEFAULT_PROMETHEUS_HISTOGRAM_BUCKETS.length + 1,
+    );
+    expect(PROMETHEUS_CONTENT_TYPE).toBe(
+      "text/plain; version=0.0.4; charset=utf-8",
+    );
+    expect(() => new PrometheusMetrics({ maxLabelValuesPerLabel: 0 })).toThrow(
+      RangeError,
+    );
+    expect(() => new PrometheusMetrics({ maxSeriesPerMetric: 0 })).toThrow(
+      RangeError,
+    );
   });
 });
