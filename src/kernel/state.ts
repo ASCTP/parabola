@@ -31,6 +31,7 @@ const TRANSITIONS: Record<
 > = {
   planned: {
     BURN_STARTED: "burning",
+    BURN_CONFIRMED: "burned",
     BURN_FAILED: "failed",
   },
   burning: {
