@@ -1,12 +1,19 @@
-import type { WebhookEndpoint, WebhookEndpointStore } from "./contracts.js";
+import type {
+  WebhookEndpoint,
+  WebhookEndpointStore,
+  WebhookTransport,
+  WebhookTransportRegistry,
+} from "./contracts.js";
 import {
   assertWebhookEndpoint,
   assertWebhookEndpoints,
 } from "./endpoint-validation.js";
 import {
+  WebhookConfigurationError,
   WebhookEndpointConflictError,
   WebhookEndpointNotFoundError,
 } from "./errors.js";
+import { defaultWebhookTransports } from "./http-transport.js";
 import {
   expireWebhookEndpointSecrets,
   migrateWebhookEndpoint,
@@ -16,6 +23,7 @@ import {
 export interface WebhookEndpointManagerOptions {
   /** Milliseconds since the epoch. Defaults to `Date.now`. */
   now?: () => number;
+  transports?: WebhookTransportRegistry;
 }
 
 export interface RotateWebhookEndpointOptions {
@@ -30,6 +38,24 @@ export interface RotateWebhookEndpointOptions {
   id?: string;
 }
 
+function resolveManagerTransports(
+  transports?: WebhookTransportRegistry,
+): WebhookTransportRegistry | undefined {
+  if (!transports) {
+    return undefined;
+  }
+  const registry: Record<string, WebhookTransport> = defaultWebhookTransports();
+  for (const [key, transport] of Object.entries(transports)) {
+    if (key.trim() === "" || typeof transport?.send !== "function") {
+      throw new WebhookConfigurationError(
+        `Webhook transport ${key || "<empty>"} must provide a send function`,
+      );
+    }
+    registry[key] = transport;
+  }
+  return registry;
+}
+
 /** With `secrets` set, `secret` is kept equal to the newest active one; otherwise unchanged. */
 function withSecretAlias(endpoint: WebhookEndpoint): WebhookEndpoint {
   // An empty list is left for validation to refuse, rather than read as the legacy secret.
@@ -40,12 +66,14 @@ function withSecretAlias(endpoint: WebhookEndpoint): WebhookEndpoint {
 
 export class WebhookEndpointManager {
   private readonly now: () => number;
+  private readonly transports?: WebhookTransportRegistry;
 
   constructor(
     private readonly store: WebhookEndpointStore,
     options: WebhookEndpointManagerOptions = {},
   ) {
     this.now = options.now ?? Date.now;
+    this.transports = resolveManagerTransports(options.transports);
   }
 
   /**
@@ -54,21 +82,21 @@ export class WebhookEndpointManager {
    */
   async list(): Promise<WebhookEndpoint[]> {
     const endpoints = await this.store.list();
-    assertWebhookEndpoints(endpoints);
+    assertWebhookEndpoints(endpoints, { transports: this.transports });
     return endpoints;
   }
 
   async get(id: string): Promise<WebhookEndpoint | undefined> {
     const endpoint = await this.store.get(id);
     if (endpoint) {
-      assertWebhookEndpoint(endpoint);
+      assertWebhookEndpoint(endpoint, { transports: this.transports });
     }
     return endpoint;
   }
 
   async create(endpoint: WebhookEndpoint): Promise<WebhookEndpoint> {
     const normalized = withSecretAlias(endpoint);
-    assertWebhookEndpoint(normalized);
+    assertWebhookEndpoint(normalized, { transports: this.transports });
     if (!(await this.store.create(normalized))) {
       throw new WebhookEndpointConflictError(endpoint.id);
     }
@@ -77,7 +105,7 @@ export class WebhookEndpointManager {
 
   async update(endpoint: WebhookEndpoint): Promise<WebhookEndpoint> {
     const normalized = withSecretAlias(endpoint);
-    assertWebhookEndpoint(normalized);
+    assertWebhookEndpoint(normalized, { transports: this.transports });
     if (!(await this.store.get(endpoint.id))) {
       throw new WebhookEndpointNotFoundError(endpoint.id);
     }
@@ -103,7 +131,7 @@ export class WebhookEndpointManager {
       ...options,
       now: this.now(),
     });
-    assertWebhookEndpoint(rotated);
+    assertWebhookEndpoint(rotated, { transports: this.transports });
     await this.store.put(rotated);
     return rotated;
   }

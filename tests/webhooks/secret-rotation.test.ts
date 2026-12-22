@@ -389,7 +389,11 @@ describe("rotation", () => {
           now: () => NOW_MS,
         },
       );
-      expect(await subject.get("orders")).toEqual(legacyEndpoint());
+      // The file store stamps the record schema version when it upgrades a legacy record on read.
+      expect(await subject.get("orders")).toEqual({
+        ...legacyEndpoint(),
+        schemaVersion: 1,
+      });
 
       await subject.rotate("orders", {
         overlapMs: 60_000,
