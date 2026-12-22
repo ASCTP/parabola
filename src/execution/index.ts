@@ -32,6 +32,20 @@ export {
 } from "./file-store.js";
 export { MemoryTransferStore } from "./memory-store.js";
 export {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  SETTLEMENT_REPORT_CSV_COLUMNS,
+  type SettlementDurationSummary,
+  type SettlementInFlightTransfer,
+  type SettlementReport,
+  type SettlementReportGroup,
+  type SettlementReportOptions,
+  type SettlementReportPeriod,
+  type SettlementReportSpeed,
+  type SettlementRouteSummary,
+  settlementReportPeriod,
+} from "./report.js";
+export {
   RemoteTransferStore,
   type RemoteTransferStoreOptions,
 } from "./remote-store.js";
