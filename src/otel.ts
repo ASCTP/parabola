@@ -70,9 +70,17 @@ export interface OtelTracer {
 
 export interface OpenTelemetryTracerOptions {
   /**
-   * Builds an OpenTelemetry Context carrying the supplied parent trace context.
-   * For `@opentelemetry/api`, pass:
+   * Builds an OpenTelemetry Context carrying the supplied parent span context.
+   *
+   * This is required whenever a span is started with a parent. The OpenTelemetry
+   * SDK reads the parent through `Context.getValue()` using keys created by
+   * `@opentelemetry/api`, so a plain object cannot stand in for a Context. This
+   * package has no runtime dependency on that API, so the caller supplies the
+   * factory. For `@opentelemetry/api`, pass:
    * `(parent) => trace.setSpanContext(context.active(), { ...parent, traceFlags: parent.traceFlags ?? 1, isRemote: true })`.
+   *
+   * Starting a child span without this factory throws a TypeError before the
+   * span is created.
    */
   createParentContext?: (parent: TraceContext) => unknown;
 }
@@ -95,16 +103,6 @@ function toTraceContext(spanContext: OtelSpanContext): TraceContext {
   };
 }
 
-function defaultParentContext(parent: TraceContext): OtelSpanContext {
-  return {
-    traceId: parent.traceId,
-    spanId: parent.spanId,
-    traceFlags: parent.traceFlags ?? 1,
-    isRemote: true,
-    ...(parent.traceState ? { traceState: parent.traceState } : {}),
-  };
-}
-
 function formatErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -119,6 +117,15 @@ export class OpenTelemetryTracer implements SettlementTracer {
     this.createParentContext = options.createParentContext;
   }
 
+  private parentContextFor(parent: TraceContext): unknown {
+    if (!this.createParentContext) {
+      throw new TypeError(
+        "OpenTelemetryTracer needs createParentContext to link a child span to its parent; pass a factory that returns an OpenTelemetry Context carrying the parent span context",
+      );
+    }
+    return this.createParentContext(parent);
+  }
+
   startSpan(
     name: string,
     attributes?: SpanAttributes,
@@ -127,9 +134,7 @@ export class OpenTelemetryTracer implements SettlementTracer {
     const cleanAttributes = sanitizeSpanAttributes(attributes);
     const parentContext = resolveParentContext(parent);
     const otelParent = parentContext
-      ? this.createParentContext
-        ? this.createParentContext(parentContext)
-        : defaultParentContext(parentContext)
+      ? this.parentContextFor(parentContext)
       : undefined;
     const otelSpan =
       otelParent !== undefined

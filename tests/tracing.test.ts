@@ -144,10 +144,49 @@ function makeDeps(
   };
 }
 
+const PARENT_SPAN_KEY = Symbol("parabola.test.parent-span");
+
+/**
+ * Minimal immutable Context with the getValue/setValue/deleteValue semantics
+ * that the OpenTelemetry SDK relies on when it reads a parent span.
+ */
+class FakeOtelContext {
+  private readonly values: ReadonlyMap<symbol, unknown>;
+
+  constructor(values: ReadonlyMap<symbol, unknown> = new Map()) {
+    this.values = values;
+  }
+
+  getValue(key: symbol): unknown {
+    return this.values.get(key);
+  }
+
+  setValue(key: symbol, value: unknown): FakeOtelContext {
+    const next = new Map(this.values);
+    next.set(key, value);
+    return new FakeOtelContext(next);
+  }
+
+  deleteValue(key: symbol): FakeOtelContext {
+    const next = new Map(this.values);
+    next.delete(key);
+    return new FakeOtelContext(next);
+  }
+}
+
+function fakeOtelParentContext(parent: TraceContext): FakeOtelContext {
+  return new FakeOtelContext().setValue(PARENT_SPAN_KEY, {
+    traceId: parent.traceId,
+    spanId: parent.spanId,
+    traceFlags: parent.traceFlags ?? 1,
+    isRemote: true,
+  });
+}
+
 interface FakeOtelRecord {
   name: string;
   attributes: SpanAttributes;
-  parentContext: unknown;
+  parentSpan: OtelSpanContext | undefined;
   spanContext: OtelSpanContext;
   exceptions: unknown[];
   statuses: OtelSpanStatus[];
@@ -161,13 +200,20 @@ function createFakeOtelTracer() {
   const tracer: OtelTracer = {
     startSpan(name, options, parentContext) {
       const id = seq++;
-      const traceId =
-        parentContext &&
-        typeof parentContext === "object" &&
-        "traceId" in parentContext &&
-        typeof (parentContext as { traceId?: unknown }).traceId === "string"
-          ? (parentContext as { traceId: string }).traceId
-          : id.toString(16).padStart(32, "a");
+      let parentSpan: OtelSpanContext | undefined;
+      if (parentContext !== undefined) {
+        // Mirrors the SDK, which reads the parent through Context.getValue.
+        const readable = parentContext as {
+          getValue?: (key: symbol) => unknown;
+        };
+        if (typeof readable.getValue !== "function") {
+          throw new TypeError("context.getValue is not a function");
+        }
+        parentSpan = readable.getValue(PARENT_SPAN_KEY) as
+          | OtelSpanContext
+          | undefined;
+      }
+      const traceId = parentSpan?.traceId ?? id.toString(16).padStart(32, "a");
       const spanId = id.toString(16).padStart(16, "b");
       const spanContext: OtelSpanContext = {
         traceId,
@@ -181,7 +227,7 @@ function createFakeOtelTracer() {
       const record: FakeOtelRecord = {
         name,
         attributes: { ...(options?.attributes ?? {}) },
-        parentContext,
+        parentSpan,
         spanContext,
         exceptions: [],
         statuses: [],
@@ -332,7 +378,7 @@ describe("OpenTelemetryTracer adapter (@asctp/parabola/otel)", () => {
     const tracer = createOpenTelemetryTracer(fake.tracer, {
       createParentContext(parent) {
         bridgeCalls.push(parent);
-        return { ...parent, bridged: true };
+        return fakeOtelParentContext(parent);
       },
     });
     expect(tracer).toBeInstanceOf(OpenTelemetryTracer);
@@ -360,10 +406,10 @@ describe("OpenTelemetryTracer adapter (@asctp/parabola/otel)", () => {
     expect(fake.records[0]?.attributes).toEqual({
       "parabola.route": "arc->stellar",
     });
-    expect(fake.records[1]?.parentContext).toMatchObject({
+    expect(fake.records[1]?.parentSpan).toMatchObject({
       traceId: root.context.traceId,
       spanId: root.context.spanId,
-      bridged: true,
+      isRemote: true,
     });
     expect(fake.records[1]?.attributes).toEqual({
       "parabola.network": "testnet",
@@ -391,23 +437,43 @@ describe("OpenTelemetryTracer adapter (@asctp/parabola/otel)", () => {
     expect(outHeaders.traceparent).toBe(root.toTraceparent());
   });
 
-  it("passes default parent span context when no custom bridge is supplied", () => {
+  it("throws a clear error before creating a child span when no createParentContext is supplied", () => {
     const fake = createFakeOtelTracer();
     const tracer = createOpenTelemetryTracer(fake.tracer);
     const root = tracer.startSpan("root");
-    const child = tracer.startSpan("child", undefined, root.context);
-    child.recordError("non-error failure");
-    child.end();
-    root.end();
 
-    expect(fake.records[1]?.parentContext).toMatchObject({
-      traceId: root.context.traceId,
-      spanId: root.context.spanId,
-      isRemote: true,
-    });
+    expect(() => tracer.startSpan("child", undefined, root.context)).toThrow(
+      /createParentContext/,
+    );
+    expect(fake.records).toHaveLength(1);
+
+    const orphan = tracer.startSpan("orphan");
+    orphan.recordError("non-error failure");
+    orphan.end();
+    root.end();
     expect(fake.records[1]?.statuses).toEqual([
       { code: 2, message: "non-error failure" },
     ]);
+  });
+
+  it("links the parent through a Context with getValue and setValue semantics", () => {
+    const fake = createFakeOtelTracer();
+    const tracer = createOpenTelemetryTracer(fake.tracer, {
+      createParentContext: fakeOtelParentContext,
+    });
+    const root = tracer.startSpan("root");
+    const child = tracer.startSpan("child", undefined, root.context);
+    child.end();
+    root.end();
+
+    const parentContext = fake.records[1]?.parentSpan;
+    expect(parentContext).toEqual({
+      traceId: root.context.traceId,
+      spanId: root.context.spanId,
+      traceFlags: 1,
+      isRemote: true,
+    });
+    expect(child.context.traceId).toBe(root.context.traceId);
   });
 });
 
