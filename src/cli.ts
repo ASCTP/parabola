@@ -815,10 +815,7 @@ async function tokenCommand(
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  if (
-    parsed.positionals.length !== 1 ||
-    parsed.positionals[0] !== "generate"
-  ) {
+  if (parsed.positionals.length !== 1 || parsed.positionals[0] !== "generate") {
     throw new CliUsageError(
       "Usage: parabola token generate [--bytes <n>] [--json]",
       { command: "token" },
@@ -831,7 +828,10 @@ async function tokenCommand(
     DEFAULT_GENERATED_TOKEN_BYTES,
   ) as number;
   const token = generateAuthToken(bytes);
-  write(io, formatOutput(format, { token, bytes }, () => token));
+  write(
+    io,
+    formatOutput(format, { token, bytes }, () => token),
+  );
   return CLI_EXIT_CODES.OK;
 }
 
