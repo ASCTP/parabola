@@ -5,3 +5,8 @@ dist/
 .npmrc
 coverage
 .scheduler/
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log

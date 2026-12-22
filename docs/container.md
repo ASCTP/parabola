@@ -69,6 +69,10 @@ This run moves testnet USDC and records it in the running deployment.
    The record reaches the `minted` phase once the mint confirms.
 5. `docker compose down --volumes` removes the deployment and its data.
 
+## AWS deployment
+
+`infra/terraform` contains a Terraform module that runs the same image on AWS with ECS Fargate services for the store, API and indexer worker roles behind load balancers, an encrypted RDS PostgreSQL instance with backups, least-privilege security groups, CloudWatch log groups and Secrets Manager references. See [Terraform module](../infra/terraform/README.md) and [Terraform deployment guide](terraform.md) for inputs, outputs, the testnet runbook and estimated monthly cost drivers.
+
 ## Release
 
 `.github/workflows/image.yml` builds the image, runs each role, starts the compose file and fails on any high or critical finding. Exceptions go in `.trivyignore` with the reason. On a version tag it publishes amd64 and arm64 images to `ghcr.io/asctp/parabola`, tagged `X.Y.Z` and `X.Y`, with an SBOM and provenance attestation.

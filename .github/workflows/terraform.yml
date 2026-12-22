@@ -1,0 +1,61 @@
+name: Terraform
+
+on:
+  pull_request:
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform.yml"
+  push:
+    branches: [main]
+    paths:
+      - "infra/terraform/**"
+      - ".github/workflows/terraform.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: terraform-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Validate, lint and plan examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.17.3"
+          terraform_wrapper: false
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: v0.66.0
+      - name: Check formatting
+        working-directory: infra/terraform
+        run: terraform fmt -check -recursive
+      - name: Initialize module
+        working-directory: infra/terraform
+        run: terraform init -backend=false -input=false
+      - name: Validate module
+        working-directory: infra/terraform
+        run: terraform validate
+      - name: Initialize TFLint plugins
+        working-directory: infra/terraform
+        run: tflint --init
+      - name: Lint Terraform
+        working-directory: infra/terraform
+        run: tflint --recursive
+      - name: Validate and plan minimal example with mocked provider
+        working-directory: infra/terraform/examples/minimal
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+          terraform test
+      - name: Validate and plan high availability example with mocked provider
+        working-directory: infra/terraform/examples/ha
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+          terraform test
