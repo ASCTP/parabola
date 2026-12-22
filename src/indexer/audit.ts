@@ -90,13 +90,20 @@ export async function auditSettlement(
 
   const recordBurnHashes = new Set<string>();
   const recordMintHashes = new Set<string>();
+  for (const record of allRecords) {
+    if (record.burnTxHash) {
+      recordBurnHashes.add(record.burnTxHash);
+    }
+    if (record.mintTxHash) {
+      recordMintHashes.add(record.mintTxHash);
+    }
+  }
   const findings: AuditFinding[] = [];
 
   for (const record of records) {
     const inFlight = now - record.updatedAt < toleranceMs;
 
     if (record.burnTxHash) {
-      recordBurnHashes.add(record.burnTxHash);
       const chainBurn = burnsByHash.get(record.burnTxHash);
       if (!chainBurn) {
         if (!inFlight) {
@@ -130,7 +137,6 @@ export async function auditSettlement(
 
     if (record.phase === "minted") {
       if (record.mintTxHash) {
-        recordMintHashes.add(record.mintTxHash);
         if (!mintsByHash.has(record.mintTxHash) && !inFlight) {
           findings.push({
             category: "missing_chain_mint",
@@ -144,8 +150,6 @@ export async function auditSettlement(
           idempotencyKey: record.idempotencyKey,
         });
       }
-    } else if (record.mintTxHash) {
-      recordMintHashes.add(record.mintTxHash);
     }
   }
 
