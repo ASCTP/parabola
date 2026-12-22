@@ -1,0 +1,2 @@
+# Accepted HIGH or CRITICAL findings in the container image, one id per line,
+# each under a comment saying why it does not apply and when to revisit it.

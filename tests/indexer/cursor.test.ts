@@ -99,7 +99,10 @@ describe("FileIndexerCursorStore", () => {
     await first.put(cursor());
 
     const second = new FileIndexerCursorStore(directory);
-    expect(await second.get("arc:mainnet:burns")).toEqual(cursor());
+    expect(await second.get("arc:mainnet:burns")).toEqual({
+      ...cursor(),
+      schemaVersion: 1,
+    });
   });
 
   it("stores the block number as a decimal string", async () => {
