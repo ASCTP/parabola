@@ -31,11 +31,15 @@ describe("package subpath exports", () => {
     expect(indexer.FileIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteStoreError).toBeTypeOf("function");
+    expect(indexer.getIndexerStatus).toBeTypeOf("function");
+    expect(indexer.recordIndexerSyncMetrics).toBeTypeOf("function");
+    expect(indexer.DEFAULT_INDEXER_THRESHOLDS).toBeDefined();
   });
 
   it("exposes the API and store server surface", () => {
     expect(api.createApiServer).toBeTypeOf("function");
     expect(api.createStoreServer).toBeTypeOf("function");
+    expect(api.getIndexerStatus).toBeTypeOf("function");
     expect(api.BearerAuthGuard).toBeTypeOf("function");
     expect(api.compareTokens).toBeTypeOf("function");
     expect(api.generateAuthToken).toBeTypeOf("function");
@@ -50,6 +54,14 @@ describe("package subpath exports", () => {
     expect(observability.JsonLogger).toBeTypeOf("function");
     expect(observability.OpenTelemetryMetrics).toBeTypeOf("function");
     expect(observability.createOpenTelemetryMetrics).toBeTypeOf("function");
+    expect(observability.PrometheusMetrics).toBeTypeOf("function");
+    expect(observability.createPrometheusMetrics).toBeTypeOf("function");
+    expect(observability.renderPrometheus).toBeTypeOf("function");
+    expect(observability.renderMetricsForScrape).toBeTypeOf("function");
+    expect(observability.DEFAULT_PROMETHEUS_HISTOGRAM_BUCKETS).toBeDefined();
+    expect(observability.PROMETHEUS_CONTENT_TYPE).toBe(
+      "text/plain; version=0.0.4; charset=utf-8",
+    );
     expect(observability.PARABOLA_METRIC_DEFINITIONS).toBeDefined();
     expect(observability.RECOMMENDED_HISTOGRAM_BOUNDARIES).toBeDefined();
     expect(observability.noopMetrics).toBeDefined();

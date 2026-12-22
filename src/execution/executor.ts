@@ -11,13 +11,18 @@ import type {
   TransferParams,
   TransferResult,
 } from "../types.js";
-import type { TransferRecord, TransferStore } from "./contracts.js";
+import {
+  TRANSFER_RECORD_SCHEMA_VERSION,
+  type TransferRecord,
+  type TransferStore,
+} from "./contracts.js";
 import {
   InvalidIdempotencyKeyError,
   TransferConflictError,
   TransferLeaseLostError,
   TransferPersistenceError,
 } from "./errors.js";
+import { validateTransferMetadataAndTags } from "./metadata.js";
 import { resultFromRecord } from "./record.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
@@ -289,6 +294,10 @@ export async function executeTransfer(
   if (!idempotencyKey) {
     throw new InvalidIdempotencyKeyError();
   }
+  const { metadata, tags } = validateTransferMetadataAndTags(
+    params.metadata,
+    params.tags,
+  );
   const owner = options.owner ?? randomUUID();
   const leaseMs =
     options.leaseMs ??
@@ -333,6 +342,7 @@ export async function executeTransfer(
 
     const now = Date.now();
     const record: TransferRecord = {
+      schemaVersion: TRANSFER_RECORD_SCHEMA_VERSION,
       idempotencyKey,
       phase: "planned",
       from: params.from,
@@ -341,6 +351,8 @@ export async function executeTransfer(
       amount: params.amount,
       recipient: params.recipient,
       sourceAddress: sourceAddressFor(params),
+      ...(metadata === undefined ? {} : { metadata }),
+      ...(tags === undefined ? {} : { tags }),
       createdAt: now,
       updatedAt: now,
     };
