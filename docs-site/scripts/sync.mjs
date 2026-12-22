@@ -4,7 +4,7 @@
 // is committed. It splits the README into task-sized pages, copies the other documents,
 // and rewrites links so they point at published pages or at the GitHub repository.
 
-import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -12,12 +12,16 @@ const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "..", "..");
 const site = join(here, "..");
 const REPO = "https://github.com/ASCTP/parabola";
+// A release snapshot links source files at its own tag rather than at main.
+const REF = process.env.PARABOLA_DOCS_VERSION ? `v${process.env.PARABOLA_DOCS_VERSION}` : "main";
 
 for (const dir of ["guide", "concepts", "reference"]) {
   rmSync(join(site, dir), { recursive: true, force: true });
 }
 
 const read = (file) => readFileSync(join(root, file), "utf8").replace(/\r\n/g, "\n");
+// Older releases lack some documents and README sections. Their snapshots skip those pages.
+const has = (file) => existsSync(join(root, file));
 
 function slug(text) {
   return text
@@ -63,11 +67,12 @@ const readmePages = [
   ["guide/configuration", "Configuration and operations", ["Environment variables", "Operational notes"]],
 ];
 
-const adrFiles = readdirSync(join(root, "docs", "adr"))
+const adrFiles = (has("docs/adr") ? readdirSync(join(root, "docs", "adr")) : [])
   .filter((name) => /^\d{4}-.+\.md$/.test(name))
   .sort();
 
-const publishedFiles = new Map([
+const publishedFiles = new Map(
+  [
   ["README.md", "/guide/getting-started"],
   ["INTEGRATION.md", "/guide/integration"],
   ["ARCHITECTURE.md", "/concepts/architecture"],
@@ -75,7 +80,8 @@ const publishedFiles = new Map([
   ["CHANGELOG.md", "/reference/changelog"],
   ["docs/adr", "/reference/adr/"],
   ...adrFiles.map((name) => [`docs/adr/${name}`, `/reference/adr/${name.replace(/\.md$/, "")}`]),
-]);
+].filter(([file]) => has(file)),
+);
 
 // Heading anchors in README sections map to the page that now holds them.
 const anchorPage = new Map();
@@ -94,7 +100,7 @@ for (const [path, , titles] of readmePages) {
 function githubUrl(path) {
   const clean = path.replace(/^\.?\//, "");
   const isFile = /\.[A-Za-z0-9]+$/.test(clean.split("/").pop() ?? "");
-  return `${REPO}/${isFile ? "blob" : "tree"}/main/${clean}`;
+  return `${REPO}/${isFile ? "blob" : "tree"}/${REF}/${clean}`;
 }
 
 // Rewrites links in one source file. sourceDir is the file's directory relative to the repo root.
@@ -143,12 +149,14 @@ function write(relative, content) {
 }
 
 // README pages: the first section becomes the page heading, later ones stay as sections.
+let guidePages = 0;
 for (const [path, title, titles] of readmePages) {
-  const parts = titles.map((name, index) => {
-    const section = readmeSections.find((candidate) => candidate.title === name);
-    if (!section) throw new Error(`README section not found: ${name}`);
-    return `${index === 0 ? "#" : "##"} ${index === 0 ? title : name}\n${section.lines.join("\n")}`;
-  });
+  const sections = titles.flatMap((name) => readmeSections.filter((candidate) => candidate.title === name));
+  if (!sections.some((section) => section.title === titles[0])) continue;
+  guidePages += 1;
+  const parts = sections.map(
+    (section, index) => `${index === 0 ? "#" : "##"} ${index === 0 ? title : section.title}\n${section.lines.join("\n")}`,
+  );
   write(path, frontMatter(title) + rewriteLinks(parts.join("\n"), "", `/${path}`).trim() + "\n");
 }
 
@@ -159,7 +167,7 @@ const documents = [
   ["COMPATIBILITY.md", "reference/compatibility", "Compatibility policy"],
   ["CHANGELOG.md", "reference/changelog", "Changelog"],
 ];
-for (const [file, path, title] of documents) {
+for (const [file, path, title] of documents.filter(([file]) => has(file))) {
   const body = read(file).replace(/^# .+\n+/, "");
   write(path, frontMatter(title) + `# ${title}\n\n` + rewriteLinks(body, "", `/${path}`).trim() + "\n");
 }
@@ -176,7 +184,7 @@ for (const name of adrFiles) {
     frontMatter(title) + rewriteLinks(source, "docs/adr", `/reference/adr/${name}`).trim() + "\n",
   );
 }
-write(
+if (adrEntries.length > 0) write(
   "reference/adr/index",
   frontMatter("Architecture decision records") +
     "# Architecture decision records\n\nThe design decisions behind the kernel, the durable operation surface, provider conformance, webhook delivery, and the remote store.\n\n" +
@@ -185,4 +193,4 @@ write(
 );
 
 writeFileSync(join(site, "adr-entries.json"), JSON.stringify(adrEntries, null, 2));
-console.log(`Synced ${readmePages.length} guide pages, ${documents.length} documents, ${adrEntries.length} ADRs.`);
+console.log(`Synced ${guidePages} guide pages, ${documents.filter(([file]) => has(file)).length} documents, ${adrEntries.length} ADRs.`);
