@@ -223,8 +223,8 @@ describe("Helm chart for issue 201", () => {
         "api.auth.token=inline",
       ]);
       expect(inline.status).not.toBe(0);
-      expect(inline.output).toContain(
-        "additional properties 'token' not allowed",
+      expect(inline.output).toMatch(
+        /additional propert(?:y|ies) .?token.? (?:is )?not allowed/i,
       );
 
       const missingSecret = helmRun([
