@@ -254,13 +254,13 @@ describe("TransferStore.listRecentDurations contract across all stores", () => {
       const server = createStoreServer({
         transferStore: backing,
         port: 0,
-        token: "test-secret",
+        token: "test-api-bearer-token-with-at-least-32-chars",
       });
       const address = await server.listen();
       return {
         store: new RemoteTransferStore({
           url: address.url,
-          token: "test-secret",
+          token: "test-api-bearer-token-with-at-least-32-chars",
         }),
         cleanup: () => server.close(),
       };
