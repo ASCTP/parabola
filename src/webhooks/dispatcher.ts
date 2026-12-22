@@ -44,7 +44,8 @@ import {
   DEFAULT_WEBHOOK_TRANSPORT,
   defaultWebhookTransports,
 } from "./http-transport.js";
-import { signWebhookPayload } from "./signature.js";
+import { webhookEndpointSecrets, webhookSigningSecrets } from "./secrets.js";
+import { signWebhookPayloadWithSecrets } from "./signature.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_ATTEMPTS = 5;
@@ -765,8 +766,17 @@ export class WebhookDispatcher {
       typeof value === "bigint" ? value.toString() : value,
     );
     const timestamp = Math.floor(startedAt / 1_000);
-    const signature = signWebhookPayload(endpoint.secret, timestamp, payload);
-    const secrets = [endpoint.secret, signature];
+    // The newest active secret signs in `v1`; secrets still in their rotation overlap add theirs.
+    const signingSecrets = webhookSigningSecrets(endpoint, startedAt);
+    const signature = signWebhookPayloadWithSecrets(
+      signingSecrets,
+      timestamp,
+      payload,
+    );
+    const secrets = [
+      ...webhookEndpointSecrets(endpoint).map((secret) => secret.value),
+      signature,
+    ];
     const headers: Record<string, string> = {
       "content-type": "application/json",
       "user-agent": this.userAgent,
@@ -813,7 +823,7 @@ export class WebhookDispatcher {
             payload,
             timestamp,
             signature,
-            keyId: endpoint.signingKeyId,
+            keyId: signingSecrets[0]?.id,
             headers,
             signal: AbortSignal.timeout(this.timeoutMs),
           });
