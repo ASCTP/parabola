@@ -15,9 +15,11 @@ import { setTimeout as delay } from "node:timers/promises";
 import type {
   TransferClaim,
   TransferLease,
+  TransferListQuery,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import { matchesTransferQuery } from "./record.js";
 import {
   type SchemaMigrationRegistry,
   transferSchemaRegistry,
@@ -161,7 +163,7 @@ export class FileTransferStore implements TransferStore {
     }
   }
 
-  async list(): Promise<TransferRecord[]> {
+  async list(query: TransferListQuery = {}): Promise<TransferRecord[]> {
     let names: string[];
     try {
       names = await readdir(this.directory);
@@ -183,6 +185,7 @@ export class FileTransferStore implements TransferStore {
 
     return records
       .filter((record): record is TransferRecord => record !== undefined)
+      .filter((record) => matchesTransferQuery(record, query))
       .sort(
         (a, b) =>
           a.createdAt - b.createdAt ||

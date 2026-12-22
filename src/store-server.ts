@@ -11,10 +11,13 @@ import {
 import type { TransferRecord, TransferStore } from "./execution/contracts.js";
 import {
   InvalidIdempotencyKeyError,
+  InvalidTransferMetadataError,
   TransferConflictError,
   TransferLeaseLostError,
   TransferNotFoundError,
 } from "./execution/errors.js";
+import { validateTransferMetadataAndTags } from "./execution/metadata.js";
+import { parseTransferListQuery } from "./execution/record.js";
 import {
   cursorSchemaRegistry,
   InvalidSchemaVersionError,
@@ -100,6 +103,7 @@ function statusFor(error: unknown): number {
   }
   if (
     error instanceof InvalidIdempotencyKeyError ||
+    error instanceof InvalidTransferMetadataError ||
     error instanceof InvalidIndexerCursorError ||
     error instanceof InvalidSchemaVersionError ||
     error instanceof RangeError
@@ -165,8 +169,14 @@ function requireTransferRecord(body: Record<string, unknown>): TransferRecord {
   const idempotencyKey = requiredString(body, "idempotencyKey");
   const createdAt = requiredNumber(body, "createdAt");
   const updatedAt = requiredNumber(body, "updatedAt");
+  const { metadata, tags } = validateTransferMetadataAndTags(
+    body.metadata,
+    body.tags,
+  );
   const upgraded = transferSchemaRegistry.upgrade({
     ...body,
+    ...(metadata === undefined ? {} : { metadata }),
+    ...(tags === undefined ? {} : { tags }),
     idempotencyKey,
     createdAt,
     updatedAt,
@@ -195,7 +205,11 @@ async function handle(
   options: StoreServerOptions,
   authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
-  const path = requestPath(request);
+  const url = new URL(
+    request.url ?? "/",
+    `http://${request.headers.host ?? "localhost"}`,
+  );
+  const path = url.pathname;
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
 
   if (path === "/health") {
@@ -220,8 +234,9 @@ async function handle(
 
   if (path === "/transfers") {
     if (request.method === "GET") {
+      const query = parseTransferListQuery(url.searchParams);
       sendJson(response, 200, {
-        transfers: await options.transferStore.list(),
+        transfers: await options.transferStore.list(query),
       });
       return;
     }

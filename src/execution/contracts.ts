@@ -6,8 +6,12 @@ import type {
   TransferResult,
 } from "../types.js";
 
+export const TRANSFER_RECORD_SCHEMA_VERSION = 2;
+
+export type TransferMetadata = Record<string, string>;
+
 export interface TransferRecord {
-  /** Persisted record schema version. Missing values are treated as version 1. */
+  /** Record schema version. Legacy v1 records omit this field and migrate on read. */
   schemaVersion?: number;
   idempotencyKey: string;
   phase: TransferPhase;
@@ -25,8 +29,21 @@ export interface TransferRecord {
   mintTxHash?: string;
   error?: string;
   result?: TransferResult;
+  /** Caller metadata. Stored in the transfer store and sent to webhook receivers, never placed on chain. */
+  metadata?: TransferMetadata;
+  /** Caller tags. Stored and filtered in the transfer store, never placed on chain. */
+  tags?: string[];
   createdAt: number;
   updatedAt: number;
+}
+
+export interface TransferListQuery {
+  /** Every supplied key/value must match the record metadata. */
+  metadata?: Record<string, string>;
+  /** Every supplied tag must be present on the record. */
+  tags?: readonly string[];
+  /** Case-insensitive substring search over record fields, metadata, and tags. */
+  search?: string;
 }
 
 export interface TransferLease {
@@ -40,7 +57,7 @@ export type TransferClaim =
 
 export interface TransferStore {
   get(idempotencyKey: string): Promise<TransferRecord | undefined>;
-  list(): Promise<TransferRecord[]>;
+  list(query?: TransferListQuery): Promise<TransferRecord[]>;
   create(record: TransferRecord): Promise<boolean>;
   put(record: TransferRecord): Promise<void>;
   delete(idempotencyKey: string): Promise<void>;

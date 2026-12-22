@@ -4,7 +4,7 @@ Every persisted Parabola record carries an explicit integer `schemaVersion` fiel
 
 | Record Kind | Type | Current `schemaVersion` | Default Registry |
 | --- | --- | --- | --- |
-| `transfer` | `TransferRecord` | `1` | `transferSchemaRegistry` |
+| `transfer` | `TransferRecord` | `2` | `transferSchemaRegistry` |
 | `cursor` | `IndexerCursor` | `1` | `cursorSchemaRegistry` |
 | `webhookEndpoint` | `WebhookEndpoint` | `1` | `webhookEndpointSchemaRegistry` |
 | `webhookDelivery` | `WebhookDelivery` | `1` | `webhookDeliverySchemaRegistry` |

@@ -161,11 +161,11 @@ describe("versioned record schemas and migrations", () => {
         schemaVersion: CURRENT_SCHEMA_VERSIONS.transfer,
       });
 
-      // Verify lazy write-back stamped schemaVersion: 1 onto disk
+      // Verify lazy write-back stamped schemaVersion: 2 onto disk
       const onDisk = JSON.parse(
         await readFile(join(dir, `${encodeURIComponent(key)}.json`), "utf8"),
       ) as Record<string, unknown>;
-      expect(onDisk.schemaVersion).toBe(1);
+      expect(onDisk.schemaVersion).toBe(2);
     }
   });
 
@@ -302,7 +302,7 @@ describe("versioned record schemas and migrations", () => {
       expect(err).toBeInstanceOf(UnsupportedSchemaVersionError);
       const typed = err as UnsupportedSchemaVersionError;
       expect(typed.foundVersion).toBe(99);
-      expect(typed.maxSupportedVersion).toBe(1);
+      expect(typed.maxSupportedVersion).toBe(2);
       expect(typed.packageVersion).toBe(PACKAGE_VERSION);
       expect(typed.message).toContain("99");
       expect(typed.message).toContain(PACKAGE_VERSION);
@@ -433,11 +433,11 @@ describe("versioned record schemas and migrations", () => {
     ) as Record<string, unknown>;
     expect(backedUp.schemaVersion).toBeUndefined();
 
-    // Migrated file on disk now has schemaVersion: 1
+    // Migrated file on disk now has schemaVersion: 2
     const migrated = JSON.parse(
       await readFile(join(storeDir, "legacy-1.json"), "utf8"),
     ) as Record<string, unknown>;
-    expect(migrated.schemaVersion).toBe(1);
+    expect(migrated.schemaVersion).toBe(2);
 
     // Second run is completely idempotent (0 migrated, 1 already current)
     const second = captureIo();

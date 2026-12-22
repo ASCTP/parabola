@@ -24,11 +24,13 @@ import {
 } from "./http-json.js";
 import {
   InvalidIdempotencyKeyError,
+  InvalidTransferMetadataError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,
   TransferNotFoundError,
 } from "./execution/errors.js";
+import { parseTransferListQuery } from "./execution/record.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   IndexerCursorError,
@@ -120,6 +122,7 @@ function statusFor(error: unknown): number {
   if (
     error instanceof TransferEvidenceError ||
     error instanceof InvalidIdempotencyKeyError ||
+    error instanceof InvalidTransferMetadataError ||
     error instanceof InvalidIndexerRangeError ||
     error instanceof InvalidLedgerRangeError ||
     error instanceof RangeError
@@ -320,7 +323,10 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
-    sendJson(response, 200, { transfers: await options.store.list() });
+    const query = parseTransferListQuery(url.searchParams);
+    sendJson(response, 200, {
+      transfers: await options.store.list(query),
+    });
     return;
   }
 
