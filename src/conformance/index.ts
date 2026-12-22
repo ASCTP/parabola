@@ -36,3 +36,4 @@ export {
   stellarAdapterValidators,
   type ChainAdapterValidators,
 } from "./validators.js";
+export { assertApiKeyStoreConforms } from "./api-key-store.js";

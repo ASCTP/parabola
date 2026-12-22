@@ -1,3 +1,4 @@
+import { ApiKeyNotFoundError } from "./api-keys.js";
 import {
   AttestationNotReadyError,
   IrisRequestError,
@@ -110,6 +111,16 @@ export function classifyCliError(error: unknown): {
         code: "INVALID_IDEMPOTENCY_KEY",
         message: error.message,
         context: {},
+      },
+    };
+  }
+  if (error instanceof ApiKeyNotFoundError) {
+    return {
+      exitCode: CLI_EXIT_CODES.NOT_FOUND,
+      payload: {
+        code: "API_KEY_NOT_FOUND",
+        message: error.message,
+        context: { id: error.id },
       },
     };
   }

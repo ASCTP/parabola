@@ -1,4 +1,12 @@
 import { createApiServer } from "./api.js";
+import {
+  API_KEY_SCOPES,
+  apiKeyInfo,
+  createApiKey,
+  FileApiKeyStore,
+  revokeApiKey,
+  rotateApiKey,
+} from "./api-keys.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
 import {
   CLI_EXIT_CODES,
@@ -79,6 +87,7 @@ export interface CliDependencies {
 const DEFAULT_STORE_DIR = ".parabola/transfers";
 const DEFAULT_CURSOR_DIR = ".parabola/cursors";
 const DEFAULT_INBOX_DIR = ".parabola/inbox";
+const DEFAULT_API_KEYS_FILE = ".parabola/api-keys.json";
 const DEFAULT_ARC_CONFIRMATIONS = 12;
 const DEFAULT_INTERVAL_MS = 15_000;
 const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
@@ -95,6 +104,7 @@ Commands:
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
   token      Generate strong bearer tokens
+  keys       Create, list, revoke, and rotate API keys
 
 Common options:
   --store-dir <path>            Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -172,6 +182,7 @@ serve:
   --host <name>                    Bind address (default: 127.0.0.1)
   --port <n>                       Bind port (default: 8787)
   --token <value>                  Bearer token, or set PARABOLA_API_TOKEN
+  --api-keys-file <path>           Also accept API keys from this file (see parabola keys)
   --health-streams <list>          Comma-separated streams for /health (e.g. arc:burns,stellar:mints)
   --arc-max-lag <blocks>           Max Arc block lag before /health reports degraded (default: 50)
   --stellar-max-lag <ledgers>      Max Stellar ledger lag before /health reports degraded (default: 30)
@@ -192,6 +203,15 @@ store migrate:
   --webhook-deliveries-dir <path> Optional webhook deliveries file store directory
   --backup-dir <path>             Optional base backup directory
   --json                          Print machine-readable JSON
+
+keys create | list | revoke <id> | rotate <id> | usage:
+  --keys-file <path>      API key file (default: ${DEFAULT_API_KEYS_FILE})
+  --owner <name>          Required for create. Who the key belongs to
+  --scope <scope>         Required for create, repeatable: ${API_KEY_SCOPES.join(", ")}
+  --name <text>           Label for create
+  --expires-in <secs>     Expiry for create
+  --overlap <secs>        For rotate: how long the old key keeps working (default: 0)
+  The full key is printed once, by create and rotate. Only a salted hash is stored.
 
 token generate:
   --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
@@ -1245,6 +1265,7 @@ async function serveCommand(
     "host",
     "port",
     "token",
+    "api-keys-file",
     "health-streams",
     "arc-max-lag",
     "stellar-max-lag",
@@ -1261,6 +1282,7 @@ async function serveCommand(
   const indexerThresholds = parseIndexerThresholdsFlags(parsed);
 
   const { store, cursorStore, inboxStore } = openStores(parsed);
+  const apiKeysFile = stringFlag(parsed, "api-keys-file");
   const api = createApiServer({
     store,
     cursorStore,
@@ -1268,6 +1290,7 @@ async function serveCommand(
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
+    ...(apiKeysFile ? { apiKeys: new FileApiKeyStore(apiKeysFile) } : {}),
     ...(indexerStreams ? { indexerStreams } : {}),
     ...(indexerThresholds ? { indexerThresholds } : {}),
   });
@@ -1365,6 +1388,110 @@ async function storeCommand(
   return await runUntilSignal(server, io, format);
 }
 
+async function keysCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  const [action, id, ...extra] = parsed.positionals;
+  const needsId = action === "revoke" || action === "rotate";
+  if (
+    !["create", "list", "revoke", "rotate", "usage"].includes(action ?? "") ||
+    (needsId ? id === undefined : id !== undefined) ||
+    extra.length > 0
+  ) {
+    throw new CliUsageError(
+      "Usage: parabola keys create --owner <name> --scope <scope> | list | revoke <id> | rotate <id> | usage",
+      { command: "keys" },
+    );
+  }
+  assertKnownFlags(parsed, [
+    "keys-file",
+    "owner",
+    "scope",
+    "name",
+    "expires-in",
+    "overlap",
+    "output",
+    "json",
+  ]);
+  const store = new FileApiKeyStore(
+    stringFlag(parsed, "keys-file", DEFAULT_API_KEYS_FILE) as string,
+  );
+  const seconds = (name: string) => {
+    const value = integerFlag(parsed, name);
+    return value === undefined ? undefined : value * 1000;
+  };
+  const created = (key: string, record: { id: string; owner: string }) =>
+    `${key}\nkey id ${record.id} for ${record.owner}. Store the key now: it is not shown again.`;
+
+  if (action === "create") {
+    const expiresIn = seconds("expires-in");
+    const name = stringFlag(parsed, "name");
+    const result = await createApiKey(store, {
+      owner: requiredStringFlag(parsed, "owner"),
+      scopes: repeatedStringFlag(parsed, "scope"),
+      ...(name === undefined ? {} : { name }),
+      ...(expiresIn === undefined ? {} : { expiresAt: Date.now() + expiresIn }),
+    });
+    write(
+      io,
+      formatOutput(format, result, () => created(result.key, result.record)),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if (action === "rotate") {
+    const overlapMs = seconds("overlap");
+    const result = await rotateApiKey(store, id as string, {
+      ...(overlapMs === undefined ? {} : { overlapMs }),
+    });
+    write(
+      io,
+      formatOutput(format, result, () => created(result.key, result.record)),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if (action === "revoke") {
+    const record = await revokeApiKey(store, id as string);
+    write(
+      io,
+      formatOutput(format, record, () => `revoked ${record.id}`),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if (action === "usage") {
+    const usage = await store.usage();
+    write(
+      io,
+      formatOutput(format, usage, () =>
+        usage
+          .map((entry) => `${entry.keyId}  ${entry.routeGroup}  ${entry.count}`)
+          .join("\n"),
+      ),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  const keys = (await store.list()).map(apiKeyInfo);
+  const now = Date.now();
+  write(
+    io,
+    formatOutput(format, keys, () =>
+      keys
+        .map((key) => {
+          const state =
+            key.revokedAt !== undefined && key.revokedAt <= now
+              ? "revoked"
+              : key.expiresAt !== undefined && key.expiresAt <= now
+                ? "expired"
+                : "active";
+          return `${key.id}  ${key.owner}  ${key.scopes.join(",")}  ${state}`;
+        })
+        .join("\n"),
+    ),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
 async function tokenCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -1458,6 +1585,10 @@ async function runCli(
     if (command === "token") {
       format = outputFormatFlag(parsed);
       return await tokenCommand(parsed, io, format);
+    }
+    if (command === "keys") {
+      format = outputFormatFlag(parsed);
+      return await keysCommand(parsed, io, format);
     }
     if (command === "inbox") {
       format = outputFormatFlag(parsed);

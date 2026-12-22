@@ -4,6 +4,14 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { ApiKeyNotFoundError, type ApiKeyStore } from "./api-keys.js";
+import {
+  apiRouteGroup,
+  handleApiKeysRequest,
+  hasApiScope,
+  requiredApiScope,
+  sendInsufficientScope,
+} from "./api-keys-http.js";
 import { CONSOLE_CSP_HEADER, renderOperatorConsoleHtml } from "./console.js";
 import {
   reportUnexpectedError,
@@ -132,6 +140,11 @@ export interface ApiServerOptions {
   token?: string;
   /** Additional bearer tokens accepted alongside `token`. Each must meet the minimum token length. */
   tokens?: readonly string[];
+  /**
+   * Accepts managed API keys alongside the static tokens, enforces each key's scopes,
+   * counts its usage, and serves `/keys` for management with the operate scope.
+   */
+  apiKeys?: ApiKeyStore;
   /** Enable the read-only operator console at `/console`. Default: false. */
   console?: boolean;
   auth?: AuthOptions;
@@ -174,7 +187,8 @@ function statusFor(error: unknown): number {
   }
   if (
     error instanceof TransferNotFoundError ||
-    error instanceof InboxEventNotFoundError
+    error instanceof InboxEventNotFoundError ||
+    error instanceof ApiKeyNotFoundError
   ) {
     return 404;
   }
@@ -229,9 +243,14 @@ function routeFor(path: string): string {
     path === "/metrics" ||
     path === "/transfers" ||
     path === "/inbox" ||
-    path === "/simulate"
+    path === "/simulate" ||
+    path === "/keys" ||
+    path === "/keys/usage"
   ) {
     return path;
+  }
+  if (/^\/keys\/[^/]+\/(revoke|rotate)$/.test(path)) {
+    return path.endsWith("/revoke") ? "/keys/:id/revoke" : "/keys/:id/rotate";
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
     return "/transfers/:idempotencyKey";
@@ -447,7 +466,40 @@ async function handle(
       sendAuthFailure(response, auth);
       return;
     }
-    tokenBucket = `token:${auth.tokenIndex}`;
+    tokenBucket = auth.apiKey
+      ? `key:${auth.apiKey.id}`
+      : `token:${auth.tokenIndex}`;
+    if (auth.apiKey && options.apiKeys) {
+      const scope = requiredApiScope(request.method, path);
+      if (!hasApiScope(auth.apiKey, scope)) {
+        sendInsufficientScope(response, scope);
+        return;
+      }
+      const group = apiRouteGroup(path);
+      options.metrics?.counter("parabola_api_key_requests_total", 1, {
+        key_id: auth.apiKey.id,
+        route_group: group,
+      });
+      // Metering must never fail the request it is counting.
+      await options.apiKeys
+        .recordUsage(auth.apiKey.id, group, Date.now())
+        .catch(() => undefined);
+    }
+  }
+
+  if (
+    options.apiKeys &&
+    authGuard !== undefined &&
+    (path === "/keys" || path.startsWith("/keys/")) &&
+    (await handleApiKeysRequest(
+      request,
+      response,
+      path,
+      options.apiKeys,
+      options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+    ))
+  ) {
+    return;
   }
 
   if (path === "/openapi.json") {
@@ -776,6 +828,28 @@ export {
 };
 export type { ApiEventsOptions, TransferEventRoute };
 export {
+  API_KEY_PREFIX,
+  API_KEY_SCOPES,
+  API_KEY_SQL_SCHEMA,
+  type ApiKeyInfo,
+  ApiKeyNotFoundError,
+  type ApiKeyRecord,
+  type ApiKeyStore,
+  type ApiKeyUsage,
+  type ApiKeyVerification,
+  createApiKey,
+  type CreateApiKeyInput,
+  FileApiKeyStore,
+  MemoryApiKeyStore,
+  PARABOLA_OPERATE_SCOPE,
+  PARABOLA_READ_SCOPE,
+  revokeApiKey,
+  rotateApiKey,
+  type SqlClient,
+  SqlApiKeyStore,
+  verifyApiKey,
+} from "./api-keys.js";
+export {
   createStoreServer,
   type StoreAddress,
   type StoreRequestEvent,
@@ -786,8 +860,13 @@ export {
 export function createApiServer(options: ApiServerOptions): ApiServer {
   const allowedTokens = resolveAllowedTokens(options);
   const authGuard =
-    allowedTokens.length > 0
-      ? new BearerAuthGuard(allowedTokens, options.auth, options.logger)
+    allowedTokens.length > 0 || options.apiKeys !== undefined
+      ? new BearerAuthGuard(
+          allowedTokens,
+          options.auth,
+          options.logger,
+          options.apiKeys,
+        )
       : undefined;
   const eventHub = new TransferEventHub(
     options.store,

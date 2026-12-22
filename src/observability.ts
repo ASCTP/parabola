@@ -395,6 +395,14 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
+  parabola_api_key_requests_total: {
+    name: "parabola_api_key_requests_total",
+    kind: "counter",
+    unit: "{request}",
+    description:
+      "Total API requests authenticated by a managed key, by key and route group.",
+    labels: ["key_id", "route_group"],
+  },
 };
 
 export interface OpenTelemetryMetricsOptions {

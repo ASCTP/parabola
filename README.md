@@ -454,6 +454,34 @@ Generate a strong bearer token from the CLI:
 parabola token generate
 ```
 
+### API keys
+
+Managed API keys give each consumer its own credential, with scopes, expiry, revocation and usage counts. Pass an `ApiKeyStore` as `apiKeys` and the API accepts keys alongside the static token:
+
+```ts
+import { createApiServer, FileApiKeyStore } from "@asctp/parabola/api";
+
+const api = createApiServer({ store, cursorStore, token, apiKeys: new FileApiKeyStore(".parabola/api-keys.json") });
+```
+
+Keys look like `pbk_<16 hex id>_<32 random bytes, base64url>`. The full value is returned once, by create and rotate. Stores keep only a salted SHA-256 hash, and verification looks the key up by id and compares hashes in constant time. A key with `parabola:read` can call `GET` routes. Every other method and all of `/keys` need `parabola:operate`, which the static token has. A missing scope returns `403` with `WWW-Authenticate: Bearer error="insufficient_scope"`. Failed key attempts go through the same backoff as tokens.
+
+| Route | Method | Purpose |
+| --- | --- | --- |
+| `/keys` | `GET` | List keys without their hashes |
+| `/keys` | `POST` | Create a key from `owner`, `scopes`, optional `name` and `expiresAt` |
+| `/keys/:id/revoke` | `POST` | Revoke a key now |
+| `/keys/:id/rotate` | `POST` | Issue a replacement. The old key keeps working for `overlapMs`, then expires |
+| `/keys/usage` | `GET` | Request counts per key and route group |
+
+`MemoryApiKeyStore`, `FileApiKeyStore` and `SqlApiKeyStore` are included. The SQL store takes any client with `query(text, params)`, such as a `pg` `Pool`, and `API_KEY_SQL_SCHEMA` creates its tables on PostgreSQL or SQLite. The file store serializes writes within one process, so use SQL when several processes share keys. Check another implementation with `assertApiKeyStoreConforms()` from `@asctp/parabola/conformance`. Each request made with a key adds to `parabola_api_key_requests_total {key_id, route_group}`.
+
+```bash
+parabola keys create --owner billing --scope parabola:read --expires-in 2592000
+parabola keys rotate 3f2a9c0e7b1d4e65 --overlap 86400
+parabola serve --token "$PARABOLA_API_TOKEN" --api-keys-file .parabola/api-keys.json
+```
+
 The CLI is published as the `parabola` bin:
 
 ```bash
