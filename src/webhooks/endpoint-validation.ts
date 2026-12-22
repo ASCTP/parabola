@@ -1,7 +1,4 @@
-import type {
-  WebhookEndpoint,
-  WebhookTransportRegistry,
-} from "./contracts.js";
+import type { WebhookEndpoint, WebhookTransportRegistry } from "./contracts.js";
 import { WebhookConfigurationError } from "./errors.js";
 import {
   assertHttpWebhookDestination,
