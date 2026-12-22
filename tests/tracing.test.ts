@@ -456,6 +456,51 @@ describe("OpenTelemetryTracer adapter (@asctp/parabola/otel)", () => {
     ]);
   });
 
+  it("redacts keyed URLs, bearer values, and Stellar seeds from exported errors", () => {
+    const rpcKey = "cnry0123456789abcdefABCDEF";
+    const message =
+      `rpc failed at https://eth-sepolia.g.alchemy.com/v2/${rpcKey} ` +
+      `via https://user:${rpcKey}@rpc.example.com/?apiKey=${rpcKey} ` +
+      `auth ${CANARY_BEARER} seed ${CANARY_STELLAR_SECRET}`;
+
+    const fake = createFakeOtelTracer();
+    const tracer = createOpenTelemetryTracer(fake.tracer, {
+      createParentContext: fakeOtelParentContext,
+    });
+    const span = tracer.startSpan("parabola.iris.request");
+    span.recordError(new Error(message));
+    span.end();
+
+    const record = fake.records[0];
+    const exported = JSON.stringify({
+      exceptions: record?.exceptions.map((exception) =>
+        exception instanceof Error
+          ? {
+              name: exception.name,
+              message: exception.message,
+              stack: exception.stack,
+            }
+          : exception,
+      ),
+      statuses: record?.statuses,
+    });
+    expect(exported).not.toContain(rpcKey);
+    expect(exported).not.toContain(CANARY_STELLAR_SECRET);
+    expect(exported).not.toContain("CANARY_AUTH_TOKEN_XYZ");
+    expect(record?.exceptions[0]).toBeInstanceOf(Error);
+    expect(record?.statuses[0]?.message).toContain(
+      "https://eth-sepolia.g.alchemy.com/v2/[redacted]",
+    );
+
+    const memory = new MemoryTracer();
+    const memorySpan = memory.startSpan("parabola.iris.request");
+    memorySpan.recordError(new Error(message));
+    memorySpan.end();
+    const errors = memory.snapshot()[0]?.errors ?? [];
+    expect(errors.join("\n")).not.toContain(rpcKey);
+    expect(errors.join("\n")).not.toContain(CANARY_STELLAR_SECRET);
+  });
+
   it("links the parent through a Context with getValue and setValue semantics", () => {
     const fake = createFakeOtelTracer();
     const tracer = createOpenTelemetryTracer(fake.tracer, {

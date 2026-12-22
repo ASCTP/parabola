@@ -2,6 +2,8 @@ import {
   extractTraceContext,
   formatTraceparent,
   injectTraceContext,
+  redactErrorForSpan,
+  redactSensitiveText,
   resolveParentContext,
   sanitizeSpanAttribute,
   sanitizeSpanAttributes,
@@ -163,10 +165,10 @@ export class OpenTelemetryTracer implements SettlementTracer {
         if (ended) {
           return;
         }
-        otelSpan.recordException(error);
+        otelSpan.recordException(redactErrorForSpan(error));
         otelSpan.setStatus?.({
           code: OTEL_SPAN_STATUS_ERROR,
-          message: formatErrorMessage(error),
+          message: redactSensitiveText(formatErrorMessage(error)),
         });
       },
       end() {

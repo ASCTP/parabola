@@ -1318,6 +1318,67 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+const URL_TEXT_RE = /[a-z][a-z0-9+.-]*:\/\/[^\s'"<>]+/gi;
+const URL_PARTS_RE = /^([a-z][a-z0-9+.-]*:\/\/)([^/?#]*)([^?#]*)(.*)$/i;
+const LONG_PATH_SEGMENT_RE = /^[A-Za-z0-9_~-]{20,}$/;
+const URL_SECRET_QUERY_RE =
+  /([?&][a-z0-9_.-]*(?:key|token|secret|signature|auth|password)[a-z0-9_.-]*=)[^&#\s]*/gi;
+const BEARER_TOKEN_TEXT_RE = /\b(bearer)\s+[A-Za-z0-9._~+/=-]+/gi;
+const SECRET_ASSIGNMENT_TEXT_RE =
+  /\b(api[_-]?key|token|secret|password|passwd|private[_-]?key|authorization)(["']?\s*[:=]\s*["']?)[^\s"',;&]+/gi;
+const STELLAR_SECRET_TEXT_RE = /\bS[A-Z2-7]{55}\b/g;
+
+function redactUrl(url: string): string {
+  const parts = URL_PARTS_RE.exec(url);
+  if (!parts) {
+    return "[redacted]";
+  }
+  const [, scheme = "", authority = "", path = "", rest = ""] = parts;
+  const userinfoEnd = authority.lastIndexOf("@");
+  const host =
+    userinfoEnd === -1
+      ? authority
+      : `[redacted]@${authority.slice(userinfoEnd + 1)}`;
+  const safePath = path
+    .split("/")
+    .map((segment) =>
+      LONG_PATH_SEGMENT_RE.test(segment) ? "[redacted]" : segment,
+    )
+    .join("/");
+  const safeRest = rest.replace(URL_SECRET_QUERY_RE, "$1[redacted]");
+  return `${scheme}${host}${safePath}${safeRest}`;
+}
+
+/**
+ * Removes credentials from free text before it leaves the process in a span.
+ * Covers URL userinfo, long path segments (such as provider API keys), secret
+ * query parameters, bearer values, key/token assignments, and Stellar secret
+ * seeds.
+ */
+export function redactSensitiveText(text: string): string {
+  return text
+    .replace(URL_TEXT_RE, redactUrl)
+    .replace(BEARER_TOKEN_TEXT_RE, "$1 [redacted]")
+    .replace(SECRET_ASSIGNMENT_TEXT_RE, "$1$2[redacted]")
+    .replace(STELLAR_SECRET_TEXT_RE, "[redacted]");
+}
+
+/**
+ * Returns a copy of an error whose message and stack are redacted, suitable for
+ * `recordException`. The original error object is not modified.
+ */
+export function redactErrorForSpan(error: unknown): Error | string {
+  if (error instanceof Error) {
+    const redacted = new Error(redactSensitiveText(error.message));
+    redacted.name = error.name;
+    if (error.stack !== undefined) {
+      redacted.stack = redactSensitiveText(error.stack);
+    }
+    return redacted;
+  }
+  return redactSensitiveText(String(error));
+}
+
 function randomHex(bytes: number): string {
   const buf = new Uint8Array(bytes);
   let hex = "";
@@ -1400,7 +1461,7 @@ export class MemoryTracer implements SettlementTracer {
         if (entry.ended) {
           return;
         }
-        entry.errors.push(errorMessage(error));
+        entry.errors.push(redactSensitiveText(errorMessage(error)));
       },
       end() {
         if (entry.ended) {
