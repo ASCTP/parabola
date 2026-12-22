@@ -40,6 +40,7 @@ import type {
 import {
   type ArcWorkerStreamOptions,
   createIndexerWorker,
+  type IndexerWorker,
   type StellarWorkerStreamOptions,
   type WorkerCycleResult,
 } from "./worker.js";
@@ -67,6 +68,7 @@ const DEFAULT_CURSOR_DIR = ".parabola/cursors";
 const DEFAULT_INBOX_DIR = ".parabola/inbox";
 const DEFAULT_ARC_CONFIRMATIONS = 12;
 const DEFAULT_INTERVAL_MS = 15_000;
+const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
 
 const USAGE = `Usage: parabola <command> [options]
 
@@ -129,6 +131,7 @@ sync:
   --no-stellar-mints      Disable Stellar mint indexing
   --watch                 Keep running
   --interval <ms>         Watch interval (default: ${DEFAULT_INTERVAL_MS})
+  --drain-timeout <ms>    Graceful shutdown drain deadline in ms (default: ${DEFAULT_DRAIN_DEADLINE_MS})
 
 serve:
   --cursor-dir <path>              Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
@@ -757,6 +760,78 @@ function stellarOptions(
   };
 }
 
+export async function watchWorkerUntilSignal(
+  worker: Pick<IndexerWorker, "start" | "drain">,
+  drainDeadlineMs: number,
+  io: CliIo,
+  signalTarget: {
+    once(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+    off(event: "SIGINT" | "SIGTERM", listener: () => void): unknown;
+  } = process,
+): Promise<CliExitCode> {
+  return await new Promise<CliExitCode>((resolve, reject) => {
+    let settled = false;
+    let draining = false;
+    const cleanup = () => {
+      signalTarget.off("SIGINT", shutdown);
+      signalTarget.off("SIGTERM", shutdown);
+    };
+    const shutdown = () => {
+      if (settled || draining) {
+        return;
+      }
+      draining = true;
+      cleanup();
+      void worker.drain(drainDeadlineMs).then(
+        (result) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          if (!result.drained || result.abandoned.length > 0) {
+            writeError(
+              io,
+              `Shutdown drain deadline (${drainDeadlineMs}ms) exceeded; abandoned streams: ${result.abandoned.join(", ")}`,
+            );
+            resolve(CLI_EXIT_CODES.ERROR);
+            return;
+          }
+          resolve(CLI_EXIT_CODES.OK);
+        },
+        (error) => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          reject(error);
+        },
+      );
+    };
+
+    signalTarget.once("SIGINT", shutdown);
+    signalTarget.once("SIGTERM", shutdown);
+
+    void worker.start().then(
+      () => {
+        if (settled || draining) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        resolve(CLI_EXIT_CODES.OK);
+      },
+      (error) => {
+        if (settled || draining) {
+          return;
+        }
+        settled = true;
+        cleanup();
+        reject(error);
+      },
+    );
+  });
+}
+
 function json(value: unknown): string {
   return JSON.stringify(
     value,
@@ -896,6 +971,7 @@ async function syncCommand(
     "stellar-mints",
     "watch",
     "interval",
+    "drain-timeout",
     "output",
     "json",
   ]);
@@ -936,6 +1012,11 @@ async function syncCommand(
   );
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const watch = booleanFlag(parsed, "watch");
+  const drainDeadlineMs = integerFlag(
+    parsed,
+    "drain-timeout",
+    DEFAULT_DRAIN_DEADLINE_MS,
+  ) as number;
 
   const worker = (deps.createWorker ?? createIndexerWorker)({
     runtime,
@@ -964,16 +1045,7 @@ async function syncCommand(
       .join(" and ")} on ${network}. Press Ctrl+C to stop.`,
   );
 
-  const shutdown = () => worker.stop();
-  process.once("SIGINT", shutdown);
-  process.once("SIGTERM", shutdown);
-  try {
-    await worker.start();
-  } finally {
-    process.off("SIGINT", shutdown);
-    process.off("SIGTERM", shutdown);
-  }
-  return CLI_EXIT_CODES.OK;
+  return await watchWorkerUntilSignal(worker, drainDeadlineMs, io);
 }
 
 export function parseHealthStreamsFlag(

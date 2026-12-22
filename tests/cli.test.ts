@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CliDependencies, CliIo } from "../src/cli.js";
-import { CLI_EXIT_CODES, main, parseHealthStreamsFlag } from "../src/cli.js";
+import {
+  CLI_EXIT_CODES,
+  main,
+  parseHealthStreamsFlag,
+  watchWorkerUntilSignal,
+} from "../src/cli.js";
 import { classifyCliError } from "../src/cli-format.js";
 import {
   AttestationNotReadyError,
@@ -575,6 +580,22 @@ describe("parabola CLI", () => {
           async start() {
             options.onCycle?.(cycle);
           },
+          async drain() {
+            return {
+              drained: true,
+              completedInFlight: [],
+              abandoned: [],
+              elapsedMs: 0,
+            };
+          },
+          getStatus() {
+            return {
+              running: false,
+              draining: false,
+              stopped: false,
+              streams: [],
+            };
+          },
           stop() {},
         }),
       };
@@ -1083,6 +1104,39 @@ describe("legacy exit codes", () => {
     const bogus = capture();
     await expect(main(["simulate", "--bogus", "1"], bogus.io)).resolves.toBe(1);
     expect(bogus.stderr.join("")).toContain("Unknown option: --bogus");
+  });
+
+  it("exits non-zero and reports abandoned streams when shutdown drain exceeds deadline", async () => {
+    const { io, stderr } = capture();
+    const listeners = new Map<string, () => void>();
+    const signalTarget = {
+      once(event: "SIGINT" | "SIGTERM", listener: () => void) {
+        listeners.set(event, listener);
+      },
+      off(event: "SIGINT" | "SIGTERM") {
+        listeners.delete(event);
+      },
+    };
+
+    const fakeWorker = {
+      start: () => new Promise<void>(() => {}),
+      drain: async () => ({
+        drained: false,
+        completedInFlight: ["arc-mints" as const],
+        abandoned: ["arc-burns" as const],
+        elapsedMs: 100,
+      }),
+    };
+
+    const exitPromise = watchWorkerUntilSignal(
+      fakeWorker,
+      100,
+      io,
+      signalTarget,
+    );
+    listeners.get("SIGTERM")?.();
+    await expect(exitPromise).resolves.toBe(1);
+    expect(stderr.join("")).toContain("abandoned streams: arc-burns");
   });
 
   it("parses and validates --health-streams for serve", async () => {
