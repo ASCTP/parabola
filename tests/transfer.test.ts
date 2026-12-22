@@ -242,6 +242,7 @@ describe("transfer (Arc -> Stellar)", () => {
       "GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI",
       "mainnet",
       undefined,
+      undefined,
     );
   });
 
@@ -368,6 +369,7 @@ describe("transfer network selection", () => {
       "GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI",
       "testnet",
       undefined,
+      undefined,
     );
     expect(burnUsdcOnArcWithStellarForward.mock.calls[0]?.[0].network).toBe(
       "testnet",
@@ -393,6 +395,7 @@ describe("transfer network selection", () => {
       "GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI",
       "mainnet",
       "https://my-soroban.example/rpc",
+      undefined,
     );
     expect(mintAndForwardOnStellar.mock.calls[0]?.[0].rpcUrl).toBe(
       "https://my-soroban.example/rpc",
@@ -557,6 +560,7 @@ describe("completeMint recipient guard", () => {
       FORWARD_RECIPIENT,
       "mainnet",
       undefined,
+      undefined,
     );
     expect(mintAndForwardOnStellar).toHaveBeenCalledTimes(1);
   });
@@ -626,6 +630,7 @@ describe("completeMint options", () => {
       FORWARD_RECIPIENT,
       "mainnet",
       "https://my-soroban.example/rpc",
+      undefined,
     );
     expect(mintAndForwardOnStellar.mock.calls[0]?.[0].rpcUrl).toBe(
       "https://my-soroban.example/rpc",
@@ -807,15 +812,18 @@ describe("simulateTransfer SDK entry point", () => {
       "0x1111111111111111111111111111111111111111",
       "testnet",
       undefined,
+      undefined,
     );
     expect(getArcUsdcAllowance).toHaveBeenCalledWith(
       "0x1111111111111111111111111111111111111111",
       "testnet",
       undefined,
+      undefined,
     );
     expect(checkStellarRecipientReady).toHaveBeenCalledWith(
       "GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI",
       "testnet",
+      undefined,
       undefined,
     );
     expect(approveUsdcOnArc).not.toHaveBeenCalled();
@@ -846,10 +854,12 @@ describe("simulateTransfer SDK entry point", () => {
       FORWARD_RECIPIENT,
       "testnet",
       undefined,
+      undefined,
     );
     expect(getStellarUsdcAllowance).toHaveBeenCalledWith(
       FORWARD_RECIPIENT,
       "testnet",
+      undefined,
       undefined,
     );
     expect(approveUsdcOnStellar).not.toHaveBeenCalled();

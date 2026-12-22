@@ -27,6 +27,7 @@ import {
   toRawAmount,
 } from "../utils/amount.js";
 import { parseUsdcAmount } from "../utils/encoding.js";
+import { retryContext } from "../utils/retry.js";
 import { decodeCctpMessage } from "../utils/message.js";
 import type {
   DefaultSettlementKernel,
@@ -69,6 +70,7 @@ export function createSettlementKernel(
       const arcRpcUrl = options.arcRpcUrl;
       const pollInterval = options.pollInterval ?? DEFAULT_POLL_INTERVAL_MS;
       const pollTimeout = options.pollTimeout ?? DEFAULT_POLL_TIMEOUT_MS;
+      const retry = retryContext(options.retry, runOptions?.metrics);
 
       let transferMode: TransferMode = params.speed;
       let feeRaw = 0n;
@@ -84,6 +86,7 @@ export function createSettlementKernel(
             from: params.from,
             to: params.to,
             network,
+            retry,
           });
           const amountRawSource = toRawAmount(params.amount, params.from);
           feeRaw = (amountRawSource * BigInt(feeBps)) / 10_000n;
@@ -122,6 +125,7 @@ export function createSettlementKernel(
           recipient: params.recipient,
           network,
           rpcUrl: params.to === "stellar" ? stellarRpcUrl : arcRpcUrl,
+          retry,
         });
       } catch (err) {
         transition(phase, { type: "BURN_FAILED" });
@@ -142,6 +146,7 @@ export function createSettlementKernel(
           minFinalityThreshold,
           signer: params.signer,
           rpcUrl: params.from === "arc" ? arcRpcUrl : stellarRpcUrl,
+          retry,
         });
         burnTxHash = burn.transactionHash;
       } catch (err) {
@@ -198,6 +203,7 @@ export function createSettlementKernel(
             attestation: attestation.attestation as `0x${string}`,
             signer: options.destinationSigner,
             rpcUrl: params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+            retry,
           });
           mintTxHash = mint.transactionHash;
           phase = transition(phase, { type: "MINT_CONFIRMED" });
@@ -257,6 +263,7 @@ export function createSettlementKernel(
         options.pollTimeout ?? params.pollTimeout ?? DEFAULT_POLL_TIMEOUT_MS;
       const stellarRpcUrl = options.stellarRpcUrl ?? params.stellarRpcUrl;
       const arcRpcUrl = options.arcRpcUrl ?? params.arcRpcUrl;
+      const retry = retryContext(options.retry, runOptions?.metrics);
 
       let phase: TransferPhase = "burned";
 
@@ -295,6 +302,7 @@ export function createSettlementKernel(
             recipient: forwardRecipient,
             network,
             rpcUrl: stellarRpcUrl,
+            retry,
           });
         }
 
@@ -312,6 +320,7 @@ export function createSettlementKernel(
           attestation: attestation.attestation as `0x${string}`,
           signer: params.signer,
           rpcUrl: params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+          retry,
         });
         phase = transition(phase, { type: "MINT_CONFIRMED" });
         await report({

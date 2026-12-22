@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- One retry policy for outbound reads (`utils/retry.ts`): the Iris fee quote and attestation read, Arc and Stellar balance, allowance and recipient checks, and the account and status reads around each send retry 408, 429, 5xx and connection failures with jittered exponential backoff, `Retry-After`, and a total time budget. `retry` on `TransferOptionsBase` and `CompleteMintOptions` overrides the defaults (3 attempts, 500 ms base, 5 s cap, 30 s budget) or turns retries off with `false`. Sends are never retried. `createSettlementRuntime({ metrics })` records `parabola_retry_attempts_total` and `parabola_retry_failures_total`. The webhook dispatcher now reads its retryable statuses and `Retry-After` from the same module.
 - `@asctp/parabola-react` package (`packages/react`) with typed transfer state machine (`transferHookReducer`) and StrictMode/unmount-safe cancellable query runner (`runCancellableQuery`).
 - Circle Iris reattestation support for expired fast-transfer attestations (`requestReattestation()`, `isAttestationExpired()`, `reattestAndPoll()`, and `ReattestationError`).
 - Arc log subscription streaming with automatic range-polling fallback. `watchArcBurns()` and `watchArcMints()` in `@asctp/parabola/indexer` (and on `SettlementRuntime` in `@asctp/parabola/runtime`) subscribe to Arc `DepositForBurn` and `MessageReceived` logs over WebSocket, decode them with the existing decoders, reconcile matches against the store, suppress duplicate deliveries, and advance the cursor only after events are reconciled. On disconnect, the watcher reconnects with exponential backoff and backfills missed blocks using the existing range indexer before resuming live delivery. Testnet defaults to `ARC_TESTNET.wsUrl` with an optional `wsUrl` override; mainnet has no primary public WebSocket endpoint and falls back to range polling unless a `wsUrl` (or custom `transport`) is supplied.
@@ -49,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Transfer webhook payloads (documented payload change): `event.data` now includes `schemaVersion`, `metadata`, and `tags` when present. Receivers with strict payload validation must allow these additive fields.
 - Development tooling is updated to patched versions. Vitest and its coverage plugin move to 4.1.12, vite in the demo app and website moves to 6.4.6, tsup builds with esbuild 0.28.2 through a scoped override, and the lockfile resolves patched releases of follow-redirects, smol-toml, postcss, and source-map-js. This clears every open Dependabot alert and does not change the published package.
+
+### Fixed
+
+- A Stellar status read that failed after a successful send threw a bare error and lost the transaction hash. It now throws `SubmissionTimeoutError` with the hash.
+- A rate-limited or unreachable Stellar RPC no longer reports a recipient as nonexistent: `checkStellarRecipientReady()` rethrows transient errors instead of returning `exists: false`.
 
 ## [0.5.0] - 2026-11-24
 

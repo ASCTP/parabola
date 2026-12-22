@@ -5,29 +5,56 @@ import {
   DEFAULT_POLL_TIMEOUT_MS,
 } from "../constants.js";
 import { AttestationNotReadyError, IrisRequestError } from "../errors.js";
+import {
+  isRetryableStatus,
+  type RetryContext,
+  retryAfterMs,
+  retryRead,
+} from "../utils/retry.js";
 import type {
   IrisMessage,
   IrisMessagesResponse,
   IrisFeesResponse,
 } from "./types.js";
 
+/** No status means the request never got a response, which a retry can fix. */
+function isRetryableIrisError(error: unknown): boolean {
+  return (
+    error instanceof IrisRequestError &&
+    (error.status === undefined || isRetryableStatus(error.status))
+  );
+}
+
 export function irisBaseUrl(useSandbox: boolean): string {
   return useSandbox ? IRIS_SANDBOX_BASE_URL : IRIS_MAINNET_BASE_URL;
 }
 
-/** Fetches the current Fast Transfer fee (in basis points) for a source/destination domain pair. */
+/**
+ * Fetches the current Fast Transfer fee (in basis points) for a source/destination domain
+ * pair. A dropped connection, 408, 429 or 5xx is retried under `retry`.
+ */
 export async function fetchFastTransferFeeBps(
   sourceDomain: number,
   destDomain: number,
   useSandbox: boolean,
+  retry?: RetryContext,
 ): Promise<number> {
   const url = `${irisBaseUrl(useSandbox)}burn/USDC/fees/${sourceDomain}/${destDomain}`;
-  const res = await fetch(url);
-  if (!res.ok) {
-    throw new Error(
-      `Iris fees request failed: ${res.status} ${res.statusText}`,
-    );
-  }
+  const res = await retryRead(
+    "iris.fees",
+    async () => {
+      const response = await fetch(url);
+      if (!response.ok) {
+        throw new IrisRequestError(
+          `Iris fees request failed: ${response.status} ${response.statusText}`,
+          response.status,
+          retryAfterMs(response, Date.now()),
+        );
+      }
+      return response;
+    },
+    retry,
+  );
   const body = (await res.json()) as IrisFeesResponse;
   const fastEntry = body.find((entry) => entry.finalityThreshold <= 1000);
   return fastEntry?.minimumFee ?? 0;
@@ -83,6 +110,7 @@ async function pollOnce(
       error: new IrisRequestError(
         `Iris attestation request for burn ${transactionHash} failed with ${res.status} ${res.statusText}`,
         res.status,
+        retryAfterMs(res, Date.now()),
       ),
     };
   }
@@ -121,21 +149,30 @@ export async function getAttestation(params: {
   sourceDomain: number;
   transactionHash: string;
   useSandbox: boolean;
+  retry?: RetryContext;
 }): Promise<IrisMessage> {
-  const outcome = await pollOnce(
-    attestationUrl(
-      params.sourceDomain,
-      params.transactionHash,
-      params.useSandbox,
-    ),
+  const url = attestationUrl(
+    params.sourceDomain,
     params.transactionHash,
+    params.useSandbox,
+  );
+  // A 404 is a real answer ("not indexed yet") and comes back as an outcome, so only an
+  // unreachable or unhealthy Iris is retried.
+  const outcome = await retryRead(
+    "iris.attestation",
+    async () => {
+      const result = await pollOnce(url, params.transactionHash);
+      if (result.kind === "failure") {
+        throw result.error;
+      }
+      return result;
+    },
+    params.retry,
+    isRetryableIrisError,
   );
 
   if (outcome.kind === "message") {
     return outcome.message;
-  }
-  if (outcome.kind === "failure") {
-    throw outcome.error;
   }
   throw new AttestationNotReadyError(
     `Iris has not indexed burn ${params.transactionHash} yet`,

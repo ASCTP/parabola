@@ -9,6 +9,7 @@ import {
   type ErrorReporter,
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
+import type { SettlementMetrics } from "./observability.js";
 import {
   executeTransfer,
   type ExecuteTransferOptions,
@@ -81,6 +82,8 @@ export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
   durationEstimator?: DurationEstimatorOptions;
   errorReporter?: ErrorReporter;
+  /** Receives retry attempt and failure counts for every transfer's reads. */
+  metrics?: SettlementMetrics;
 }
 
 export interface SettlementRuntime {
@@ -147,7 +150,10 @@ export function createSettlementRuntime(
     },
     execute(params, executeOptions) {
       return capture("execute", executeOptions.idempotencyKey, () =>
-        executeTransfer(kernel, store, params, executeOptions),
+        executeTransfer(kernel, store, params, {
+          ...executeOptions,
+          metrics: executeOptions.metrics ?? options.metrics,
+        }),
       );
     },
     reconcile(reconcileOptions) {

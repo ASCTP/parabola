@@ -6,6 +6,7 @@ import type {
   TransferRunOptions,
 } from "../kernel/contracts.js";
 import { TransferProgressError } from "../kernel/errors.js";
+import type { SettlementMetrics } from "../observability.js";
 import type {
   CompleteMintParams,
   TransferParams,
@@ -31,6 +32,8 @@ export interface ExecuteTransferOptions {
   idempotencyKey: string;
   owner?: string;
   leaseMs?: number;
+  /** Receives retry attempt and failure counts for this transfer's reads. */
+  metrics?: SettlementMetrics;
 }
 
 export interface ExecuteTransferOutcome {
@@ -200,6 +203,7 @@ async function resumeTransfer(
   params: TransferParams,
   owner: string,
   leaseMs: number,
+  metrics?: SettlementMetrics,
 ): Promise<ExecuteTransferOutcome> {
   const destinationSigner = params.options?.destinationSigner;
   if (!destinationSigner) {
@@ -219,6 +223,7 @@ async function resumeTransfer(
   try {
     completed = await kernel.completeMint(resumeParams, {
       onProgress: progressWriter(store, record, owner, leaseMs),
+      metrics,
     });
   } catch (err) {
     rethrowProgressError(err, record);
@@ -267,6 +272,7 @@ async function resolveClaimedRecord(
   params: TransferParams,
   owner: string,
   leaseMs: number,
+  metrics?: SettlementMetrics,
 ): Promise<ExecuteTransferOutcome> {
   assertSameTransfer(record, params);
   const replayed = resultFromRecord(record);
@@ -274,7 +280,15 @@ async function resolveClaimedRecord(
     return replayTransfer(store, record, replayed);
   }
   if (isResumable(record)) {
-    return resumeTransfer(kernel, store, record, params, owner, leaseMs);
+    return resumeTransfer(
+      kernel,
+      store,
+      record,
+      params,
+      owner,
+      leaseMs,
+      metrics,
+    );
   }
   if (record.phase === "recoverable") {
     throw new TransferConflictError("recoverable", record);
@@ -338,6 +352,7 @@ export async function executeTransfer(
         params,
         owner,
         leaseMs,
+        options.metrics,
       );
     }
 
@@ -372,6 +387,7 @@ export async function executeTransfer(
         params,
         owner,
         leaseMs,
+        options.metrics,
       );
     }
 
@@ -392,6 +408,7 @@ export async function executeTransfer(
     try {
       result = await kernel.transfer(params, {
         onProgress: progressWriter(store, record, owner, leaseMs),
+        metrics: options.metrics,
       });
     } catch (err) {
       rethrowProgressError(err, record);

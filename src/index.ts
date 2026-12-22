@@ -37,6 +37,11 @@ export {
   encodeDestinationCaller,
 } from "./utils/destination-caller.js";
 export { decimalsForChain } from "./utils/amount.js";
+export {
+  DEFAULT_RETRY_POLICY,
+  type RetryOption,
+  type RetryPolicy,
+} from "./utils/retry.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
