@@ -10,7 +10,7 @@ describe("generated OpenAPI documents", () => {
     ["operations API", () => createApiOpenApiDocument()],
     ["store server", () => createStoreOpenApiDocument()],
   ])("%s document passes OpenAPI 3.1 validation", async (_name, create) => {
-    const document = structuredClone(create());
+    const document = JSON.parse(JSON.stringify(create()));
 
     await expect(validate(document)).resolves.toBeDefined();
   });
