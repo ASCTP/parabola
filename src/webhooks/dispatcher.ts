@@ -129,6 +129,14 @@ function extractTransferAttributes(data: unknown): SpanAttributes {
   return attributes;
 }
 
+function acceptRetryDelay(retryDelayMs: number | undefined): number | undefined {
+  return retryDelayMs !== undefined &&
+    Number.isFinite(retryDelayMs) &&
+    retryDelayMs >= 0
+    ? retryDelayMs
+    : undefined;
+}
+
 function resolveTransports(
   options: WebhookDispatcherOptions,
   timeoutMs: number,
@@ -519,7 +527,8 @@ export class WebhookDispatcher {
           if (retry) {
             delivery.status = "pending";
             delivery.nextAttemptAt =
-              finishedAt + this.retryDelay(attempt, result.retryDelayMs);
+              finishedAt +
+              this.retryDelay(attempt, acceptRetryDelay(result.retryDelayMs));
           } else {
             delivery.status = "failed";
           }

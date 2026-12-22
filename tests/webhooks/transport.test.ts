@@ -195,6 +195,49 @@ describe("webhook transport contract", () => {
     });
   });
 
+  it("falls back to default backoff when retryDelayMs is NaN or negative", async () => {
+    const store = new MemoryWebhookDeliveryStore();
+    const transport = new FakeQueueTransport(
+      { ok: false, retryable: true, error: "nan", retryDelayMs: Number.NaN },
+      { ok: false, retryable: true, error: "negative", retryDelayMs: -5_000 },
+      { ok: true },
+    );
+    const dispatcher = new WebhookDispatcher({
+      endpoints: [queueEndpoint()],
+      store,
+      transports: { queue: transport },
+      now: () => NOW,
+      maxAttempts: 4,
+      baseDelayMs: 100,
+      maxDelayMs: 10_000,
+    });
+
+    await dispatcher.enqueue(sampleEvent({ id: "evt_bad_delay" }));
+    const deliveryId = webhookDeliveryId("evt_bad_delay", "queue_orders");
+
+    const attempt1 = await dispatcher.dispatchDue(NOW);
+    expect(attempt1.deliveries[0]).toMatchObject({
+      status: "pending",
+      attempts: 1,
+      error: "nan",
+    });
+    expect((await store.get(deliveryId))?.nextAttemptAt).toBe(NOW + 100);
+
+    const attempt2 = await dispatcher.dispatchDue(NOW + 100);
+    expect(attempt2.deliveries[0]).toMatchObject({
+      status: "pending",
+      attempts: 2,
+      error: "negative",
+    });
+    expect((await store.get(deliveryId))?.nextAttemptAt).toBe(NOW + 300);
+
+    const attempt3 = await dispatcher.dispatchDue(NOW + 300);
+    expect(attempt3.deliveries[0]).toMatchObject({
+      status: "delivered",
+      attempts: 3,
+    });
+  });
+
   it("validates destinations through each transport in dispatcher and endpoint manager", async () => {
     const queue = new FakeQueueTransport({ ok: true });
     const minimalTransport: WebhookTransport = {
