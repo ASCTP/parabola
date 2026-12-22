@@ -10,6 +10,7 @@ export {
 export type {
   ArcBurnIndexOptions,
   ArcMintIndexOptions,
+  InboxHookOptions,
   IndexerSummary,
   StellarBurnIndexOptions,
   StellarEventReader,
@@ -27,11 +28,41 @@ export {
   type RemoteStoreOptions,
 } from "../store-http.js";
 export {
+  InboxEventMismatchError,
+  InboxEventNotFoundError,
   IndexerCursorError,
+  InvalidInboxEventError,
   InvalidIndexerCursorError,
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
 } from "./errors.js";
+export {
+  attachInboxEvent,
+  deserializeInboxEvent,
+  FileEventInboxStore,
+  inboxEventId,
+  MemoryEventInboxStore,
+  serializeInboxEvent,
+  verifyInboxEventForRecord,
+  type AttachInboxEventOptions,
+  type AttachInboxEventResult,
+  type DecodedArcBurnEvent,
+  type DecodedArcMintEvent,
+  type DecodedInboxEvent,
+  type DecodedStellarBurnEvent,
+  type DecodedStellarMintEvent,
+  type EventInboxStore,
+  type InboxEvent,
+  type InboxEventKind,
+  type InboxEventReason,
+  type SerializedDecodedArcBurnEvent,
+  type SerializedDecodedArcMintEvent,
+  type SerializedDecodedInboxEvent,
+  type SerializedDecodedStellarBurnEvent,
+  type SerializedDecodedStellarMintEvent,
+  type SerializedInboxEvent,
+} from "./inbox.js";
+export { RemoteEventInboxStore } from "./remote-inbox-store.js";
 export {
   indexStellarBurns,
   readStellarBurns,

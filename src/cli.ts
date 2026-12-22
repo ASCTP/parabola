@@ -18,6 +18,12 @@ import {
 } from "./execution/schema-version.js";
 import { MemoryTransferStore } from "./execution/memory-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
+import {
+  attachInboxEvent,
+  FileEventInboxStore,
+  serializeInboxEvent,
+} from "./indexer/inbox.js";
+import { InboxEventNotFoundError } from "./indexer/errors.js";
 import type {
   IndexerKind,
   IndexerLagThresholds,
@@ -58,6 +64,7 @@ export interface CliDependencies {
 
 const DEFAULT_STORE_DIR = ".parabola/transfers";
 const DEFAULT_CURSOR_DIR = ".parabola/cursors";
+const DEFAULT_INBOX_DIR = ".parabola/inbox";
 const DEFAULT_ARC_CONFIRMATIONS = 12;
 const DEFAULT_INTERVAL_MS = 15_000;
 
@@ -67,6 +74,7 @@ Commands:
   list       List stored transfer records (--tag, --metadata key=value, --search)
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
+  inbox      Inspect and attach unmatched or ambiguous indexed events
   simulate   Run pre-flight checks for a transfer without signing
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
@@ -90,6 +98,12 @@ resolve:
   --from <arc|stellar>    Required
   --burn-tx <hash>        Required
 
+inbox:
+  list                              List unmatched and ambiguous inbox events
+  show <eventId>                    Show details for an inbox event
+  attach <eventId> <idempotencyKey> Verify and attach an inbox event to a transfer
+  --inbox-dir <path>                Inbox store directory (default: ${DEFAULT_INBOX_DIR})
+
 simulate:
   --from <arc|stellar>    Required
   --to <arc|stellar>      Required
@@ -104,6 +118,7 @@ simulate:
 
 sync:
   --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --inbox-dir <path>      Inbox store directory (default: ${DEFAULT_INBOX_DIR})
   --arc-start-block <n>
   --arc-confirmations <n> Default: ${DEFAULT_ARC_CONFIRMATIONS}
   --arc-reorg-window <n>
@@ -117,6 +132,7 @@ sync:
 
 serve:
   --cursor-dir <path>              Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --inbox-dir <path>               Inbox store directory (default: ${DEFAULT_INBOX_DIR})
   --host <name>                    Bind address (default: 127.0.0.1)
   --port <n>                       Bind port (default: 8787)
   --token <value>                  Bearer token, or set PARABOLA_API_TOKEN
@@ -128,6 +144,7 @@ serve:
 store:
   --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
   --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --inbox-dir <path>              Inbox store directory (default: ${DEFAULT_INBOX_DIR})
   --host <name>                   Bind address (default: 127.0.0.1)
   --port <n>                      Bind port (default: 8788)
   --token <value>                 Bearer token, or set PARABOLA_STORE_TOKEN
@@ -740,6 +757,124 @@ function stellarOptions(
   };
 }
 
+function json(value: unknown): string {
+  return JSON.stringify(
+    value,
+    (_key, entry) => (typeof entry === "bigint" ? entry.toString() : entry),
+    2,
+  );
+}
+
+async function inboxCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  const [subcommand, ...args] = parsed.positionals;
+  if (!subcommand) {
+    throw new Error("inbox requires a subcommand: list, show, or attach");
+  }
+
+  const inboxStore = new FileEventInboxStore(
+    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
+  );
+
+  if (subcommand === "list") {
+    assertKnownFlags(parsed, ["inbox-dir", "output", "json"]);
+    if (args.length > 0) {
+      throw new Error(`Unexpected argument: ${args[0]}`);
+    }
+    const entries = await inboxStore.list();
+    const rendered = formatOutput(
+      format,
+      entries.map((entry) => serializeInboxEvent(entry)),
+      () => {
+        if (entries.length === 0) {
+          return "No inbox events.";
+        }
+        const rows = entries.map((entry) =>
+          [
+            entry.id,
+            entry.chain,
+            entry.kind,
+            entry.network,
+            entry.position.toString(),
+            entry.reason,
+            entry.transactionHash,
+          ].join("\t"),
+        );
+        return ["ID\tCHAIN\tKIND\tNETWORK\tPOSITION\tREASON\tTX", ...rows].join(
+          "\n",
+        );
+      },
+    );
+    write(io, rendered);
+    return CLI_EXIT_CODES.OK;
+  }
+
+  if (subcommand === "show") {
+    assertKnownFlags(parsed, ["inbox-dir", "output", "json"]);
+    const [eventId, extra] = args;
+    if (!eventId) {
+      throw new Error("inbox show requires an event id");
+    }
+    if (extra !== undefined) {
+      throw new Error(`Unexpected argument: ${extra}`);
+    }
+    const entry = await inboxStore.get(eventId);
+    if (!entry) {
+      throw new InboxEventNotFoundError(eventId);
+    }
+    const rendered = formatOutput(format, serializeInboxEvent(entry), () =>
+      [
+        `id: ${entry.id}`,
+        `chain: ${entry.chain}`,
+        `kind: ${entry.kind}`,
+        `network: ${entry.network}`,
+        `position: ${entry.position}`,
+        `reason: ${entry.reason}`,
+        `tx: ${entry.transactionHash}`,
+        `event: ${json(serializeInboxEvent(entry).event)}`,
+      ].join("\n"),
+    );
+    write(io, rendered);
+    return CLI_EXIT_CODES.OK;
+  }
+
+  if (subcommand === "attach") {
+    assertKnownFlags(parsed, ["inbox-dir", "store-dir", "output", "json"]);
+    const [eventId, idempotencyKey, extra] = args;
+    if (!eventId || !idempotencyKey) {
+      throw new Error("inbox attach requires <eventId> <idempotencyKey>");
+    }
+    if (extra !== undefined) {
+      throw new Error(`Unexpected argument: ${extra}`);
+    }
+    const store = new FileTransferStore(
+      stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    );
+    const attached = await attachInboxEvent({
+      store,
+      inboxStore,
+      eventId,
+      idempotencyKey,
+    });
+    const rendered = formatOutput(
+      format,
+      {
+        event: serializeInboxEvent(attached.event),
+        outcome: attached.outcome,
+      },
+      () =>
+        `attached ${attached.event.id} to ${attached.outcome.record.idempotencyKey}: ${attached.outcome.record.phase} (${attached.outcome.changed ? "changed" : "unchanged"})`,
+    );
+    write(io, rendered);
+    return CLI_EXIT_CODES.OK;
+  }
+
+  throw new Error(`Unknown inbox subcommand: ${subcommand}`);
+}
+
 async function syncCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -749,6 +884,7 @@ async function syncCommand(
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "inbox-dir",
     "network",
     "arc-start-block",
     "arc-confirmations",
@@ -795,12 +931,16 @@ async function syncCommand(
   const cursorStore = new FileIndexerCursorStore(
     stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
   );
+  const inboxStore = new FileEventInboxStore(
+    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
+  );
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const watch = booleanFlag(parsed, "watch");
 
   const worker = (deps.createWorker ?? createIndexerWorker)({
     runtime,
     cursorStore,
+    inboxStore,
     arc,
     stellar,
     intervalMs,
@@ -891,6 +1031,7 @@ async function serveCommand(
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "inbox-dir",
     "network",
     "host",
     "port",
@@ -916,9 +1057,13 @@ async function serveCommand(
   const cursorStore = new FileIndexerCursorStore(
     stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
   );
+  const inboxStore = new FileEventInboxStore(
+    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
+  );
   const api = createApiServer({
     store,
     cursorStore,
+    inboxStore,
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
@@ -994,6 +1139,7 @@ async function storeCommand(
   assertKnownFlags(parsed, [
     "store-dir",
     "cursor-dir",
+    "inbox-dir",
     "host",
     "port",
     "token",
@@ -1007,6 +1153,9 @@ async function storeCommand(
     ),
     cursorStore: new FileIndexerCursorStore(
       stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
+    ),
+    inboxStore: new FileEventInboxStore(
+      stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
     ),
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8788) as number,
@@ -1108,6 +1257,10 @@ async function runCli(
     if (command === "token") {
       format = outputFormatFlag(parsed);
       return await tokenCommand(parsed, io, format);
+    }
+    if (command === "inbox") {
+      format = outputFormatFlag(parsed);
+      return await inboxCommand(parsed, io, format);
     }
     if (command === "store" && parsed.positionals[0] === "migrate") {
       if (parsed.positionals.length > 1) {
