@@ -248,5 +248,36 @@ Both `createApiServer` and `createStoreServer` expose three unauthenticated oper
 - `GET /health` — backward-compatible basic status check (`200 { "status": "ok" }`).
 - `GET /livez` — liveness probe verifying Node.js event-loop responsiveness (`200 { "status": "ok" }`). Point Kubernetes `livenessProbe` here so transient dependency outages do not restart healthy processes.
 - `GET /readyz` — readiness probe running the default store check plus any configured `readinessChecks` (e.g., `createRpcReadinessCheck`, `createIrisReadinessCheck`, `createIndexerFreshnessCheck`, or custom checks). Returns `200` when all required checks pass and `503` when any required check fails or times out. Results are cached (`readinessCacheTtlMs`, default `2000ms`), never expose credentials or raw URLs, and emit `parabola_probe_check_ok` and `parabola_probe_check_duration_ms` gauges.
+## Error reporting and context scrubbing
+
+Pass an `errorReporter` (`ErrorReporter` from `@asctp/parabola/observability`) to `createSettlementRuntime`, `createIndexerWorker`, `createApiServer`, `createStoreServer`, or `WebhookDispatcher` to forward unexpected exceptions without leaking secrets. Expected typed errors (such as `TransferConflictError`, `TransferNotFoundError`, or `AttestationNotReadyError`) are not reported; unexpected exceptions and persistence/state-machine failures are reported once with scrubbed `transferKey`, `component`, `phase`, and `traceId` context.
+
+Example Sentry-style adapter:
+
+```typescript
+import type { ErrorReporter } from "@asctp/parabola/observability";
+
+export function createSentryErrorReporter(sentry: {
+  captureException(
+    error: unknown,
+    hint?: { tags?: Record<string, string>; extra?: Record<string, unknown> },
+  ): void;
+}): ErrorReporter {
+  return {
+    captureException(error, context) {
+      const tags: Record<string, string> = { component: context.component };
+      if (context.phase) tags.phase = context.phase;
+      if (context.traceId) tags.trace_id = context.traceId;
+      sentry.captureException(error, {
+        tags,
+        extra: {
+          transferKey: context.transferKey,
+          ...context.extra,
+        },
+      });
+    },
+  };
+}
+```
 
 If Parabola is useful to you, consider starring the [ASCTP/parabola](https://github.com/ASCTP/parabola) repository.

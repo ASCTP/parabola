@@ -4,6 +4,10 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import {
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import type { TransferRecord, TransferStore } from "./execution/contracts.js";
 import {
   InvalidIdempotencyKeyError,
@@ -27,7 +31,6 @@ import {
   IndexerCursorError,
   InvalidIndexerCursorError,
 } from "./indexer/errors.js";
-import type { SettlementMetrics } from "./observability.js";
 import {
   checkEventLoopLiveness,
   createReadinessProbeRunner,
@@ -35,6 +38,13 @@ import {
   type ReadinessCheck,
   type ReadinessProbeRunner,
 } from "./probes.js";
+import {
+  type AuthOptions,
+  BearerAuthGuard,
+  clientAddressFor,
+  sendAuthFailure,
+} from "./auth.js";
+import type { SettlementLogger, SettlementMetrics } from "./observability.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
@@ -45,8 +55,11 @@ export interface StoreServerOptions {
   host?: string;
   port?: number;
   token?: string;
+  auth?: AuthOptions;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  logger?: SettlementLogger;
+  errorReporter?: ErrorReporter;
   onRequest?: (event: StoreRequestEvent) => void;
   /** Additional readiness checks run by `GET /readyz` alongside the default store check. */
   readinessChecks?: readonly ReadinessCheck[];
@@ -182,6 +195,7 @@ async function handle(
   response: ServerResponse,
   options: StoreServerOptions,
   readiness: ReadinessProbeRunner,
+  authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
   const path = requestPath(request);
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
@@ -215,12 +229,15 @@ async function handle(
     return;
   }
 
-  if (
-    options.token !== undefined &&
-    request.headers.authorization !== `Bearer ${options.token}`
-  ) {
-    sendJson(response, 401, { error: "Unauthorized" });
-    return;
+  if (authGuard !== undefined) {
+    const auth = await authGuard.verify(
+      clientAddressFor(request),
+      request.headers.authorization,
+    );
+    if (!auth.ok) {
+      sendAuthFailure(response, auth);
+      return;
+    }
   }
 
   if (path === "/transfers") {
@@ -368,6 +385,10 @@ async function handle(
 }
 
 export function createStoreServer(options: StoreServerOptions): StoreServer {
+  const authGuard =
+    options.token !== undefined
+      ? new BearerAuthGuard(options.token, options.auth, options.logger)
+      : undefined;
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
   const readiness = createReadinessProbeRunner({
@@ -405,9 +426,20 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, readiness).then(
+    void handle(request, response, options, readiness, authGuard).then(
       observe,
       (error) => {
+        const traceHeader =
+          request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+        const traceId = Array.isArray(traceHeader)
+          ? traceHeader[0]
+          : traceHeader;
+        reportUnexpectedError(options.errorReporter, error, {
+          component: "store-server",
+          phase: route,
+          traceId,
+          extra: { method, route },
+        });
         if (response.headersSent) {
           response.destroy();
           observe();

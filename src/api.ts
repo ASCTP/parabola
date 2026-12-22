@@ -4,6 +4,11 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { CONSOLE_CSP_HEADER, renderOperatorConsoleHtml } from "./console.js";
+import {
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
@@ -30,7 +35,6 @@ import {
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
-import type { SettlementMetrics } from "./observability.js";
 import {
   checkEventLoopLiveness,
   createReadinessProbeRunner,
@@ -38,8 +42,20 @@ import {
   type ReadinessCheck,
   type ReadinessProbeRunner,
 } from "./probes.js";
+import {
+  type AuthOptions,
+  BearerAuthGuard,
+  clientAddressFor,
+  sendAuthFailure,
+} from "./auth.js";
+import type { SettlementLogger, SettlementMetrics } from "./observability.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
-import type { Network } from "./types.js";
+import type {
+  ChainId,
+  Network,
+  SimulateTransferParams,
+  TransferSpeed,
+} from "./types.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -55,7 +71,8 @@ export type ApiRuntime = Pick<
   | "syncArcMints"
   | "syncStellarBurns"
   | "syncStellarMints"
->;
+> &
+  Partial<Pick<SettlementRuntime, "simulateTransfer">>;
 
 export interface ApiRequestEvent {
   method: string;
@@ -71,8 +88,13 @@ export interface ApiServerOptions {
   host?: string;
   port?: number;
   token?: string;
+  /** Enable the read-only operator console at `/console`. Default: false. */
+  console?: boolean;
+  auth?: AuthOptions;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  logger?: SettlementLogger;
+  errorReporter?: ErrorReporter;
   onRequest?: (event: ApiRequestEvent) => void;
   /** Additional readiness checks run by `GET /readyz` alongside the default store check. */
   readinessChecks?: readonly ReadinessCheck[];
@@ -144,7 +166,8 @@ function routeFor(path: string): string {
     path === "/health" ||
     path === "/livez" ||
     path === "/readyz" ||
-    path === "/transfers"
+    path === "/transfers" ||
+    path === "/simulate"
   ) {
     return path;
   }
@@ -161,6 +184,76 @@ function routeFor(path: string): string {
     return "/sync/:chain/:kind";
   }
   return "unknown";
+}
+
+function requiredQueryString(params: URLSearchParams, name: string): string {
+  const value = params.get(name);
+  if (value === null || value.trim() === "") {
+    throw new HttpRequestError(400, `${name} is required`);
+  }
+  return value;
+}
+
+function optionalQueryString(
+  params: URLSearchParams,
+  name: string,
+): string | undefined {
+  const value = params.get(name);
+  if (value === null || value.trim() === "") {
+    return undefined;
+  }
+  return value;
+}
+
+function parseSimulateQuery(params: URLSearchParams): SimulateTransferParams {
+  const from = requiredQueryString(params, "from") as ChainId;
+  const to = requiredQueryString(params, "to") as ChainId;
+  const amount = requiredQueryString(params, "amount");
+  const recipient = requiredQueryString(params, "recipient");
+
+  const speedRaw = optionalQueryString(params, "speed") ?? "standard";
+  if (speedRaw !== "standard" && speedRaw !== "fast") {
+    throw new HttpRequestError(400, "speed must be standard or fast");
+  }
+  const speed: TransferSpeed = speedRaw;
+
+  const networkRaw = optionalQueryString(params, "network") ?? "mainnet";
+  if (networkRaw !== "mainnet" && networkRaw !== "testnet") {
+    throw new HttpRequestError(400, "network must be mainnet or testnet");
+  }
+  const network: Network = networkRaw;
+
+  const maxWaitRaw = optionalQueryString(params, "maxWait");
+  let maxWait: number | undefined;
+  if (maxWaitRaw !== undefined) {
+    if (!/^\d+$/.test(maxWaitRaw)) {
+      throw new HttpRequestError(400, "maxWait must be a non-negative integer");
+    }
+    const parsed = Number(maxWaitRaw);
+    if (!Number.isSafeInteger(parsed)) {
+      throw new HttpRequestError(400, "maxWait must be a non-negative integer");
+    }
+    maxWait = parsed;
+  }
+
+  const maxFee = optionalQueryString(params, "maxFee");
+  const sourceAddress = optionalQueryString(params, "sourceAddress");
+
+  const options =
+    maxFee !== undefined || maxWait !== undefined
+      ? { maxFee, maxWait }
+      : undefined;
+
+  return {
+    from,
+    to,
+    amount,
+    recipient,
+    speed,
+    network,
+    sourceAddress,
+    options,
+  };
 }
 
 function requestPath(request: IncomingMessage): string {
@@ -180,6 +273,7 @@ async function handle(
   options: ApiServerOptions,
   runtime: ApiRuntime,
   readiness: ReadinessProbeRunner,
+  authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
   const url = new URL(
     request.url ?? "/",
@@ -193,6 +287,26 @@ async function handle(
       return;
     }
     sendJson(response, 200, { status: "ok" });
+    return;
+  }
+
+  if (path === "/console" || path === "/console/") {
+    if (!options.console) {
+      sendJson(response, 404, { error: "Not found" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const html = renderOperatorConsoleHtml();
+    response.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "content-length": Buffer.byteLength(html),
+      "content-security-policy": CONSOLE_CSP_HEADER,
+      "x-content-type-options": "nosniff",
+    });
+    response.end(html);
     return;
   }
 
@@ -216,11 +330,28 @@ async function handle(
     return;
   }
 
-  if (
-    options.token !== undefined &&
-    request.headers.authorization !== `Bearer ${options.token}`
-  ) {
-    sendJson(response, 401, { error: "Unauthorized" });
+  if (authGuard !== undefined) {
+    const auth = await authGuard.verify(
+      clientAddressFor(request),
+      request.headers.authorization,
+    );
+    if (!auth.ok) {
+      sendAuthFailure(response, auth);
+      return;
+    }
+  }
+
+  if (path === "/simulate") {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const simulateParams = parseSimulateQuery(url.searchParams);
+    const simulate =
+      runtime.simulateTransfer ??
+      createSettlementRuntime(options.store).simulateTransfer;
+    const report = await simulate(simulateParams);
+    sendJson(response, 200, report);
     return;
   }
 
@@ -375,6 +506,17 @@ export {
   type ReadinessProbeRunner,
   type ReadinessReport,
 } from "./probes.js";
+
+export {
+  BearerAuthGuard,
+  compareTokens,
+  DEFAULT_AUTH_OPTIONS,
+  DEFAULT_MIN_TOKEN_LENGTH,
+  generateAuthToken,
+  validateAuthToken,
+  type AuthCheckResult,
+  type AuthOptions,
+} from "./auth.js";
 export {
   createStoreServer,
   type StoreAddress,
@@ -384,7 +526,15 @@ export {
 } from "./store-server.js";
 
 export function createApiServer(options: ApiServerOptions): ApiServer {
-  const runtime = options.runtime ?? createSettlementRuntime(options.store);
+  const authGuard =
+    options.token !== undefined
+      ? new BearerAuthGuard(options.token, options.auth, options.logger)
+      : undefined;
+  const runtime =
+    options.runtime ??
+    createSettlementRuntime(options.store, {
+      errorReporter: options.errorReporter,
+    });
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
   const readiness = createReadinessProbeRunner({
@@ -422,9 +572,20 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       options.onRequest?.({ method, route, status, durationMs });
     };
 
-    void handle(request, response, options, runtime, readiness).then(
+    void handle(request, response, options, runtime, readiness, authGuard).then(
       observe,
       (error) => {
+        const traceHeader =
+          request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+        const traceId = Array.isArray(traceHeader)
+          ? traceHeader[0]
+          : traceHeader;
+        reportUnexpectedError(options.errorReporter, error, {
+          component: "api",
+          phase: route,
+          traceId,
+          extra: { method, route },
+        });
         if (response.headersSent) {
           response.destroy();
           observe();

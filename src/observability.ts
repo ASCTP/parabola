@@ -1,3 +1,17 @@
+export {
+  isUnexpectedError,
+  MemoryErrorReporter,
+  noopErrorReporter,
+  REDACTED_VALUE,
+  redactSensitiveString,
+  redactSensitiveValue,
+  reportUnexpectedError,
+  scrubErrorContext,
+  type CapturedErrorEvent,
+  type ErrorReportContext,
+  type ErrorReporter,
+} from "./error-reporting.js";
+
 export type MetricKind = "counter" | "gauge" | "histogram";
 
 export type MetricLabels = Record<string, string>;
