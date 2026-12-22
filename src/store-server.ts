@@ -35,6 +35,7 @@ import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   readJson,
+  requireObject,
   sendJson,
 } from "./http-json.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
@@ -134,6 +135,7 @@ interface StoreHandlerContext {
   options: StoreServerOptions;
   params: Record<string, string>;
   maxBodyBytes: number;
+  broadcaster?: StoreEventBroadcaster;
 }
 
 type StoreRouteHandler = (context: StoreHandlerContext) => Promise<void>;
@@ -395,6 +397,13 @@ export const STORE_HANDLERS: Readonly<
   async getStoreOpenApiDocument({ response }) {
     sendJson(response, 200, createStoreOpenApiDocument());
   },
+  async storeStreamTransferEvents({ response, broadcaster }) {
+    if (!broadcaster) {
+      sendJson(response, 501, { error: "Event streaming is not configured" });
+      return;
+    }
+    broadcaster.attach(response);
+  },
   async storeListTransfers({ request, response, options }) {
     const parsed = parseTransferRequest(requestUrl(request).searchParams);
     if (parsed.hasQuery) {
@@ -410,11 +419,20 @@ export const STORE_HANDLERS: Readonly<
       transfers: await options.transferStore.list(parsed.list),
     });
   },
-  async storeCreateTransfer({ request, response, options, maxBodyBytes }) {
+  async storeCreateTransfer({
+    request,
+    response,
+    options,
+    maxBodyBytes,
+    broadcaster,
+  }) {
     const record = parseValidatedTransferRecord(
       await readJson(request, maxBodyBytes),
     );
     const created = await options.transferStore.create(record);
+    if (created) {
+      broadcaster?.notifyFallback({ record, previousPhase: undefined });
+    }
     sendJson(response, 200, { created });
   },
   async storeGetTransfer({ response, options, params }) {
@@ -425,7 +443,14 @@ export const STORE_HANDLERS: Readonly<
     }
     sendJson(response, 200, { transfer: record });
   },
-  async storePutTransfer({ request, response, options, params, maxBodyBytes }) {
+  async storePutTransfer({
+    request,
+    response,
+    options,
+    params,
+    maxBodyBytes,
+    broadcaster,
+  }) {
     const idempotencyKey = params.idempotencyKey as string;
     const record = parseValidatedTransferRecord(
       await readJson(request, maxBodyBytes),
@@ -436,7 +461,17 @@ export const STORE_HANDLERS: Readonly<
         "idempotencyKey must match the request path",
       );
     }
+    const previous =
+      broadcaster &&
+      !broadcaster.hasNativeSubscribe &&
+      broadcaster.activeCount() > 0
+        ? await options.transferStore.get(idempotencyKey)
+        : undefined;
     await options.transferStore.put(record);
+    broadcaster?.notifyFallback({
+      record,
+      previousPhase: previous?.phase,
+    });
     sendNoContent(response);
   },
   async storeDeleteTransfer({ response, options, params }) {
@@ -539,6 +574,7 @@ async function handle(
       options,
       params: matched.params,
       maxBodyBytes,
+      broadcaster,
     });
     return;
   }
@@ -723,6 +759,7 @@ async function handle(
     options,
     params: matched.params,
     maxBodyBytes,
+    broadcaster,
   });
 }
 

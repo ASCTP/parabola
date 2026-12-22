@@ -76,6 +76,12 @@ export interface OpenApiSecurityScheme {
   description?: string;
 }
 
+export interface OpenApiDocumentOptions {
+  title?: string;
+  version?: string;
+  serverUrl?: string;
+}
+
 export interface OpenApiDocument {
   openapi: "3.1.0";
   jsonSchemaDialect: string;
@@ -88,6 +94,7 @@ export interface OpenApiDocument {
       identifier: string;
     };
   };
+  servers?: Array<{ url: string }>;
   paths: Record<string, OpenApiPathItem>;
   components: {
     securitySchemes: Record<string, OpenApiSecurityScheme>;
@@ -359,6 +366,9 @@ export const indexerCursorSchema = objectSchema(
     updatedAt: requiredField(
       nonNegativeIntegerSchema("Cursor update epoch timestamp in ms."),
     ),
+    schemaVersion: optionalField(
+      positiveIntegerSchema("Schema version for the persisted cursor record."),
+    ),
   },
   { description: "Persisted indexer cursor position." },
 );
@@ -561,6 +571,7 @@ function commonErrorResponses(
     409: "Conflict with existing transfer, lease, or cursor state.",
     413: "Request body exceeds maxBodyBytes.",
     415: "Content-Type header must be application/json.",
+    429: "Too many concurrent streams or authentication failures.",
     500: "Internal server error.",
     501: "Cursor store is not configured on this server.",
   };
@@ -599,8 +610,42 @@ const SHARED_SCHEMAS: Record<string, Schema<unknown>> = {
   IndexerCursor: indexerCursorSchema,
 };
 
+const TRANSFER_WEBHOOK_EVENT_TYPES = [
+  "transfer.updated",
+  "transfer.minted",
+  "transfer.pending",
+  "transfer.recoverable",
+  "transfer.failed",
+] as const;
+
+const TRANSFER_ROUTES = ["arc->stellar", "stellar->arc"] as const;
+
+const TRANSFER_PHASES = [
+  "planned",
+  "burning",
+  "burned",
+  "attesting",
+  "attested",
+  "minting",
+  "minted",
+  "pending",
+  "recoverable",
+  "failed",
+] as const;
+
+const transferWebhookEventSchema = objectSchema(
+  {
+    id: requiredField(stringSchema()),
+    type: requiredField(literalEnumSchema(TRANSFER_WEBHOOK_EVENT_TYPES)),
+    createdAt: requiredField(numberSchema()),
+    data: requiredField(refSchema("TransferRecord", transferRecordSchema)),
+  },
+  { description: "Transfer lifecycle event emitted over Server-Sent Events." },
+);
+
 const API_SCHEMAS: Record<string, Schema<unknown>> = {
   ...SHARED_SCHEMAS,
+  TransferWebhookEvent: transferWebhookEventSchema,
   ReconcileRequest: reconcileRequestSchema,
   ReconcileResponse: reconcileResponseSchema,
   IndexerSummary: indexerSummarySchema,
@@ -617,6 +662,7 @@ const API_SCHEMAS: Record<string, Schema<unknown>> = {
 
 const STORE_SCHEMAS: Record<string, Schema<unknown>> = {
   ...SHARED_SCHEMAS,
+  TransferWebhookEvent: transferWebhookEventSchema,
   CreateTransferResponse: createTransferResponseSchema,
   LeaseRequest: leaseRequestSchema,
   ReleaseLeaseRequest: releaseLeaseRequestSchema,
@@ -651,6 +697,7 @@ const STREAM_PARAM = pathParam(
 export type ApiOperationId =
   | "getApiHealth"
   | "getApiOpenApiDocument"
+  | "streamTransferEvents"
   | "listTransfers"
   | "getTransfer"
   | "reconcileTransfer"
@@ -662,6 +709,7 @@ export type ApiOperationId =
 export type StoreOperationId =
   | "getStoreHealth"
   | "getStoreOpenApiDocument"
+  | "storeStreamTransferEvents"
   | "storeListTransfers"
   | "storeCreateTransfer"
   | "storeGetTransfer"
@@ -701,17 +749,74 @@ export const API_ROUTE_TABLE: readonly RouteSpec<ApiOperationId>[] = [
     metricRoute: "/openapi.json",
     pattern: /^\/openapi\.json$/,
     paramNames: [],
-    authenticated: false,
+    authenticated: true,
     operation: {
       operationId: "getApiOpenApiDocument",
       summary: "Fetch the OpenAPI 3.1 description of the operations API",
       tags: ["System"],
+      security: BEARER_SECURITY,
       responses: {
         "200": {
           description: "OpenAPI 3.1.0 JSON document.",
           content: jsonContent("OpenApiDocument"),
         },
-        ...commonErrorResponses([405]),
+        ...commonErrorResponses([401, 405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/events",
+    metricRoute: "/events",
+    pattern: /^\/events$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "streamTransferEvents",
+      summary: "Stream live transfer phase updates via Server-Sent Events",
+      tags: ["Events"],
+      security: BEARER_SECURITY,
+      parameters: [
+        {
+          name: "idempotencyKey",
+          in: "query",
+          required: false,
+          description: "Filter events to a single transfer idempotency key.",
+          schema: stringSchema().toJsonSchema(),
+        },
+        {
+          name: "phase",
+          in: "query",
+          required: false,
+          description: "Filter events by transfer phase.",
+          schema: literalEnumSchema(TRANSFER_PHASES).toJsonSchema(),
+        },
+        {
+          name: "route",
+          in: "query",
+          required: false,
+          description: "Filter events by transfer route.",
+          schema: literalEnumSchema(TRANSFER_ROUTES).toJsonSchema(),
+        },
+        {
+          name: "Last-Event-ID",
+          in: "header",
+          required: false,
+          description: "Resume streaming after the last received event ID.",
+          schema: stringSchema().toJsonSchema(),
+        },
+      ],
+      responses: {
+        "200": {
+          description:
+            "Server-Sent Events stream of TransferWebhookEvent payloads.",
+          content: {
+            "text/event-stream": {
+              schema: { $ref: "#/components/schemas/TransferWebhookEvent" },
+            },
+          },
+        },
+        ...commonErrorResponses([401, 405, 429, 500]),
       },
     },
   },
@@ -925,6 +1030,31 @@ export const STORE_ROUTE_TABLE: readonly RouteSpec<StoreOperationId>[] = [
           content: jsonContent("OpenApiDocument"),
         },
         ...commonErrorResponses([405]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/events",
+    metricRoute: "/events",
+    pattern: /^\/events$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "storeStreamTransferEvents",
+      summary: "Stream live transfer changes via Server-Sent Events",
+      tags: ["Events"],
+      security: BEARER_SECURITY,
+      responses: {
+        "200": {
+          description: "Server-Sent Events stream of transfer change payloads.",
+          content: {
+            "text/event-stream": {
+              schema: { $ref: "#/components/schemas/TransferWebhookEvent" },
+            },
+          },
+        },
+        ...commonErrorResponses([401, 405, 429, 500]),
       },
     },
   },
@@ -1260,15 +1390,17 @@ function buildPathsFromTable<OpId extends string>(
   return paths;
 }
 
-export function createApiOpenApiDocument(): OpenApiDocument {
-  return {
+export function createApiOpenApiDocument(
+  options: OpenApiDocumentOptions = {},
+): OpenApiDocument {
+  const document: OpenApiDocument = {
     openapi: "3.1.0",
     jsonSchemaDialect: "https://spec.openapis.org/oas/3.1/dialect/base",
     info: {
-      title: "Parabola Operations API",
-      version: API_VERSION,
+      title: options.title ?? "Parabola Operations API",
+      version: options.version ?? API_VERSION,
       description:
-        "HTTP operations API for inspecting durable CCTP transfers, applying reconciliation evidence, scanning chain ranges, and advancing indexer cursors.",
+        "HTTP operations API for inspecting durable CCTP transfers, streaming live transfer phase updates, applying reconciliation evidence, scanning chain ranges, and advancing indexer cursors.",
       license: {
         name: "MIT",
         identifier: "MIT",
@@ -1282,6 +1414,10 @@ export function createApiOpenApiDocument(): OpenApiDocument {
       schemas: buildComponentSchemas(API_SCHEMAS),
     },
   };
+  if (options.serverUrl !== undefined) {
+    document.servers = [{ url: options.serverUrl }];
+  }
+  return document;
 }
 
 export function createStoreOpenApiDocument(): OpenApiDocument {

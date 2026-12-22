@@ -1,14 +1,12 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   API_HANDLERS,
-  API_ROUTES,
   type ApiRuntime,
   type ApiServer,
   createApiOpenApiDocument,
   createApiServer,
   createStoreOpenApiDocument,
   createStoreServer,
-  type OpenApiDocument,
   type StoreServer,
 } from "../src/api.js";
 import type { TransferRecord } from "../src/execution/contracts.js";
@@ -30,11 +28,13 @@ import {
 import { MemoryMetrics } from "../src/observability.js";
 import {
   API_ROUTE_TABLE,
+  API_ROUTES,
   assertRoutesDocumented,
   assertServerRoutesDocumented,
   type HttpMethod,
   matchRouteTable,
   metricRouteFor,
+  type OpenApiDocument,
   type OpenApiOperation,
   reconcileRequestSchema,
   STORE_ROUTE_TABLE,
@@ -530,7 +530,7 @@ describe("OpenAPI 3.1 documents and schema completeness", () => {
 });
 
 describe("Operations API contract tests", () => {
-  it("serves GET /openapi.json without authentication and records route metrics", async () => {
+  it("serves GET /openapi.json with authentication and records route metrics", async () => {
     const metrics = new MemoryMetrics();
     const server = createApiServer({
       store: new MemoryTransferStore(),
@@ -543,13 +543,20 @@ describe("Operations API contract tests", () => {
     apiServers.push(server);
     const { url } = await server.listen();
 
-    const ok = await fetch(`${url}/openapi.json`);
+    const unauth = await fetch(`${url}/openapi.json`);
+    expect(unauth.status).toBe(401);
+
+    const authHeaders = { authorization: `Bearer ${TOKEN}` };
+    const ok = await fetch(`${url}/openapi.json`, { headers: authHeaders });
     expect(ok.status).toBe(200);
     const document = (await ok.json()) as OpenApiDocument;
     assertValidOpenApi31Document(document);
     assertResponseMatchesSpec(document, "GET", "/openapi.json", 200, document);
 
-    const wrongMethod = await fetch(`${url}/openapi.json`, { method: "POST" });
+    const wrongMethod = await fetch(`${url}/openapi.json`, {
+      method: "POST",
+      headers: authHeaders,
+    });
     expect(wrongMethod.status).toBe(405);
     assertResponseMatchesSpec(
       document,
@@ -582,13 +589,13 @@ describe("Operations API contract tests", () => {
     apiServers.push(server);
     const { url } = await server.listen();
 
-    const doc = (await (
-      await fetch(`${url}/openapi.json`)
-    ).json()) as OpenApiDocument;
     const authHeaders = {
       authorization: `Bearer ${TOKEN}`,
       "content-type": "application/json",
     };
+    const doc = (await (
+      await fetch(`${url}/openapi.json`, { headers: authHeaders })
+    ).json()) as OpenApiDocument;
 
     const health = await fetch(`${url}/health`);
     expect(health.status).toBe(200);

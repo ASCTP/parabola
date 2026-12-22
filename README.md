@@ -421,7 +421,7 @@ const api = createApiServer({
 await api.listen();
 ```
 
-`GET /health` and `GET /openapi.json` are unauthenticated. `GET /health` returns `{ "status": "ok" }` and `GET /openapi.json` returns the OpenAPI 3.1.0 description generated from the server's request and response schemas (the store server also exposes its own document at `GET /openapi.json`). Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
+`GET /health` is unauthenticated and returns `{ "status": "ok" }`. `GET /openapi.json` returns the OpenAPI 3.1.0 description generated from the server's request and response schemas (authenticated on the operations API; the store server also exposes its own document at `GET /openapi.json`). Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
 
 | Route | Method | Purpose |
 | --- | --- | --- |

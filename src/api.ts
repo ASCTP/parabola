@@ -23,6 +23,8 @@ import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   readJson,
+  requiredString,
+  requireObject,
   sendJson,
 } from "./http-json.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
@@ -83,6 +85,7 @@ import {
   matchRouteTable,
   metricRouteFor,
   type OpenApiDocument,
+  type OpenApiDocumentOptions,
   reconcileRequestSchema,
   type RouteSignature,
   STORE_ROUTES,
@@ -181,6 +184,10 @@ interface ApiHandlerContext {
   runtime: ApiRuntime;
   params: Record<string, string>;
   maxBodyBytes: number;
+  url?: URL;
+  tokenBucket?: string;
+  eventHub?: TransferEventHub;
+  openApiDocument?: OpenApiDocument;
 }
 
 type ApiRouteHandler = (context: ApiHandlerContext) => Promise<void>;
@@ -354,8 +361,21 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
     }
     sendJson(response, 200, { status: "ok" });
   },
-  async getApiOpenApiDocument({ response }) {
-    sendJson(response, 200, createApiOpenApiDocument());
+  async getApiOpenApiDocument({ response, openApiDocument }) {
+    sendJson(response, 200, openApiDocument ?? createApiOpenApiDocument());
+  },
+  async streamTransferEvents({
+    request,
+    response,
+    url,
+    tokenBucket,
+    eventHub,
+  }) {
+    if (!eventHub || !url) {
+      sendJson(response, 501, { error: "Event streaming is not configured" });
+      return;
+    }
+    eventHub.connect(request, response, url, tokenBucket ?? "anonymous");
   },
   async listTransfers({ request, response, options }) {
     const url = new URL(
@@ -489,6 +509,8 @@ async function handle(
   runtime: ApiRuntime,
   readiness: ReadinessProbeRunner,
   authGuard: BearerAuthGuard | undefined,
+  eventHub: TransferEventHub,
+  openApiDocument: OpenApiDocument,
 ): Promise<void> {
   const url = new URL(
     request.url ?? "/",
@@ -506,6 +528,9 @@ async function handle(
       runtime,
       params: matched.params,
       maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+      url,
+      eventHub,
+      openApiDocument,
     });
     return;
   }
@@ -578,24 +603,6 @@ async function handle(
       return;
     }
     tokenBucket = `token:${auth.tokenIndex}`;
-  }
-
-  if (path === "/openapi.json") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    sendJson(response, 200, openApiDocument);
-    return;
-  }
-
-  if (path === "/events") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    eventHub.connect(request, response, url, tokenBucket);
-    return;
   }
 
   if (path === "/metrics") {
@@ -710,6 +717,10 @@ async function handle(
     runtime,
     params: matched.params,
     maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+    url,
+    tokenBucket,
+    eventHub,
+    openApiDocument,
   });
 }
 
@@ -755,7 +766,9 @@ export {
   createApiOpenApiDocument,
   createStoreOpenApiDocument,
   STORE_ROUTES,
+  type OpenApiDocument as ApiOpenApiDocument,
   type OpenApiDocument as OpenApiSpecDocument,
+  type OpenApiDocumentOptions,
   type RouteSignature,
 };
 export type { ApiEventsOptions, TransferEventRoute };
