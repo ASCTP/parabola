@@ -13,9 +13,9 @@ Every persisted Parabola record carries an explicit integer `schemaVersion` fiel
 
 Any durable `TransferStore`, `IndexerCursorStore`, `WebhookEndpointStore`, or `WebhookDeliveryStore` implementation MUST follow these four rules:
 
-1. **Missing `schemaVersion` is version 1.** Historical records persisted by releases prior to `schemaVersion` support (`0.2.0`–`0.5.0`) omit `schemaVersion`. Calling `registry.upgrade(raw)` treats `undefined` as `schemaVersion = 1` and marks `migrated = true` so the store can stamp `schemaVersion: 1` lazily on read.
+1. **Missing `schemaVersion` is version 1.** Historical records persisted by releases prior to `schemaVersion` support (`0.2.0` through `0.5.0`) omit `schemaVersion`. Calling `registry.upgrade(raw)` treats `undefined` as `schemaVersion = 1` and marks `migrated = true` so the store can stamp `schemaVersion: 1` lazily on read.
 2. **Apply ordered upgrades on read, write back lazily.** Pass every raw deserialized object through `registry.upgrade(raw)`. When `result.migrated` is `true`, atomically persist `result.record` back to storage so subsequent reads do not repeat migration work.
-3. **Fail closed on newer versions — never rewrite.** If `raw.schemaVersion > registry.currentVersion`, `registry.upgrade(raw)` throws `UnsupportedSchemaVersionError`, naming the record kind, encountered version, max supported version, and required `@asctp/parabola` upgrade range. Stores MUST NOT modify or overwrite records written by a newer release.
+3. **Fail closed on newer versions. Never rewrite.** If `raw.schemaVersion > registry.currentVersion`, `registry.upgrade(raw)` throws `UnsupportedSchemaVersionError`, naming the record kind, encountered version, max supported version, and required `@asctp/parabola` upgrade range. Stores MUST NOT modify or overwrite records written by a newer release.
 4. **Stamp on write.** Call `registry.stamp(record)` before persisting in `create()` and `put()`, ensuring newly written records always carry `schemaVersion` and rejecting future-version payloads on HTTP ingress (`422` in `createStoreServer`).
 
 ## Registering Future Migrations
