@@ -7,9 +7,24 @@ export {
   type ArcSyncOptions,
   type ArcSyncResult,
 } from "./arc-sync.js";
+export {
+  createArcWebSocketTransport,
+  watchArcBurns,
+  watchArcMints,
+  type ArcLogSubscription,
+  type ArcLogSubscriptionParams,
+  type ArcLogSubscriptionTransport,
+  type ArcLogWatcher,
+  type ArcStreamState,
+  type ArcWatchEvent,
+  type ArcWatchMode,
+  type ArcWatchOptions,
+} from "./arc-watch.js";
 export type {
   ArcBurnIndexOptions,
+  ArcLogReader,
   ArcMintIndexOptions,
+  ArcRawLog,
   InboxHookOptions,
   IndexerSummary,
   StellarBurnIndexOptions,

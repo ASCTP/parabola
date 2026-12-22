@@ -34,6 +34,9 @@ describe("package subpath exports", () => {
     expect(indexer.indexStellarMints).toBeTypeOf("function");
     expect(indexer.syncArcBurns).toBeTypeOf("function");
     expect(indexer.syncStellarBurns).toBeTypeOf("function");
+    expect(indexer.watchArcBurns).toBeTypeOf("function");
+    expect(indexer.watchArcMints).toBeTypeOf("function");
+    expect(indexer.createArcWebSocketTransport).toBeTypeOf("function");
     expect(indexer.MemoryIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.FileIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteIndexerCursorStore).toBeTypeOf("function");

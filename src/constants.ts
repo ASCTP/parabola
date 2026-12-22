@@ -26,7 +26,8 @@ export const ARC_TESTNET = {
 export const ARC_MAINNET = {
   chainId: 5042,
   rpcUrl: "https://rpc.mainnet.arc.io",
-  // Arc docs list no primary mainnet wss endpoint (only third-party providers). Unused by the SDK.
+  // Arc docs list no primary mainnet wss endpoint (only third-party providers).
+  // Mainnet streaming requires a caller-supplied wsUrl and otherwise falls back to range polling.
   wsUrl: "",
   explorerUrl: "https://explorer.arc.io",
   tokenMessengerV2: "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d",

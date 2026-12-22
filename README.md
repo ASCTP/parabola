@@ -363,7 +363,7 @@ await runtime.syncArcBurns({
 });
 ```
 
-`execute()` claims a lease, persists each kernel progress boundary, and replays a completed record for a repeated key. `reconcile()` applies externally observed burn, attestation, or mint evidence without chain I/O. `syncArcBurns()`, `syncArcMints()`, `syncStellarBurns()`, and `syncStellarMints()` advance durable cursors, verify canonical hashes, and scan only the uncovered range.
+`execute()` claims a lease, persists each kernel progress boundary, and replays a completed record for a repeated key. `reconcile()` applies externally observed burn, attestation, or mint evidence without chain I/O. `syncArcBurns()`, `syncArcMints()`, `syncStellarBurns()`, and `syncStellarMints()` advance durable cursors, verify canonical hashes, and scan only the uncovered range. `watchArcBurns()` and `watchArcMints()` subscribe to Arc `DepositForBurn` and `MessageReceived` logs over WebSocket, backfill missed ranges on reconnect with exponential backoff, suppress duplicates, and fall back to range polling on mainnet when no `wsUrl` is supplied. `createIndexerWorker()` also accepts per-stream `"poll" | "stream"` modes (`arc.mode`, `arc.burns`, `arc.mints`, `arc.wsUrl`).
 
 `TransferParams` accepts optional `metadata` and `tags` for the durable runtime. Metadata is limited to 32 entries with keys of 1-64 characters from `A-Za-z0-9._-` and values of up to 256 printable ASCII characters. Tags are limited to 32 unique values of 1-64 characters from `A-Za-z0-9._:/-`. Values that look like private keys or secrets (Stellar secret seeds, PEM private key blocks, secret/token assignments, API keys, JWTs) are rejected with `InvalidTransferMetadataError` before the store is touched. Metadata is stored in the transfer store and sent to webhook receivers, never placed on chain. New records carry `schemaVersion: 2`; legacy plain JSON records are upgraded on read by `migrateTransferRecord()`. `store.list({ metadata, tags, search })` filters records, and `GET /transfers` accepts the same filters as `metadata.<key>=<value>`, repeated `tag=<tag>`, and `q=<search>`. The CLI exposes them as `parabola list --metadata key=value --tag label --search text`, and `--json` output includes metadata and tags.
 
@@ -540,6 +540,9 @@ Each instrument is created once per metric name with its unit, description, and 
 | `parabola_indexer_task_duration_ms` | histogram | `ms` | `task` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000` |
 | `parabola_indexer_cycle_total` | counter | `{cycle}` | `status` | none |
 | `parabola_indexer_cycle_duration_ms` | histogram | `ms` | none | `10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000, 60000` |
+| `parabola_indexer_stream_state` | gauge | `1` | `stream`, `state` | none |
+| `parabola_indexer_stream_events_total` | counter | `{event}` | `stream`, `outcome` | none |
+| `parabola_indexer_stream_reconnects_total` | counter | `{reconnect}` | `stream` | none |
 | `parabola_webhook_enqueued_total` | counter | `{delivery}` | `event_type`, `endpoint_id` | none |
 | `parabola_webhook_delivery_attempt_total` | counter | `{attempt}` | `outcome` | none |
 | `parabola_webhook_delivery_total` | counter | `{delivery}` | `outcome` | none |

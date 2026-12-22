@@ -27,6 +27,12 @@ import {
   type ArcSyncOptions,
   type ArcSyncResult,
 } from "./indexer/arc-sync.js";
+import {
+  watchArcBurns,
+  watchArcMints,
+  type ArcLogWatcher,
+  type ArcWatchOptions,
+} from "./indexer/arc-watch.js";
 import type {
   ArcBurnIndexOptions,
   ArcMintIndexOptions,
@@ -56,6 +62,7 @@ import type {
 } from "./types.js";
 export {
   createIndexerWorker,
+  type ArcWorkerStreamMode,
   type ArcWorkerStreamOptions,
   type CircuitBreakerState,
   type IndexerTaskName,
@@ -95,6 +102,8 @@ export interface SettlementRuntime {
   indexStellarMints(options: StellarMintIndexOptions): Promise<IndexerSummary>;
   syncArcBurns(options: ArcSyncOptions): Promise<ArcSyncResult>;
   syncArcMints(options: ArcSyncOptions): Promise<ArcSyncResult>;
+  watchArcBurns(options: ArcWatchOptions): ArcLogWatcher;
+  watchArcMints(options: ArcWatchOptions): ArcLogWatcher;
   syncStellarBurns(options: StellarSyncOptions): Promise<StellarSyncResult>;
   syncStellarMints(options: StellarSyncOptions): Promise<StellarSyncResult>;
 }
@@ -185,6 +194,12 @@ export function createSettlementRuntime(
       return capture("syncArcMints", undefined, () =>
         syncArcMints(store, syncOptions),
       );
+    },
+    watchArcBurns(watchOptions) {
+      return watchArcBurns(store, watchOptions);
+    },
+    watchArcMints(watchOptions) {
+      return watchArcMints(store, watchOptions);
     },
     syncStellarBurns(syncOptions) {
       return capture("syncStellarBurns", undefined, () =>
