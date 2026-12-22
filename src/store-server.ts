@@ -746,6 +746,10 @@ async function handle(
   }
 
   if (matched.status === "method_not_allowed") {
+    if (matched.metricRoute === "/cursors/:stream" && !options.cursorStore) {
+      sendJson(response, 501, { error: "Cursor store is not configured" });
+      return;
+    }
     methodNotAllowed(response);
     return;
   }

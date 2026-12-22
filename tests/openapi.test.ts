@@ -1109,5 +1109,43 @@ describe("Store server contract tests", () => {
       501,
       await response.json(),
     );
+
+    const unsupported = await fetch(`${url}/cursors/arc%3Aburns`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(unsupported.status).toBe(501);
+    assertResponseMatchesSpec(
+      doc,
+      "GET",
+      "/cursors/{stream}",
+      501,
+      await unsupported.json(),
+    );
+  });
+
+  it("returns 405 for unsupported cursor methods when the cursor store is present", async () => {
+    const server = createStoreServer({
+      transferStore: new MemoryTransferStore(),
+      cursorStore: new MemoryIndexerCursorStore(),
+      token: TOKEN,
+      port: 0,
+    });
+    storeServers.push(server);
+    const { url } = await server.listen();
+    const doc = createStoreOpenApiDocument();
+
+    const response = await fetch(`${url}/cursors/arc%3Aburns`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(response.status).toBe(405);
+    assertResponseMatchesSpec(
+      doc,
+      "GET",
+      "/cursors/{stream}",
+      405,
+      await response.json(),
+    );
   });
 });
