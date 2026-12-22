@@ -758,7 +758,7 @@ describe("GET /events SSE stream", () => {
     const { address } = await startApi();
 
     const unauth = await fetch(`${address.url}/openapi.json`);
-    expect(unauth.status).toBe(401);
+    expect(unauth.status).toBe(200);
 
     const wrongMethod = await fetch(`${address.url}/openapi.json`, {
       method: "POST",

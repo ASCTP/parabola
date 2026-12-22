@@ -45,20 +45,30 @@ This rule is what makes the kernel testable with fake providers and lets the exe
 ## Transfer state machine
 
 - planned -> burning on BURN_STARTED.
+- planned -> burned on BURN_CONFIRMED, when the reconciler observes a burn.
+- planned -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - planned -> failed on BURN_FAILED.
 - burning -> burned on BURN_CONFIRMED.
+- burning -> recoverable on RECOVERY_REQUIRED, when a burn submission times out after a burn hash is known.
+- burning -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - burning -> failed on BURN_FAILED.
 - burned -> attesting on ATTESTATION_STARTED.
 - burned -> recoverable on RECOVERY_REQUIRED.
+- burned -> minted on MINT_CONFIRMED, when the reconciler or a mint indexer observes a mint.
 - attesting -> attested on ATTESTATION_READY.
 - attesting -> recoverable on RECOVERY_REQUIRED.
+- attesting -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - attested -> minting on MINT_STARTED.
 - attested -> pending on DEFERRED.
 - attested -> recoverable on RECOVERY_REQUIRED.
+- attested -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - minting -> minted on MINT_CONFIRMED.
 - minting -> recoverable on RECOVERY_REQUIRED.
+- pending -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
+- recoverable -> attesting on ATTESTATION_STARTED, when a resume re-attests the burn.
+- recoverable -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 
-`minted`, `pending`, `recoverable`, and `failed` are terminal. An invalid transition throws `InvalidStateTransitionError` with the phase and event.
+`minted` and `failed` are terminal. `pending` and `recoverable` accept only the edges listed above, which the reconciler and the resume path use. An invalid transition throws `InvalidStateTransitionError` with the phase and event.
 
 `recoverable` means the source-chain burn exists but the transfer did not finish. The executor persists this phase and the recovery hashes.
 
@@ -80,7 +90,7 @@ The file store serializes claim operations with a short-lived lock directory and
 
 A record left in `burning` without a burn hash is indeterminate because the burn may have landed. A record left in `minting` is indeterminate because the mint may have landed. Neither is resumed automatically.
 
-`reconcileTransfer` applies externally observed evidence to those records under the same lease discipline as the executor. Burn evidence promotes `planned` or `burning` to `burned`. Mint evidence promotes any non-terminal, non-failed record that has a burn hash to `minted` and reconstructs the result. Evidence that contradicts a stored hash raises `TransferEvidenceError`, and `failed` records remain terminal. The reconciler does not scan chains or read Iris.
+`reconcileTransfer` applies externally observed evidence to those records under the same lease discipline as the executor. Burn evidence promotes `planned` or `burning` to `burned`. Mint evidence promotes any record that has a burn hash to `minted` and reconstructs the result, except `failed` records, which remain terminal. Evidence that contradicts a stored hash raises `TransferEvidenceError`, and `failed` records remain terminal. The reconciler does not scan chains or read Iris.
 
 ## Chain event indexing
 
@@ -96,23 +106,25 @@ A record left in `burning` without a burn hash is indeterminate because the burn
 
 `syncArcBurns` and `syncArcMints` read the cursor, compute a safe tip from the latest block minus caller-supplied confirmations, and scan only the uncovered range. They verify the cursor block hash against the canonical chain. A mismatch rewinds by `reorgWindow` blocks, clamped to the start block, then rescans. A cursor ahead of the safe tip is treated the same way. The new cursor is written only after the scan succeeds.
 
+`watchArcBurns` and `watchArcMints` subscribe to Arc `DepositForBurn` and `MessageReceived` logs over WebSocket, decode them with the same decoders, reconcile matches sequentially, suppress duplicates, and advance the cursor only after events are reconciled. On disconnect, they reconnect with exponential backoff and backfill the missed range with `indexArcBurns` or `indexArcMints` before draining buffered live events. Testnet defaults to `ARC_TESTNET.wsUrl`; mainnet falls back to range polling unless a caller supplies `wsUrl` or a custom `transport`.
+
 `syncStellarBurns` and `syncStellarMints` read the cursor, resolve the latest Stellar ledger, and scan only the uncovered ledger range. They verify the cursor ledger hash and throw `IndexerCursorError` when the ledger is missing or no longer canonical. A cursor ahead of the latest ledger is also an error. Stellar ledgers are final, so there is no reorg rewind path. The new cursor is written only after the scan succeeds.
 
 Both sync wrappers advance the cursor even when no candidates exist, so a transfer created after its burn block was scanned needs an explicit cursor reset or backfill.
 
 ## Operation surface
 
-`createSettlementRuntime(store, options?)` binds the default kernel, the executor, the reconciler, and the indexers to one `TransferStore`. It exposes `execute`, `reconcile`, `resolveBurn`, the four range indexers, and the four cursor sync wrappers. A caller can inject a different kernel for testing or a custom deployment.
+`createSettlementRuntime(store, options?)` binds the default kernel, the executor, the reconciler, and the indexers to one `TransferStore`. It exposes `execute`, `reconcile`, `resolveBurn`, the four range indexers, the four cursor sync wrappers, and `watchArcBurns` / `watchArcMints`. A caller can inject a different kernel for testing or a custom deployment.
 
 The runtime is exported from `@asctp/parabola/runtime`. The execution and indexer contracts are exported from `@asctp/parabola/execution` and `@asctp/parabola/indexer` so a service can construct its own composition without importing the root SDK.
 
-`createIndexerWorker` drives the sync wrappers. It requires at least one configured Arc or Stellar stream, runs each stream independently with `Promise.allSettled`, and reports a cycle result with per-task success or failure. A failure in one stream does not stop the others. `start()` loops until `stop()` or the caller's abort signal fires. The worker emits task and cycle metrics when a `SettlementMetrics` implementation is supplied.
+`createIndexerWorker` drives the sync wrappers and optional per-stream Arc log watchers. It requires at least one configured Arc or Stellar stream, runs each polling stream independently with `Promise.allSettled`, and reports a cycle result with per-task success or failure. A failure in one stream does not stop the others. Arc streams configured with `"stream"` mode run through `watchArcBurns` / `watchArcMints` when a WebSocket URL (or custom transport) is available and fall back to range polling otherwise. `start()` loops until `stop()` or the caller's abort signal fires. The worker emits task, cycle, and stream metrics when a `SettlementMetrics` implementation is supplied.
 
-`createApiServer` exposes the runtime over HTTP. It uses Node's `http` module, bearer token authentication (`token` or `tokens`) when configured, JSON request bodies, and a shared error mapping. `/health` is public. Transfer reads, live Server-Sent Events streaming (`/events` with filtering, `Last-Event-ID` replay, keepalives, idle timeout, and per-token connection limits), the OpenAPI 3.1 document (`/openapi.json`), evidence reconciliation, range indexing, and cursor sync require a token. Request bodies are bounded, `bigint` values are serialized as strings, and every completed request emits metrics and an optional `onRequest` event. The API serves operators and belongs behind your ingress. See the README under Operational notes.
+`createApiServer` exposes the runtime over HTTP. It uses Node's `http` module, bearer token authentication (`token` or `tokens`) when configured, JSON request bodies, and a shared error mapping. `/health`, `/livez`, `/readyz`, and the OpenAPI 3.1 document (`/openapi.json`) are public. Transfer reads, live Server-Sent Events streaming (`/events` with filtering, `Last-Event-ID` replay, keepalives, idle timeout, and per-token connection limits), evidence reconciliation, range indexing, and cursor sync require a token. Request bodies are bounded, `bigint` values are serialized as strings, and every completed request emits metrics and an optional `onRequest` event. The API serves operators and belongs behind your ingress. See the README under Operational notes.
 
-The CLI wraps the runtime and worker with file-backed stores. `list`, `reconcile`, and `resolve` are one-shot commands. `sync` runs one cycle or watches on an interval. `serve` starts the HTTP API and shuts down cleanly on `SIGINT` or `SIGTERM`. `--json` makes every command machine-readable.
+The CLI wraps the runtime and worker with file-backed stores. `list`, `reconcile`, and `resolve` are one-shot commands. `sync` runs one cycle or watches on an interval (with optional `--arc-mode stream` and `--arc-ws-url`). `serve` starts the HTTP API and shuts down cleanly on `SIGINT` or `SIGTERM`. `--json` makes every command machine-readable.
 
-`@asctp/parabola/observability` defines `SettlementMetrics` and `SettlementLogger`. The API uses `parabola_api_requests_total`, `parabola_api_request_duration_ms`, `parabola_api_sse_connections_active`, `parabola_api_sse_connections_total`, and `parabola_api_sse_events_sent_total`. The store server uses `parabola_store_requests_total` and `parabola_store_request_duration_ms`. The worker uses `parabola_indexer_task_total`, `parabola_indexer_task_duration_ms`, `parabola_indexer_cycle_total`, and `parabola_indexer_cycle_duration_ms`. The webhook dispatcher uses `parabola_webhook_enqueued_total`, `parabola_webhook_delivery_attempt_total`, `parabola_webhook_delivery_total`, `parabola_webhook_delivery_duration_ms`, and `parabola_webhook_replay_total`. `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` cover tests and structured stdout, and other backends plug in through the contracts.
+`@asctp/parabola/observability` defines `SettlementMetrics` and `SettlementLogger`. The API uses `parabola_api_requests_total`, `parabola_api_request_duration_ms`, `parabola_api_sse_connections_active`, `parabola_api_sse_connections_total`, and `parabola_api_sse_events_sent_total`. The store server uses `parabola_store_requests_total` and `parabola_store_request_duration_ms`. The worker uses `parabola_indexer_task_total`, `parabola_indexer_task_duration_ms`, `parabola_indexer_cycle_total`, and `parabola_indexer_cycle_duration_ms`. Arc log watchers use `parabola_indexer_stream_state`, `parabola_indexer_stream_events_total`, and `parabola_indexer_stream_reconnects_total`. The webhook dispatcher uses `parabola_webhook_enqueued_total`, `parabola_webhook_delivery_attempt_total`, `parabola_webhook_delivery_total`, `parabola_webhook_delivery_duration_ms`, and `parabola_webhook_replay_total`. `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` cover tests and structured stdout, and other backends plug in through the contracts.
 
 `@asctp/parabola/webhooks` adds outbound delivery. `WebhookDispatcher` enqueues one delivery per matching endpoint, signs the raw body with HMAC-SHA256, retries `408`, `429`, and `5xx` responses with exponential backoff, honors `Retry-After`, and stops after the configured attempt limit. `WebhookReplayGuard` rejects duplicate event ids at the receiver. `MemoryWebhookEndpointStore`, `FileWebhookEndpointStore`, `MemoryWebhookDeliveryStore`, and `FileWebhookDeliveryStore` provide memory and file backed storage. `WebhookEndpointManager` validates endpoint changes and rejects duplicate ids. `listFailed()` and `redeliver()` expose dead-letter inspection and replay. Delivery is at least once, so receivers must verify the signature and deduplicate on the event id. The dispatcher accepts a caller-supplied fetch implementation, so tests do not need a live endpoint.
 

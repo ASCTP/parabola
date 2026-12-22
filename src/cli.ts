@@ -1,4 +1,8 @@
-import { createApiServer } from "./api.js";
+import {
+  createApiOpenApiDocument,
+  createApiServer,
+  createStoreOpenApiDocument,
+} from "./api.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
 import {
   CLI_EXIT_CODES,
@@ -95,6 +99,7 @@ Commands:
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
   token      Generate strong bearer tokens
+  openapi    Print the OpenAPI 3.1 JSON description
 
 Common options:
   --store-dir <path>            Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -120,6 +125,7 @@ list:
   --limit <n>             Page size (1..${MAX_TRANSFER_PAGE_LIMIT})
   --order <asc|desc>      Sort order by creation time (default: asc)
   --cursor <token>        Opaque pagination cursor from a previous page
+  --show [key]            Include phase-transition timelines (optionally for one key)
 
 reconcile:
   --key <idempotencyKey>  Required
@@ -155,6 +161,8 @@ sync:
   --arc-start-block <n>
   --arc-confirmations <n> Default: ${DEFAULT_ARC_CONFIRMATIONS}
   --arc-reorg-window <n>
+  --arc-mode <poll|stream> Arc sync mode (default: poll)
+  --arc-ws-url <url>      WebSocket endpoint override for Arc streaming
   --stellar-start-ledger <n>
   --no-arc-burns          Disable Arc burn indexing
   --no-arc-mints          Disable Arc mint indexing
@@ -194,6 +202,9 @@ store migrate:
 token generate:
   --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
   --json                  Print machine-readable JSON
+
+openapi:
+  --server <api|store>    Which OpenAPI 3.1 document to print (default: api)
 
 Exit codes:
   0  Success
@@ -532,6 +543,7 @@ async function listCommand(
     ...STORE_OPTIONS,
     "output",
     "json",
+    "show",
     "phase",
     "from",
     "to",
@@ -551,6 +563,9 @@ async function listCommand(
     "search",
   ]);
   const { store } = openStores(parsed);
+  const showRaw = parsed.values.get("show");
+  const showTimeline = showRaw !== undefined && showRaw !== false;
+  const showKey = typeof showRaw === "string" ? showRaw : undefined;
 
   const flagToParam: ReadonlyArray<readonly [string, string]> = [
     ["phase", "phase"],
@@ -606,7 +621,16 @@ async function listCommand(
   let records: Awaited<ReturnType<typeof store.list>>;
   let nextCursor: string | undefined;
 
-  if (query.hasQuery) {
+  if (showKey !== undefined) {
+    if (query.hasQuery || Object.keys(listQuery).length > 0) {
+      throw new CliUsageError(
+        "A show key lookup cannot be combined with paging or field filters",
+        { option: "show" },
+      );
+    }
+    const single = await store.get(showKey);
+    records = single ? [single] : [];
+  } else if (query.hasQuery) {
     const page = await queryTransferStore(store, query.filter, query.page);
     records = page.transfers;
     nextCursor = page.nextCursor;
@@ -626,7 +650,9 @@ async function listCommand(
     }
     const lines = [
       "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED\tTAGS\tMETADATA",
-      ...records.map((record) =>
+    ];
+    for (const record of records) {
+      lines.push(
         [
           record.idempotencyKey,
           record.phase,
@@ -639,8 +665,43 @@ async function listCommand(
             .map(([key, value]) => `${key}=${value}`)
             .join(","),
         ].join("\t"),
-      ),
-    ];
+      );
+      if (showTimeline) {
+        const entries = record.timeline ?? [];
+        if (entries.length === 0) {
+          lines.push("  timeline: (none)");
+        } else {
+          lines.push("  timeline:");
+          for (const entry of entries) {
+            const transition =
+              entry.from !== undefined
+                ? `${entry.from}->${entry.to}`
+                : entry.to;
+            const parts = [
+              new Date(entry.timestamp).toISOString(),
+              transition,
+              `source=${entry.source}`,
+            ];
+            if (entry.evidence?.burnTxHash) {
+              parts.push(`burn=${entry.evidence.burnTxHash}`);
+            }
+            if (entry.evidence?.attestationHash) {
+              parts.push(`attestation=${entry.evidence.attestationHash}`);
+            }
+            if (entry.evidence?.mintTxHash) {
+              parts.push(`mint=${entry.evidence.mintTxHash}`);
+            }
+            if (entry.note) {
+              parts.push(`note=${entry.note}`);
+            }
+            lines.push(`    ${parts.join("  ")}`);
+          }
+          if (record.timelineTruncated && record.timelineTruncationNote) {
+            lines.push(`    note: ${record.timelineTruncationNote}`);
+          }
+        }
+      }
+    }
     if (nextCursor !== undefined) {
       lines.push(`nextCursor: ${nextCursor}`);
     }
@@ -854,6 +915,17 @@ async function simulateCommand(
   return report.ok ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.ERROR;
 }
 
+function arcModeFlag(parsed: ParsedArgs): "poll" | "stream" | undefined {
+  const value = stringFlag(parsed, "arc-mode");
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value !== "poll" && value !== "stream") {
+    throw new Error("--arc-mode must be poll or stream");
+  }
+  return value;
+}
+
 function arcOptions(
   parsed: ParsedArgs,
   network: Network,
@@ -871,6 +943,8 @@ function arcOptions(
       DEFAULT_ARC_CONFIRMATIONS,
     ) as number,
     reorgWindow: bigintFlag(parsed, "arc-reorg-window"),
+    mode: arcModeFlag(parsed),
+    wsUrl: stringFlag(parsed, "arc-ws-url"),
     burns: booleanFlag(parsed, "arc-burns", true),
     mints: booleanFlag(parsed, "arc-mints", true),
   };
@@ -1092,6 +1166,8 @@ async function syncCommand(
     "arc-start-block",
     "arc-confirmations",
     "arc-reorg-window",
+    "arc-mode",
+    "arc-ws-url",
     "arc-burns",
     "arc-mints",
     "stellar-start-ledger",
@@ -1373,6 +1449,26 @@ async function tokenCommand(
   return CLI_EXIT_CODES.OK;
 }
 
+async function openapiCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, ["server"]);
+  const target = stringFlag(parsed, "server", "api");
+  if (target !== "api" && target !== "store") {
+    throw new Error("--server must be api or store");
+  }
+  const document =
+    target === "api"
+      ? createApiOpenApiDocument()
+      : createStoreOpenApiDocument();
+  write(
+    io,
+    formatOutput("json", document, () => ""),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
 async function runUntilSignal(
   server: {
     listen(): Promise<{ url: string }>;
@@ -1476,6 +1572,8 @@ async function runCli(
         return await serveCommand(parsed, io, format);
       case "store":
         return await storeCommand(parsed, io, format);
+      case "openapi":
+        return await openapiCommand(parsed, io);
       default:
         throw new CliUsageError(`Unknown command: ${command}`, { command });
     }

@@ -5,6 +5,7 @@ import * as conformance from "../src/conformance/index.js";
 import * as execution from "../src/execution/index.js";
 import * as indexer from "../src/indexer/index.js";
 import * as observability from "../src/observability.js";
+import * as otel from "../src/otel.js";
 import * as providers from "../src/providers/index.js";
 import * as webhooks from "../src/webhooks/index.js";
 
@@ -16,6 +17,11 @@ describe("package subpath exports", () => {
   it("exposes the durable execution surface", () => {
     expect(execution.executeTransfer).toBeTypeOf("function");
     expect(execution.reconcileTransfer).toBeTypeOf("function");
+    expect(execution.appendTimelineEntry).toBeTypeOf("function");
+    expect(execution.compactTimeline).toBeTypeOf("function");
+    expect(execution.migrateTransferRecord).toBeTypeOf("function");
+    expect(execution.migrateTransferStore).toBeTypeOf("function");
+    expect(execution.TRANSFER_RECORD_SCHEMA_VERSION).toBe(2);
     expect(execution.MemoryTransferStore).toBeTypeOf("function");
     expect(execution.FileTransferStore).toBeTypeOf("function");
     expect(execution.RemoteTransferStore).toBeTypeOf("function");
@@ -34,6 +40,9 @@ describe("package subpath exports", () => {
     expect(indexer.indexStellarMints).toBeTypeOf("function");
     expect(indexer.syncArcBurns).toBeTypeOf("function");
     expect(indexer.syncStellarBurns).toBeTypeOf("function");
+    expect(indexer.watchArcBurns).toBeTypeOf("function");
+    expect(indexer.watchArcMints).toBeTypeOf("function");
+    expect(indexer.createArcWebSocketTransport).toBeTypeOf("function");
     expect(indexer.MemoryIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.FileIndexerCursorStore).toBeTypeOf("function");
     expect(indexer.RemoteIndexerCursorStore).toBeTypeOf("function");
@@ -60,11 +69,14 @@ describe("package subpath exports", () => {
     expect(api.validateAuthToken).toBeTypeOf("function");
     expect(api.DEFAULT_AUTH_OPTIONS).toBeDefined();
     expect(api.DEFAULT_MIN_TOKEN_LENGTH).toBe(32);
+    expect(api.createApiOpenApiDocument).toBeTypeOf("function");
+    expect(api.createStoreOpenApiDocument).toBeTypeOf("function");
   });
 
   it("exposes the observability surface", () => {
     expect(observability.MemoryMetrics).toBeTypeOf("function");
     expect(observability.MemoryLogger).toBeTypeOf("function");
+    expect(observability.MemoryTracer).toBeTypeOf("function");
     expect(observability.JsonLogger).toBeTypeOf("function");
     expect(observability.OpenTelemetryMetrics).toBeTypeOf("function");
     expect(observability.createOpenTelemetryMetrics).toBeTypeOf("function");
@@ -79,6 +91,18 @@ describe("package subpath exports", () => {
     expect(observability.PARABOLA_METRIC_DEFINITIONS).toBeDefined();
     expect(observability.RECOMMENDED_HISTOGRAM_BOUNDARIES).toBeDefined();
     expect(observability.noopMetrics).toBeDefined();
+    expect(observability.noopTracer).toBeDefined();
+    expect(observability.formatTraceparent).toBeTypeOf("function");
+    expect(observability.parseTraceparent).toBeTypeOf("function");
+    expect(observability.injectTraceContext).toBeTypeOf("function");
+    expect(observability.extractTraceContext).toBeTypeOf("function");
+  });
+
+  it("exposes the otel subpath surface", () => {
+    expect(otel.OpenTelemetryTracer).toBeTypeOf("function");
+    expect(otel.createOpenTelemetryTracer).toBeTypeOf("function");
+    expect(otel.OpenTelemetryMetrics).toBeTypeOf("function");
+    expect(otel.createOpenTelemetryMetrics).toBeTypeOf("function");
   });
 
   it("exposes the conformance surface", () => {
@@ -106,6 +130,9 @@ describe("package subpath exports", () => {
   it("exposes the provider surface", () => {
     expect(providers.ChainAdapterRegistry).toBeTypeOf("function");
     expect(providers.ProviderRegistryError).toBeTypeOf("function");
+    expect(providers.createDefaultSettlementDependencies).toBeTypeOf(
+      "function",
+    );
     expect(providers.defaultSettlementDependencies).toBeDefined();
   });
 

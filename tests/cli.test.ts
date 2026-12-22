@@ -1370,4 +1370,83 @@ describe("legacy exit codes", () => {
       "createdAfter must not be greater than createdBefore",
     );
   });
+
+  it("prints the API and store OpenAPI 3.1 documents", async () => {
+    const apiOut = capture();
+    await expect(main(["openapi"], apiOut.io)).resolves.toBe(0);
+    const apiDoc = JSON.parse(apiOut.stdout.join("")) as {
+      openapi: string;
+      paths: Record<string, unknown>;
+    };
+    expect(apiDoc.openapi).toBe("3.1.0");
+    expect(apiDoc.paths["/openapi.json"]).toBeDefined();
+    expect(apiDoc.paths["/index/arc/{kind}"]).toBeDefined();
+
+    const storeOut = capture();
+    await expect(
+      main(["openapi", "--server", "store"], storeOut.io),
+    ).resolves.toBe(0);
+    const storeDoc = JSON.parse(storeOut.stdout.join("")) as {
+      openapi: string;
+      paths: Record<string, unknown>;
+    };
+    expect(storeDoc.openapi).toBe("3.1.0");
+    expect(storeDoc.paths["/cursors/{stream}"]).toBeDefined();
+  });
+
+  it("rejects an invalid openapi --server value", async () => {
+    const { io, stderr } = capture();
+    await expect(main(["openapi", "--server", "other"], io)).resolves.toBe(1);
+    expect(stderr.join("")).toContain("--server must be api or store");
+  });
+});
+
+describe("sync stream options", () => {
+  it("rejects an invalid --arc-mode value", async () => {
+    const output = capture();
+
+    await expect(
+      main(
+        [
+          "sync",
+          "--store-dir",
+          directory,
+          "--cursor-dir",
+          cursorDirectory,
+          "--arc-start-block",
+          "1",
+          "--arc-mode",
+          "websocket",
+        ],
+        output.io,
+      ),
+    ).resolves.toBe(1);
+    expect(output.stderr.join("")).toContain(
+      "--arc-mode must be poll or stream",
+    );
+  });
+
+  it("rejects disabling every configured stream", async () => {
+    const output = capture();
+
+    await expect(
+      main(
+        [
+          "sync",
+          "--store-dir",
+          directory,
+          "--cursor-dir",
+          cursorDirectory,
+          "--arc-start-block",
+          "1",
+          "--no-arc-burns",
+          "--no-arc-mints",
+        ],
+        output.io,
+      ),
+    ).resolves.toBe(1);
+    expect(output.stderr.join("")).toContain(
+      "At least one indexer stream must be configured",
+    );
+  });
 });

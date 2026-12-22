@@ -1,6 +1,7 @@
 export type {
   InboxWebhookEvent,
   InboxWebhookEventType,
+  TransferWebhookData,
   TransferWebhookEvent,
   TransferWebhookEventType,
   WebhookDelivery,

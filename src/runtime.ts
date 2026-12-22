@@ -27,6 +27,12 @@ import {
   type ArcSyncOptions,
   type ArcSyncResult,
 } from "./indexer/arc-sync.js";
+import {
+  watchArcBurns,
+  watchArcMints,
+  type ArcLogWatcher,
+  type ArcWatchOptions,
+} from "./indexer/arc-watch.js";
 import type {
   ArcBurnIndexOptions,
   ArcMintIndexOptions,
@@ -44,7 +50,11 @@ import {
 } from "./indexer/stellar-sync.js";
 import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
-import { defaultSettlementDependencies } from "./providers/default.js";
+import type { SettlementTracer } from "./observability.js";
+import {
+  createDefaultSettlementDependencies,
+  defaultSettlementDependencies,
+} from "./providers/default.js";
 import type {
   EstimateFeeParams,
   FeeEstimate,
@@ -56,6 +66,7 @@ import type {
 } from "./types.js";
 export {
   createIndexerWorker,
+  type ArcWorkerStreamMode,
   type ArcWorkerStreamOptions,
   type CircuitBreakerState,
   type IndexerTaskName,
@@ -74,6 +85,7 @@ export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
   durationEstimator?: DurationEstimatorOptions;
   errorReporter?: ErrorReporter;
+  tracer?: SettlementTracer;
 }
 
 export interface SettlementRuntime {
@@ -95,8 +107,12 @@ export interface SettlementRuntime {
   indexStellarMints(options: StellarMintIndexOptions): Promise<IndexerSummary>;
   syncArcBurns(options: ArcSyncOptions): Promise<ArcSyncResult>;
   syncArcMints(options: ArcSyncOptions): Promise<ArcSyncResult>;
+  watchArcBurns(options: ArcWatchOptions): ArcLogWatcher;
+  watchArcMints(options: ArcWatchOptions): ArcLogWatcher;
   syncStellarBurns(options: StellarSyncOptions): Promise<StellarSyncResult>;
   syncStellarMints(options: StellarSyncOptions): Promise<StellarSyncResult>;
+  /** Tracer used by runtime operations when a call does not supply its own. */
+  readonly tracer?: SettlementTracer;
 }
 
 const defaultKernel = createSettlementKernel(defaultSettlementDependencies);
@@ -105,12 +121,21 @@ export function createSettlementRuntime(
   store: TransferStore,
   options: SettlementRuntimeOptions = {},
 ): SettlementRuntime {
-  const kernel = options.kernel ?? defaultKernel;
+  const tracer = options.tracer;
+  const kernel =
+    options.kernel ??
+    (tracer
+      ? createSettlementKernel(createDefaultSettlementDependencies({ tracer }))
+      : defaultKernel);
   const durationEstimator = createDurationEstimator(
     store,
     options.durationEstimator,
   );
   const errorReporter = options.errorReporter ?? noopErrorReporter;
+  // An explicit undefined tracer on a call would otherwise hide the runtime tracer.
+  const withTracer = <T extends { tracer?: SettlementTracer }>(
+    callOptions: T,
+  ): T => ({ ...callOptions, tracer: callOptions.tracer ?? tracer });
 
   const capture = async <T>(
     phase: string,
@@ -130,6 +155,7 @@ export function createSettlementRuntime(
   };
 
   return {
+    tracer,
     estimateFee(params) {
       return estimateFee({
         ...params,
@@ -138,7 +164,7 @@ export function createSettlementRuntime(
     },
     execute(params, executeOptions) {
       return capture("execute", executeOptions.idempotencyKey, () =>
-        executeTransfer(kernel, store, params, executeOptions),
+        executeTransfer(kernel, store, params, withTracer(executeOptions)),
       );
     },
     reconcile(reconcileOptions) {
@@ -158,42 +184,48 @@ export function createSettlementRuntime(
     },
     indexArcBurns(indexOptions) {
       return capture("indexArcBurns", undefined, () =>
-        indexArcBurns(store, indexOptions),
+        indexArcBurns(store, withTracer(indexOptions)),
       );
     },
     indexArcMints(indexOptions) {
       return capture("indexArcMints", undefined, () =>
-        indexArcMints(store, indexOptions),
+        indexArcMints(store, withTracer(indexOptions)),
       );
     },
     indexStellarBurns(indexOptions) {
       return capture("indexStellarBurns", undefined, () =>
-        indexStellarBurns(store, indexOptions),
+        indexStellarBurns(store, withTracer(indexOptions)),
       );
     },
     indexStellarMints(indexOptions) {
       return capture("indexStellarMints", undefined, () =>
-        indexStellarMints(store, indexOptions),
+        indexStellarMints(store, withTracer(indexOptions)),
       );
     },
     syncArcBurns(syncOptions) {
       return capture("syncArcBurns", undefined, () =>
-        syncArcBurns(store, syncOptions),
+        syncArcBurns(store, withTracer(syncOptions)),
       );
     },
     syncArcMints(syncOptions) {
       return capture("syncArcMints", undefined, () =>
-        syncArcMints(store, syncOptions),
+        syncArcMints(store, withTracer(syncOptions)),
       );
+    },
+    watchArcBurns(watchOptions) {
+      return watchArcBurns(store, watchOptions);
+    },
+    watchArcMints(watchOptions) {
+      return watchArcMints(store, watchOptions);
     },
     syncStellarBurns(syncOptions) {
       return capture("syncStellarBurns", undefined, () =>
-        syncStellarBurns(store, syncOptions),
+        syncStellarBurns(store, withTracer(syncOptions)),
       );
     },
     syncStellarMints(syncOptions) {
       return capture("syncStellarMints", undefined, () =>
-        syncStellarMints(store, syncOptions),
+        syncStellarMints(store, withTracer(syncOptions)),
       );
     },
   };

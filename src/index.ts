@@ -17,6 +17,17 @@ export {
   type SupportedEstimateChain,
 } from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
+export {
+  ReattestationError,
+  isAttestationExpired,
+  reattestAndPoll,
+  requestReattestation,
+} from "./iris/reattest.js";
+export type {
+  ReattestAndPollParams,
+  ReattestRequestParams,
+  ReattestResponse,
+} from "./iris/reattest.js";
 export { decodeCctpMessage } from "./utils/message.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
 export {
