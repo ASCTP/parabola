@@ -65,11 +65,19 @@ function cleanEvidence(
 }
 
 function primaryEvidenceRef(
+  phase: TransferPhase,
   evidence: TransferTimelineEvidence | undefined,
 ): string | undefined {
-  return (
-    evidence?.mintTxHash ?? evidence?.attestationHash ?? evidence?.burnTxHash
-  );
+  switch (phase) {
+    case "minting":
+    case "minted":
+      return evidence?.mintTxHash;
+    case "attesting":
+    case "attested":
+      return evidence?.attestationHash;
+    default:
+      return evidence?.burnTxHash;
+  }
 }
 
 function formatTruncationNote(
@@ -161,7 +169,7 @@ export function compactTimeline(
     if (entry.from !== undefined) {
       compact.from = entry.from;
     }
-    const ref = primaryEvidenceRef(entry.evidence);
+    const ref = primaryEvidenceRef(entry.to, entry.evidence);
     if (ref !== undefined) {
       compact.evidenceRef = ref;
     }
