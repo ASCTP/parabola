@@ -49,6 +49,7 @@ const TRANSITIONS: Record<
   attesting: {
     ATTESTATION_READY: "attested",
     RECOVERY_REQUIRED: "recoverable",
+    MINT_CONFIRMED: "minted",
   },
   attested: {
     MINT_STARTED: "minting",

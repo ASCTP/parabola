@@ -79,6 +79,13 @@ describe("transfer state machine", () => {
     );
   });
 
+  it("accepts mint evidence for an attesting transfer", () => {
+    expect(transition("attesting", { type: "MINT_CONFIRMED" })).toBe("minted");
+    expect(() => transition("attesting", { type: "MINT_STARTED" })).toThrow(
+      InvalidStateTransitionError,
+    );
+  });
+
   it("marks a pre-burn failure failed", () => {
     expect(transition("planned", { type: "BURN_FAILED" })).toBe("failed");
     expect(transition("burning", { type: "BURN_FAILED" })).toBe("failed");
