@@ -1,5 +1,3 @@
-import { randomBytes } from "node:crypto";
-
 export {
   isUnexpectedError,
   MemoryErrorReporter,
@@ -1321,10 +1319,12 @@ function errorMessage(error: unknown): string {
 }
 
 function randomHex(bytes: number): string {
-  let hex = randomBytes(bytes).toString("hex");
-  while (/^0+$/.test(hex)) {
-    hex = randomBytes(bytes).toString("hex");
-  }
+  const buf = new Uint8Array(bytes);
+  let hex = "";
+  do {
+    globalThis.crypto.getRandomValues(buf);
+    hex = Array.from(buf, (b) => b.toString(16).padStart(2, "0")).join("");
+  } while (/^0+$/.test(hex));
   return hex;
 }
 
