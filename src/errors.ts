@@ -59,11 +59,16 @@ export class AttestationNotReadyError extends Error {
 export class IrisRequestError extends Error {
   /** HTTP status, or undefined when the request failed before a response arrived. */
   readonly status?: number;
+  /** How long Iris asked callers to wait, from its Retry-After header. */
+  readonly retryAfterMs?: number;
 
-  constructor(message: string, status?: number) {
+  constructor(message: string, status?: number, retryAfterMs?: number) {
     super(message);
     this.name = "IrisRequestError";
     this.status = status;
+    if (retryAfterMs !== undefined) {
+      this.retryAfterMs = retryAfterMs;
+    }
   }
 }
 

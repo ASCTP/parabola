@@ -111,11 +111,21 @@ const arcChainAdapter: ChainAdapter = {
   },
 
   async getUsdcBalance(request) {
-    return getArcUsdcBalance(request.address, request.network, request.rpcUrl);
+    return getArcUsdcBalance(
+      request.address,
+      request.network,
+      request.rpcUrl,
+      request.retry,
+    );
   },
 
   async getUsdcAllowance(request) {
-    return getArcUsdcAllowance(request.owner, request.network, request.rpcUrl);
+    return getArcUsdcAllowance(
+      request.owner,
+      request.network,
+      request.rpcUrl,
+      request.retry,
+    );
   },
 };
 
@@ -134,6 +144,7 @@ const stellarChainAdapter: ChainAdapter = {
       signer,
       request.network,
       request.rpcUrl,
+      request.retry,
     );
     const transactionHash = await burnUsdcOnStellar({
       amountRaw: request.amountRaw,
@@ -144,6 +155,7 @@ const stellarChainAdapter: ChainAdapter = {
       signer,
       network: request.network,
       rpcUrl: request.rpcUrl,
+      retry: request.retry,
     });
     return { transactionHash };
   },
@@ -159,6 +171,7 @@ const stellarChainAdapter: ChainAdapter = {
       signer,
       network: request.network,
       rpcUrl: request.rpcUrl,
+      retry: request.retry,
     });
     return { transactionHash };
   },
@@ -168,6 +181,7 @@ const stellarChainAdapter: ChainAdapter = {
       request.recipient,
       request.network,
       request.rpcUrl,
+      request.retry,
     );
     if (!status.exists) {
       throw new Error(
@@ -186,6 +200,7 @@ const stellarChainAdapter: ChainAdapter = {
       request.address,
       request.network,
       request.rpcUrl,
+      request.retry,
     );
   },
 
@@ -194,6 +209,7 @@ const stellarChainAdapter: ChainAdapter = {
       request.owner,
       request.network,
       request.rpcUrl,
+      request.retry,
     );
   },
 };
@@ -204,6 +220,7 @@ const irisAttestationAdapter: AttestationAdapter = {
       sourceDomain: domainFor(request.source),
       transactionHash: request.transactionHash,
       useSandbox: useSandbox(request.network),
+      retry: request.retry,
     });
     return {
       attestation: message.attestation,
@@ -234,6 +251,7 @@ const irisFeeAdapter: FeeAdapter = {
       domainFor(request.from),
       domainFor(request.to),
       useSandbox(request.network),
+      request.retry,
     );
   },
 };

@@ -55,6 +55,19 @@ The network selects the contract addresses, RPC endpoints, and Circle Iris envir
 
 The Stellar Soroban RPC defaults to `https://mainnet.sorobanrpc.com` on mainnet and `https://soroban-testnet.stellar.org` on testnet. Override it per call with `options.stellarRpcUrl` (recommended on mainnet, where a dedicated or paid RPC is more reliable than the public default). `options.arcRpcUrl` does the same for the Arc endpoint Parabola uses to read transaction receipts; it does not replace the signer's own transport, which is what broadcasts.
 
+Reads are retried when they fail in a way a later attempt can fix: a dropped connection, a 408, a 429 or a 5xx. That covers the Iris fee quote and attestation read, balance, allowance and recipient checks, and the account and status reads around each send. A 4xx or a contract error is an answer and is returned at once. The wait doubles from `baseDelayMs` with jitter, honours `Retry-After` up to `maxDelayMs`, and stops at `maxAttempts` or once a wait would end past `totalTimeoutMs`. Sends are never retried, because a send that timed out may have landed. Override the defaults per transfer, or pass `false` to turn retries off:
+
+```typescript
+await transfer({
+  /* ... */
+  options: {
+    retry: { maxAttempts: 5, baseDelayMs: 250, maxDelayMs: 5_000, totalTimeoutMs: 60_000 },
+  },
+});
+```
+
+Attestation polling already waits out Iris failures on its own interval and is not changed by `retry`. If a Stellar status read keeps failing after a send, the transfer stops with `SubmissionTimeoutError` carrying the hash instead of a bare error.
+
 If you are wiring this into a long-running service, default your own configuration to testnet and make mainnet an explicit opt-in, then reject any request whose `network` disagrees with it. The mainnet default is convenient for a script and is the wrong failure mode for a process holding a funded key.
 
 ## Arc to Stellar
@@ -512,7 +525,7 @@ logger.log({
 });
 ```
 
-The API records `parabola_api_requests_total` and `parabola_api_request_duration_ms` with method, route, and status labels, and can call `onRequest` for every completed request. The store server records `parabola_store_requests_total` and `parabola_store_request_duration_ms` with the same shape. The indexer worker records `parabola_indexer_task_total`, `parabola_indexer_task_duration_ms`, `parabola_indexer_cycle_total`, and `parabola_indexer_cycle_duration_ms`. The webhook dispatcher records `parabola_webhook_enqueued_total`, `parabola_webhook_delivery_attempt_total`, `parabola_webhook_delivery_total`, `parabola_webhook_delivery_duration_ms`, and `parabola_webhook_replay_total`. Pass `metrics` to `createApiServer`, `createStoreServer`, `createIndexerWorker`, or `WebhookDispatcher` to connect a collector.
+The API records `parabola_api_requests_total` and `parabola_api_request_duration_ms` with method, route, and status labels, and can call `onRequest` for every completed request. The store server records `parabola_store_requests_total` and `parabola_store_request_duration_ms` with the same shape. The indexer worker records `parabola_indexer_task_total`, `parabola_indexer_task_duration_ms`, `parabola_indexer_cycle_total`, and `parabola_indexer_cycle_duration_ms`. The webhook dispatcher records `parabola_webhook_enqueued_total`, `parabola_webhook_delivery_attempt_total`, `parabola_webhook_delivery_total`, `parabola_webhook_delivery_duration_ms`, and `parabola_webhook_replay_total`. Transfers record `parabola_retry_attempts_total` and `parabola_retry_failures_total` (`reason` is `exhausted`, `timeout` or `not_retryable`) for their RPC and Iris reads. Pass `metrics` to `createApiServer`, `createStoreServer`, `createIndexerWorker`, `WebhookDispatcher`, or `createSettlementRuntime` to connect a collector.
 
 To export directly through `@opentelemetry/api` without adding an OpenTelemetry runtime dependency to Parabola, pass any OpenTelemetry `Meter` into `createOpenTelemetryMetrics(meter)`:
 
@@ -548,6 +561,8 @@ Each instrument is created once per metric name with its unit, description, and 
 | `parabola_webhook_delivery_total` | counter | `{delivery}` | `outcome` | none |
 | `parabola_webhook_delivery_duration_ms` | histogram | `ms` | `outcome` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000` |
 | `parabola_webhook_replay_total` | counter | `{replay}` | `endpoint_id` | none |
+| `parabola_retry_attempts_total` | counter | `{attempt}` | `operation` | none |
+| `parabola_retry_failures_total` | counter | `{failure}` | `operation`, `reason` | none |
 
 ## Webhooks
 

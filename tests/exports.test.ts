@@ -13,6 +13,15 @@ describe("package subpath exports", () => {
     expect(root.simulateTransfer).toBeTypeOf("function");
   });
 
+  it("exposes the default read retry policy from the package root", () => {
+    expect(root.DEFAULT_RETRY_POLICY).toEqual({
+      maxAttempts: 3,
+      baseDelayMs: 500,
+      maxDelayMs: 5_000,
+      totalTimeoutMs: 30_000,
+    });
+  });
+
   it("exposes the durable execution surface", () => {
     expect(execution.executeTransfer).toBeTypeOf("function");
     expect(execution.reconcileTransfer).toBeTypeOf("function");

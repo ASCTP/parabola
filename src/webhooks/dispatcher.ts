@@ -23,6 +23,7 @@ import {
   WebhookDeliveryStateError,
 } from "./errors.js";
 import { signWebhookPayload } from "./signature.js";
+import { isRetryableStatus, retryAfterMs } from "../utils/retry.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_ATTEMPTS = 5;
@@ -91,29 +92,6 @@ function matchesEvent(endpoint: WebhookEndpoint, event: WebhookEvent): boolean {
     return true;
   }
   return endpoint.events.includes("*") || endpoint.events.includes(event.type);
-}
-
-function isRetryableStatus(status: number): boolean {
-  return status === 408 || status === 429 || status >= 500;
-}
-
-function retryAfterMs(
-  response: { headers: { get(name: string): string | null } },
-  now: number,
-): number | undefined {
-  const raw = response.headers.get("retry-after");
-  if (!raw || raw.trim() === "") {
-    return undefined;
-  }
-  const seconds = Number(raw);
-  if (Number.isFinite(seconds) && seconds >= 0) {
-    return seconds * 1_000;
-  }
-  const date = Date.parse(raw);
-  if (Number.isNaN(date)) {
-    return undefined;
-  }
-  return Math.max(0, date - now);
 }
 
 export function webhookDeliveryId(eventId: string, endpointId: string): string {
