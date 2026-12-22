@@ -71,6 +71,7 @@ import {
 } from "./auth.js";
 import {
   createStoreOpenApiDocument,
+  decodeRouteParams,
   leaseRequestSchema,
   matchRouteTable,
   metricRouteFor,
@@ -572,7 +573,7 @@ async function handle(
       request,
       response,
       options,
-      params: matched.params,
+      params: decodeRouteParams(matched.params),
       maxBodyBytes,
       broadcaster,
     });
@@ -757,7 +758,7 @@ async function handle(
     request,
     response,
     options,
-    params: matched.params,
+    params: decodeRouteParams(matched.params),
     maxBodyBytes,
     broadcaster,
   });

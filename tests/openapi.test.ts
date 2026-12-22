@@ -31,6 +31,7 @@ import {
   API_ROUTES,
   assertRoutesDocumented,
   assertServerRoutesDocumented,
+  decodeRouteParams,
   type HttpMethod,
   matchRouteTable,
   metricRouteFor,
@@ -375,9 +376,15 @@ describe("OpenAPI 3.1 documents and schema completeness", () => {
     expect(matchRouteTable(API_ROUTE_TABLE, "/undocumented", "GET")).toEqual({
       status: "not_found",
     });
-    expect(() =>
+    expect(
       matchRouteTable(STORE_ROUTE_TABLE, "/transfers/%E0%A4%A", "GET"),
-    ).toThrow("Invalid path encoding");
+    ).toMatchObject({
+      status: "matched",
+      params: { idempotencyKey: "%E0%A4%A" },
+    });
+    expect(() => decodeRouteParams({ idempotencyKey: "%E0%A4%A" })).toThrow(
+      "Invalid path encoding",
+    );
   });
 
   it("fails when a route is served without a table entry or schema", () => {
@@ -1031,6 +1038,40 @@ describe("Store server contract tests", () => {
       afterPut,
     );
     expect(afterPut.transfer).toEqual(updatedRecord);
+  });
+
+  it("checks authentication before rejecting malformed path encoding", async () => {
+    const server = createStoreServer({
+      transferStore: new MemoryTransferStore(),
+      cursorStore: new MemoryIndexerCursorStore(),
+      token: TOKEN,
+      port: 0,
+    });
+    storeServers.push(server);
+    const { url } = await server.listen();
+    const doc = createStoreOpenApiDocument();
+
+    const unauth = await fetch(`${url}/transfers/%E0%A4%A`);
+    expect(unauth.status).toBe(401);
+    assertResponseMatchesSpec(
+      doc,
+      "GET",
+      "/transfers/{idempotencyKey}",
+      401,
+      await unauth.json(),
+    );
+
+    const authed = await fetch(`${url}/transfers/%E0%A4%A`, {
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(authed.status).toBe(400);
+    assertResponseMatchesSpec(
+      doc,
+      "GET",
+      "/transfers/{idempotencyKey}",
+      400,
+      await authed.json(),
+    );
   });
 
   it("validates 501 response when cursor store is absent", async () => {

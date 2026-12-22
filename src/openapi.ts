@@ -1323,12 +1323,18 @@ export const STORE_ROUTES: readonly RouteSignature[] = STORE_ROUTE_TABLE.map(
   ({ method, path }) => ({ method, path }),
 );
 
-function decodePathParam(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    throw new HttpRequestError(400, "Invalid path encoding");
+export function decodeRouteParams(
+  params: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const decoded: Record<string, string> = {};
+  for (const [name, value] of Object.entries(params)) {
+    try {
+      decoded[name] = decodeURIComponent(value);
+    } catch {
+      throw new HttpRequestError(400, "Invalid path encoding");
+    }
   }
+  return decoded;
 }
 
 export function metricRouteFor<OpId extends string>(
@@ -1358,10 +1364,11 @@ export function matchRouteTable<OpId extends string>(
       matchedPath = route;
     }
     if (route.method === method) {
+      // Params stay percent-encoded here so callers can authenticate before decoding.
       const params: Record<string, string> = {};
       for (let index = 0; index < route.paramNames.length; index += 1) {
         const name = route.paramNames[index] as string;
-        params[name] = decodePathParam(match[index + 1] as string);
+        params[name] = match[index + 1] as string;
       }
       return { status: "matched", route, params };
     }
