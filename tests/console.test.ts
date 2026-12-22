@@ -60,7 +60,9 @@ describe("Read-only operator console (/console)", () => {
     expect(
       (
         await fetch(`${url}/transfers`, {
-          headers: { authorization: "Bearer console-test-bearer-token-at-least-32-chars" },
+          headers: {
+            authorization: "Bearer console-test-bearer-token-at-least-32-chars",
+          },
         })
       ).status,
     ).toBe(200);
