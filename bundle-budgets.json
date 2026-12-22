@@ -5,7 +5,7 @@
   "runtime": 819200,
   "api": 512000,
   "observability": 204800,
-  "otel": 204800,
+  "otel": 16384,
   "conformance": 307200,
   "providers": 307200,
   "webhooks": 307200,
