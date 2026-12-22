@@ -1,4 +1,3 @@
-import { Keypair } from "@stellar/stellar-sdk";
 import { describe, expect, it } from "vitest";
 import type { ArcSigner, StellarSigner } from "../src/types.js";
 import {
@@ -12,7 +11,8 @@ const ARC_CALLER_A = "0x1111111111111111111111111111111111111111";
 const ARC_CALLER_B = "0x2222222222222222222222222222222222222222";
 const STELLAR_CALLER_A =
   "GAAZI4TCR3TY5OJHCTJC2A4QSY6CJWJH5IAJTGKIN2ER7LBNVKOCCWN7";
-const STELLAR_CALLER_B = Keypair.random().publicKey();
+const STELLAR_CALLER_B =
+  "GD6RVUT2V5EYJN3SKYDGPAQG5V3CBD6DZ7VGG6JLDM555O4A7E7NYV5N";
 
 function makeArcSigner(address: string): ArcSigner {
   return {
