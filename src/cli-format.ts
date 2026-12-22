@@ -4,6 +4,7 @@ import {
   SubmissionTimeoutError,
   TransferError,
 } from "./errors.js";
+import { ApprovalError } from "./execution/approvals.js";
 import {
   InvalidIdempotencyKeyError,
   TransferConflictError,
@@ -133,6 +134,22 @@ export function classifyCliError(error: unknown): {
           idempotencyKey: error.record.idempotencyKey,
           reason: error.reason,
           phase: error.record.phase,
+        },
+      },
+    };
+  }
+  if (error instanceof ApprovalError) {
+    return {
+      exitCode:
+        error.reason === "not_found"
+          ? CLI_EXIT_CODES.NOT_FOUND
+          : CLI_EXIT_CODES.CONFLICT,
+      payload: {
+        code: "TRANSFER_APPROVAL_ERROR",
+        message: error.message,
+        context: {
+          idempotencyKey: error.idempotencyKey,
+          reason: error.reason,
         },
       },
     };

@@ -1,3 +1,4 @@
+import type { TransferApprovalState } from "./approvals.js";
 import type { TransferPhase } from "../kernel/state.js";
 import type {
   ChainId,
@@ -42,6 +43,8 @@ export interface TransferRecord {
   metadata?: TransferMetadata;
   /** Caller tags. Stored and filtered in the transfer store, never placed on chain. */
   tags?: string[];
+  /** Present when the transfer was held for approval. */
+  approval?: TransferApprovalState;
   createdAt: number;
   updatedAt: number;
 }

@@ -11,10 +11,13 @@ export interface TransferWebhookEventOptions {
   createdAt?: number;
 }
 
-function typeForPhase(
-  phase: TransferRecord["phase"],
-): TransferWebhookEventType {
-  switch (phase) {
+function typeForRecord(record: TransferRecord): TransferWebhookEventType {
+  if (record.phase === "planned" && record.approval?.status === "approved") {
+    return "transfer.approved";
+  }
+  switch (record.phase) {
+    case "awaiting_approval":
+      return "transfer.approval_requested";
     case "minted":
       return "transfer.minted";
     case "pending":
@@ -43,7 +46,7 @@ export function transferWebhookEvent(
 
   return {
     id,
-    type: options.type ?? typeForPhase(record.phase),
+    type: options.type ?? typeForRecord(record),
     createdAt,
     data: {
       ...record,

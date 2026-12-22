@@ -401,6 +401,34 @@ The store server centralizes record access and lease claims, so every client obs
 
 The sync wrappers advance a cursor even when no candidates exist, so a transfer created after its burn block was scanned needs an explicit cursor reset or backfill.
 
+### Approvals
+
+Pass `approval` to hold large transfers until enough people agree. The hold happens before any chain call.
+
+```ts
+import {
+  approveTransfer,
+  TransferAwaitingApprovalError,
+} from "@asctp/parabola/execution";
+
+const options = {
+  idempotencyKey: "payout-42",
+  approval: { required: 2, minAmount: "10000", expiresInMs: 86_400_000 },
+  requestedBy: "alice@example.com",
+};
+try {
+  await runtime.execute(params, options);
+} catch (err) {
+  if (!(err instanceof TransferAwaitingApprovalError)) throw err;
+}
+
+await approveTransfer(store, "payout-42", { approver: "bob@example.com" });
+await approveTransfer(store, "payout-42", { approver: "carol@example.com" });
+await runtime.execute(params, options); // burns now
+```
+
+Approvers must be distinct and none can be the requester. One `rejectTransfer()` fails the transfer. Run `expireApprovals(store)` on a schedule to fail requests past `expiresInMs`. A retry or a decision on an expired request also fails it. Operators can use `parabola approvals list`, `parabola approvals approve <key> --approver <id>` and `parabola approvals reject <key> --approver <id> --reason <text>`.
+
 ## Operations API and CLI
 
 The runtime ships with an HTTP server and a terminal client. Both use the same store and cursor contracts as the embedded runtime, so an operator can inspect and repair records without writing a second application.

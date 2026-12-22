@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Approval holds for transfers in `@asctp/parabola/execution`. `executeTransfer()` and `SettlementRuntime.execute()` accept `approval: { required, minAmount?, expiresInMs? }` and `requestedBy`. A transfer that needs approval moves to the new `awaiting_approval` phase before any chain call and throws `TransferAwaitingApprovalError`. `approveTransfer()` and `rejectTransfer()` record the approver and time, refuse the requester and repeated approvers, and move the record to `planned` once enough distinct approvers agree, or to `failed` on a rejection. Executing the same key again then burns. `expireApprovals()` fails requests past their expiry, and `listPendingApprovals()` lists the rest. The CLI adds `parabola approvals list|approve|reject`, and webhooks add `transfer.approval_requested` and `transfer.approved`.
 - `@asctp/parabola-react` package (`packages/react`) with typed transfer state machine (`transferHookReducer`) and StrictMode/unmount-safe cancellable query runner (`runCancellableQuery`).
 - Circle Iris reattestation support for expired fast-transfer attestations (`requestReattestation()`, `isAttestationExpired()`, `reattestAndPoll()`, and `ReattestationError`).
 - Arc log subscription streaming with automatic range-polling fallback. `watchArcBurns()` and `watchArcMints()` in `@asctp/parabola/indexer` (and on `SettlementRuntime` in `@asctp/parabola/runtime`) subscribe to Arc `DepositForBurn` and `MessageReceived` logs over WebSocket, decode them with the existing decoders, reconcile matches against the store, suppress duplicate deliveries, and advance the cursor only after events are reconciled. On disconnect, the watcher reconnects with exponential backoff and backfills missed blocks using the existing range indexer before resuming live delivery. Testnet defaults to `ARC_TESTNET.wsUrl` with an optional `wsUrl` override; mainnet has no primary public WebSocket endpoint and falls back to range polling unless a `wsUrl` (or custom `transport`) is supplied.
@@ -49,6 +50,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Transfer webhook payloads (documented payload change): `event.data` now includes `schemaVersion`, `metadata`, and `tags` when present. Receivers with strict payload validation must allow these additive fields.
 - Development tooling is updated to patched versions. Vitest and its coverage plugin move to 4.1.12, vite in the demo app and website moves to 6.4.6, tsup builds with esbuild 0.28.2 through a scoped override, and the lockfile resolves patched releases of follow-redirects, smol-toml, postcss, and source-map-js. This clears every open Dependabot alert and does not change the published package.
+
+### Fixed
+
+- Transfer queries accept the `pending` and `recoverable` phases. `parabola list --phase recoverable` failed with `Invalid transfer phase`.
+- `MemoryTransferStore.claim()` gives a lease to only one of several concurrent callers. It awaited between reading the lease and setting it, so they could all win.
 
 ## [0.5.0] - 2026-11-24
 
