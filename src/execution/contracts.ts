@@ -1,4 +1,5 @@
 import type { TransferApprovalState } from "./approvals.js";
+import type { TransferScreening } from "./screening.js";
 import type { TransferPhase } from "../kernel/state.js";
 import type {
   ChainId,
@@ -45,6 +46,8 @@ export interface TransferRecord {
   tags?: string[];
   /** Present when the transfer was held for approval. */
   approval?: TransferApprovalState;
+  /** The latest screening decision, when the execution ran with a provider. */
+  screening?: TransferScreening;
   createdAt: number;
   updatedAt: number;
 }

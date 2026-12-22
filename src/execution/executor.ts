@@ -32,7 +32,15 @@ import {
   requestApproval,
   TransferAwaitingApprovalError,
 } from "./approvals.js";
+import type { SettlementMetrics } from "../observability.js";
 import { validateTransferMetadataAndTags } from "./metadata.js";
+import {
+  ScreeningDeniedError,
+  type ScreeningOptions,
+  screeningStillValid,
+  screenRecord,
+  type TransferScreening,
+} from "./screening.js";
 import { resultFromRecord } from "./record.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
@@ -48,6 +56,13 @@ export interface ExecuteTransferOptions {
   approval?: ApprovalRequirement;
   /** Who asked for the transfer. They cannot approve it. */
   requestedBy?: string;
+  /**
+   * Screens the transfer last, after any approval hold and before the burn. A `review`
+   * decision holds the transfer for `reviewApprovals` approvers.
+   */
+  screening?: ScreeningOptions;
+  /** Records screening decisions and provider failures. */
+  metrics?: SettlementMetrics;
 }
 
 export interface ExecuteTransferOutcome {
@@ -346,11 +361,65 @@ async function runTransfer(
   return { record, result };
 }
 
+async function screenBeforeBurn(
+  store: TransferStore,
+  record: TransferRecord,
+  options: ExecuteTransferOptions,
+): Promise<void> {
+  const screening = options.screening;
+  if (!screening || screeningStillValid(record, Date.now())) {
+    return;
+  }
+  let decision: TransferScreening;
+  try {
+    decision = await screenRecord(record, screening, options.metrics);
+  } catch (err) {
+    // A new record that failed closed decided nothing, so the key stays free to retry.
+    if (record.phase === "planned" && !record.approval) {
+      await store.delete(record.idempotencyKey).catch(() => undefined);
+    }
+    throw err;
+  }
+  record.screening = decision;
+  record.updatedAt = Date.now();
+  if (decision.decision === "deny") {
+    const denied = new ScreeningDeniedError(decision, record);
+    record.phase = "failed";
+    record.error = denied.message;
+    await persistFailure(store, record);
+    throw denied;
+  }
+  if (decision.decision === "review") {
+    requestApproval(
+      record,
+      {
+        required: screening.reviewApprovals ?? 1,
+        ...(screening.reviewExpiresInMs === undefined
+          ? {}
+          : { expiresInMs: screening.reviewExpiresInMs }),
+      },
+      options.requestedBy ?? record.approval?.requestedBy,
+    );
+    try {
+      await store.put(record);
+    } catch (err) {
+      throw new TransferPersistenceError(
+        "Failed to persist screening review",
+        record,
+        undefined,
+        { cause: err },
+      );
+    }
+    throw new TransferAwaitingApprovalError(record);
+  }
+}
+
 async function resolveClaimedRecord(
   kernel: SettlementKernel,
   store: TransferStore,
   record: TransferRecord,
   params: TransferParams,
+  options: ExecuteTransferOptions,
   owner: string,
   leaseMs: number,
 ): Promise<ExecuteTransferOutcome> {
@@ -377,6 +446,7 @@ async function resolveClaimedRecord(
     record.approval?.status === "approved" &&
     record.burnTxHash === undefined
   ) {
+    await screenBeforeBurn(store, record, options);
     return runTransfer(kernel, store, record, params, owner, leaseMs);
   }
   if (record.phase === "recoverable") {
@@ -442,6 +512,7 @@ export async function executeTransfer(
         store,
         claim.record,
         params,
+        options,
         owner,
         leaseMs,
       );
@@ -476,6 +547,7 @@ export async function executeTransfer(
         store,
         raced,
         params,
+        options,
         owner,
         leaseMs,
       );
@@ -496,6 +568,7 @@ export async function executeTransfer(
       throw new TransferAwaitingApprovalError(record);
     }
 
+    await screenBeforeBurn(store, record, options);
     return await runTransfer(kernel, store, record, params, owner, leaseMs);
   } finally {
     await store.release(idempotencyKey, owner).catch(() => undefined);
