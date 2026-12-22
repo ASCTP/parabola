@@ -613,15 +613,21 @@ async function listCommand(
   let records: Awaited<ReturnType<typeof store.list>>;
   let nextCursor: string | undefined;
 
-  if (query.hasQuery) {
+  if (showKey !== undefined) {
+    if (query.hasQuery || Object.keys(listQuery).length > 0) {
+      throw new CliUsageError(
+        "A show key lookup cannot be combined with paging or field filters",
+        { option: "show" },
+      );
+    }
+    const single = await store.get(showKey);
+    records = single ? [single] : [];
+  } else if (query.hasQuery) {
     const page = await queryTransferStore(store, query.filter, query.page);
     records = page.transfers;
     nextCursor = page.nextCursor;
   } else {
     records = await store.list(listQuery);
-  }
-  if (showKey !== undefined) {
-    records = records.filter((record) => record.idempotencyKey === showKey);
   }
 
   const payload = query.hasQuery
