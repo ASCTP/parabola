@@ -46,7 +46,8 @@ jobs:
         run: tflint --init
 
       - name: Lint Terraform
-        run: tflint --recursive --config .tflint.hcl
+        working-directory: terraform
+        run: tflint --recursive --config "$PWD/.tflint.hcl"
 
       - name: Initialize and validate module
         working-directory: terraform/modules/parabola-aws
