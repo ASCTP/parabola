@@ -13,6 +13,16 @@ describe("package subpath exports", () => {
     expect(root.simulateTransfer).toBeTypeOf("function");
   });
 
+  it("exposes TransferAbortedError from the package root", () => {
+    const error = new root.TransferAbortedError("burned", "0xburn");
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      name: "TransferAbortedError",
+      phase: "burned",
+      burnTxHash: "0xburn",
+    });
+  });
+
   it("exposes the durable execution surface", () => {
     expect(execution.executeTransfer).toBeTypeOf("function");
     expect(execution.reconcileTransfer).toBeTypeOf("function");

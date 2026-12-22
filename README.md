@@ -668,6 +668,7 @@ The distinction that matters most in a service is between a transfer that is mer
 | `TransferError` without a code | A real failure after the burn, for example the mint step was rejected. | Stop, typically `502` |
 | `SubmissionTimeoutError` | A transaction was broadcast but not confirmed in time. `hash` names it. | Reconcile against the chain |
 | `IrisRequestError` | Circle's Iris API returned a non-OK response or the request failed. `status` holds the HTTP status when there was a response. | Treat as an upstream outage |
+| `TransferAbortedError` | Your `AbortSignal` stopped the transfer. `phase` says where. `burnTxHash` is set when the burn is on chain. | See [Cancelling a transfer](#cancelling-a-transfer) |
 
 `transfer()` burns on the source chain before it polls for an attestation, so a rejection does not mean nothing happened. Any failure after the burn is thrown as a `TransferError` carrying `burnTxHash`, so you always keep the hash you need to recover:
 
@@ -688,6 +689,29 @@ try {
 ```
 
 A `404` from Iris is not an error. It means the burn has not been indexed yet, and `pollForAttestation` keeps polling through it. A persistent `5xx` is different: after five consecutive failures, polling stops with an `IrisRequestError` rather than running out the clock, so an Iris outage is distinguishable from a slow attestation instead of looking identical to one.
+
+## Cancelling a transfer
+
+Pass an `AbortSignal` as `options.signal` to `transfer()` and `completeMint()`, or as `signal` to `runtime.execute()` and `runtime.reconcile()`. The indexer worker already takes one.
+
+```typescript
+const controller = new AbortController();
+req.on("close", () => controller.abort());
+
+await runtime.execute(params, {
+  idempotencyKey: "order-123",
+  signal: controller.signal,
+});
+```
+
+The signal is checked between steps: before the fee quote, the recipient check, the burn, attestation polling and the mint. It also ends the wait between attestation polls at once. A request or transaction that was already sent is never cut off, because that would leave its outcome unknown. So an abort while a send is in flight takes effect when it returns.
+
+The result is a `TransferAbortedError`, and what it means depends on `burnTxHash`:
+
+- **No `burnTxHash`.** Nothing was sent. `execute()` removes the record, so the same idempotency key can run again from the start.
+- **`burnTxHash` set.** The burn is on chain. `execute()` leaves the record in the last phase it confirmed and releases the lease. Call `execute()` again with the same key and a `destinationSigner` to resume it from attestation, or use `completeMint()` with the burn hash.
+
+A custom `AttestationAdapter` receives the signal on `poll()` and should stop waiting when it aborts.
 
 ## Environment variables
 

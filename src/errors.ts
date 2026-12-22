@@ -1,3 +1,5 @@
+import type { TransferPhase } from "./kernel/state.js";
+
 /**
  * Thrown by transfer() for any failure that happens after the source-chain burn has
  * already succeeded: attestation polling (timeout or otherwise), or the destination-chain
@@ -82,5 +84,34 @@ export class SubmissionTimeoutError extends Error {
     super(message);
     this.name = "SubmissionTimeoutError";
     this.hash = hash;
+  }
+}
+
+/**
+ * Thrown when a caller's AbortSignal stops a transfer between two steps. A request or
+ * transaction already sent is never interrupted, so the outcome is always known:
+ *
+ * - No `burnTxHash`: the transfer stopped before the burn was broadcast and nothing was
+ *   sent. A durable execution removes its record, so the same idempotency key can run again.
+ * - With `burnTxHash`: the burn is on chain. A durable execution keeps its record in
+ *   `phase`, the last one it confirmed, and running the same key again resumes it.
+ */
+export class TransferAbortedError extends Error {
+  /** The last phase the transfer confirmed before it stopped. */
+  readonly phase: TransferPhase;
+  readonly burnTxHash?: string;
+
+  constructor(phase: TransferPhase, burnTxHash?: string, reason?: unknown) {
+    super(
+      burnTxHash === undefined
+        ? `Transfer aborted in phase ${phase}, before the burn was sent`
+        : `Transfer aborted in phase ${phase}, after burn ${burnTxHash}; it can be resumed`,
+      { cause: reason },
+    );
+    this.name = "TransferAbortedError";
+    this.phase = phase;
+    if (burnTxHash !== undefined) {
+      this.burnTxHash = burnTxHash;
+    }
   }
 }

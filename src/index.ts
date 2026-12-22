@@ -55,6 +55,7 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  TransferAbortedError,
 } from "./errors.js";
 export type { TransferErrorCode } from "./errors.js";
 export { InvalidTransferMetadataError } from "./execution/errors.js";
