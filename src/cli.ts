@@ -1,4 +1,8 @@
-import { createApiServer } from "./api.js";
+import {
+  createApiOpenApiDocument,
+  createApiServer,
+  createStoreOpenApiDocument,
+} from "./api.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
 import {
   CLI_EXIT_CODES,
@@ -95,6 +99,7 @@ Commands:
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
   token      Generate strong bearer tokens
+  openapi    Print the OpenAPI 3.1 JSON description
 
 Common options:
   --store-dir <path>            Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -197,6 +202,9 @@ store migrate:
 token generate:
   --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
   --json                  Print machine-readable JSON
+
+openapi:
+  --server <api|store>    Which OpenAPI 3.1 document to print (default: api)
 
 Exit codes:
   0  Success
@@ -1441,6 +1449,26 @@ async function tokenCommand(
   return CLI_EXIT_CODES.OK;
 }
 
+async function openapiCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, ["server"]);
+  const target = stringFlag(parsed, "server", "api");
+  if (target !== "api" && target !== "store") {
+    throw new Error("--server must be api or store");
+  }
+  const document =
+    target === "api"
+      ? createApiOpenApiDocument()
+      : createStoreOpenApiDocument();
+  write(
+    io,
+    formatOutput("json", document, () => ""),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
 async function runUntilSignal(
   server: {
     listen(): Promise<{ url: string }>;
@@ -1544,6 +1572,8 @@ async function runCli(
         return await serveCommand(parsed, io, format);
       case "store":
         return await storeCommand(parsed, io, format);
+      case "openapi":
+        return await openapiCommand(parsed, io);
       default:
         throw new CliUsageError(`Unknown command: ${command}`, { command });
     }

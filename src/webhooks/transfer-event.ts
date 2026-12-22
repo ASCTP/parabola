@@ -60,6 +60,9 @@ export function transferWebhookEvent(
     metadata: record.metadata ? { ...record.metadata } : undefined,
     tags: record.tags ? [...record.tags] : undefined,
     result: record.result ? { ...record.result } : undefined,
+    ...(record.traceContext
+      ? { traceContext: { ...record.traceContext } }
+      : {}),
   };
   if (options.includeTimeline) {
     data.timeline = compactTimeline(rawTimeline, options.maxTimelineEntries);
@@ -80,6 +83,9 @@ export function transferWebhookEvent(
     id,
     type: options.type ?? typeForPhase(record.phase),
     createdAt,
+    ...(record.traceContext
+      ? { traceContext: { ...record.traceContext } }
+      : {}),
     data,
   };
 }
