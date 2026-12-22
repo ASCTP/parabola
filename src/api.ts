@@ -24,14 +24,19 @@ import {
 } from "./http-json.js";
 import {
   InvalidIdempotencyKeyError,
+  InvalidTransferMetadataError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,
   TransferNotFoundError,
 } from "./execution/errors.js";
+import { parseTransferListQuery } from "./execution/record.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
+  InboxEventMismatchError,
+  InboxEventNotFoundError,
   IndexerCursorError,
+  InvalidInboxEventError,
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
 } from "./indexer/errors.js";
@@ -45,12 +50,27 @@ export {
   type OpenApiRouteSpec,
 } from "./api-explorer.js";
 import {
+  attachInboxEvent,
+  serializeInboxEvent,
+  type EventInboxStore,
+} from "./indexer/inbox.js";
+import {
+  getIndexerStatus,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+} from "./indexer/status.js";
+import {
+  PROMETHEUS_CONTENT_TYPE,
+  renderMetricsForScrape,
+  type SettlementLogger,
+  type SettlementMetrics,
+} from "./observability.js";
+import {
   type AuthOptions,
   BearerAuthGuard,
   clientAddressFor,
   sendAuthFailure,
 } from "./auth.js";
-import type { SettlementLogger, SettlementMetrics } from "./observability.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import type {
   ChainId,
@@ -58,6 +78,7 @@ import type {
   SimulateTransferParams,
   TransferSpeed,
 } from "./types.js";
+import type { InboxWebhookEvent } from "./webhooks/contracts.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -86,6 +107,8 @@ export interface ApiRequestEvent {
 export interface ApiServerOptions {
   store: TransferStore;
   cursorStore: IndexerCursorStore;
+  inboxStore?: EventInboxStore;
+  onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
   runtime?: ApiRuntime;
   host?: string;
   port?: number;
@@ -95,6 +118,12 @@ export interface ApiServerOptions {
   auth?: AuthOptions;
   maxBodyBytes?: number;
   metrics?: SettlementMetrics;
+  /** Optional indexer streams checked on `GET /health` for lag/freshness degradation. */
+  indexerStreams?: readonly IndexerStreamConfig[];
+  /** Lag and freshness thresholds used when evaluating `indexerStreams` on `GET /health`. */
+  indexerThresholds?: IndexerLagThresholds;
+  /** When true, `GET /metrics` bypasses bearer token authentication for scrapers. Defaults to false. */
+  metricsPublic?: boolean;
   logger?: SettlementLogger;
   errorReporter?: ErrorReporter;
   onRequest?: (event: ApiRequestEvent) => void;
@@ -116,7 +145,10 @@ function statusFor(error: unknown): number {
   if (error instanceof HttpRequestError) {
     return error.status;
   }
-  if (error instanceof TransferNotFoundError) {
+  if (
+    error instanceof TransferNotFoundError ||
+    error instanceof InboxEventNotFoundError
+  ) {
     return 404;
   }
   if (
@@ -129,8 +161,11 @@ function statusFor(error: unknown): number {
   if (
     error instanceof TransferEvidenceError ||
     error instanceof InvalidIdempotencyKeyError ||
+    error instanceof InvalidTransferMetadataError ||
     error instanceof InvalidIndexerRangeError ||
     error instanceof InvalidLedgerRangeError ||
+    error instanceof InvalidInboxEventError ||
+    error instanceof InboxEventMismatchError ||
     error instanceof RangeError
   ) {
     return 400;
@@ -158,7 +193,13 @@ function methodNotAllowed(response: ServerResponse): void {
 }
 
 function routeFor(path: string): string {
-  if (path === "/health" || path === "/transfers" || path === "/simulate") {
+  if (
+    path === "/health" ||
+    path === "/metrics" ||
+    path === "/transfers" ||
+    path === "/inbox" ||
+    path === "/simulate"
+  ) {
     return path;
   }
   if (/^\/transfers\/[^/]+$/.test(path)) {
@@ -166,6 +207,12 @@ function routeFor(path: string): string {
   }
   if (/^\/transfers\/[^/]+\/reconcile$/.test(path)) {
     return "/transfers/:idempotencyKey/reconcile";
+  }
+  if (/^\/inbox\/[^/]+$/.test(path)) {
+    return "/inbox/:eventId";
+  }
+  if (/^\/inbox\/[^/]+\/attach$/.test(path)) {
+    return "/inbox/:eventId/attach";
   }
   if (/^\/index\/(arc|stellar)\/(burns|mints)$/.test(path)) {
     return "/index/:chain/:kind";
@@ -275,6 +322,19 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
+    if (options.indexerStreams && options.indexerStreams.length > 0) {
+      const indexer = await getIndexerStatus({
+        cursorStore: options.cursorStore,
+        streams: options.indexerStreams,
+        thresholds: options.indexerThresholds,
+      });
+      sendJson(response, 200, {
+        status: indexer.status,
+        ...(indexer.reasons.length > 0 ? { reasons: indexer.reasons } : {}),
+        indexer,
+      });
+      return;
+    }
     sendJson(response, 200, { status: "ok" });
     return;
   }
@@ -299,6 +359,19 @@ async function handle(
     return;
   }
 
+  if (path === "/metrics" && options.metricsPublic === true) {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
+  }
+
   if (authGuard !== undefined) {
     const auth = await authGuard.verify(
       clientAddressFor(request),
@@ -306,6 +379,19 @@ async function handle(
     );
     if (!auth.ok) {
       sendAuthFailure(response, auth);
+      return;
+    }
+  }
+
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
       return;
     }
   }
@@ -324,12 +410,28 @@ async function handle(
     return;
   }
 
+  if (path === "/metrics") {
+    const body = renderMetricsForScrape(options.metrics);
+    if (body !== undefined) {
+      if (request.method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+      response.end(body);
+      return;
+    }
+  }
+
   if (path === "/transfers") {
     if (request.method !== "GET") {
       methodNotAllowed(response);
       return;
     }
-    sendJson(response, 200, { transfers: await options.store.list() });
+    const query = parseTransferListQuery(url.searchParams);
+    sendJson(response, 200, {
+      transfers: await options.store.list(query),
+    });
     return;
   }
 
@@ -388,6 +490,8 @@ async function handle(
         fromBlock: requiredBigInt(body, "fromBlock"),
         toBlock: requiredBigInt(body, "toBlock"),
         rpcUrl: optionalString(body, "rpcUrl"),
+        inboxStore: options.inboxStore,
+        onInboxEvent: options.onInboxEvent,
       };
       const summary =
         kind === "burns"
@@ -402,6 +506,8 @@ async function handle(
       startLedger: requiredNumber(body, "startLedger"),
       endLedger: requiredNumber(body, "endLedger"),
       rpcUrl: optionalString(body, "rpcUrl"),
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
     };
     const summary =
       kind === "burns"
@@ -432,6 +538,8 @@ async function handle(
         rpcUrl: optionalString(body, "rpcUrl"),
         stream: optionalString(body, "stream"),
         cursorStore: options.cursorStore,
+        inboxStore: options.inboxStore,
+        onInboxEvent: options.onInboxEvent,
       };
       const result =
         kind === "burns"
@@ -447,6 +555,8 @@ async function handle(
       rpcUrl: optionalString(body, "rpcUrl"),
       stream: optionalString(body, "stream"),
       cursorStore: options.cursorStore,
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
     };
     const result =
       kind === "burns"
@@ -456,9 +566,88 @@ async function handle(
     return;
   }
 
+  if (path === "/inbox") {
+    if (!options.inboxStore) {
+      sendJson(response, 501, { error: "Event inbox store is not configured" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const events = await options.inboxStore.list();
+    sendJson(response, 200, {
+      events: events.map((entry) => serializeInboxEvent(entry)),
+    });
+    return;
+  }
+
+  const inboxAttachMatch = /^\/inbox\/([^/]+)\/attach$/.exec(path);
+  if (inboxAttachMatch) {
+    if (!options.inboxStore) {
+      sendJson(response, 501, { error: "Event inbox store is not configured" });
+      return;
+    }
+    if (request.method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    if (options.token === undefined) {
+      sendJson(response, 403, {
+        error: "Inbox attach requires bearer token authentication",
+      });
+      return;
+    }
+    const eventId = decodeURIComponent(inboxAttachMatch[1] as string);
+    const body = requireObject(
+      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
+    );
+    const idempotencyKey = requiredString(body, "idempotencyKey");
+    const attached = await attachInboxEvent({
+      store: options.store,
+      inboxStore: options.inboxStore,
+      eventId,
+      idempotencyKey,
+    });
+    sendJson(response, 200, {
+      event: serializeInboxEvent(attached.event),
+      outcome: attached.outcome,
+    });
+    return;
+  }
+
+  const inboxMatch = /^\/inbox\/([^/]+)$/.exec(path);
+  if (inboxMatch) {
+    if (!options.inboxStore) {
+      sendJson(response, 501, { error: "Event inbox store is not configured" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const eventId = decodeURIComponent(inboxMatch[1] as string);
+    const entry = await options.inboxStore.get(eventId);
+    if (!entry) {
+      throw new InboxEventNotFoundError(eventId);
+    }
+    sendJson(response, 200, { event: serializeInboxEvent(entry) });
+    return;
+  }
+
   sendJson(response, 404, { error: "Not found" });
 }
 
+export {
+  DEFAULT_INDEXER_THRESHOLDS,
+  getIndexerStatus,
+  type GetIndexerStatusOptions,
+  type IndexerHealthStatus,
+  type IndexerKind,
+  type IndexerLagThresholds,
+  type IndexerStreamConfig,
+  type IndexerStreamStatus,
+} from "./indexer/status.js";
 export {
   BearerAuthGuard,
   compareTokens,
@@ -535,7 +724,11 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           observe();
           return;
         }
-        sendJson(response, statusFor(error), { error: messageFor(error) });
+        const body =
+          error instanceof InboxEventMismatchError
+            ? { error: messageFor(error), differences: error.differences }
+            : { error: messageFor(error) };
+        sendJson(response, statusFor(error), body);
         observe();
       },
     );
