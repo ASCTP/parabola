@@ -427,6 +427,7 @@ await api.listen();
 | --- | --- | --- |
 | `/events` | `GET` | Stream live `TransferWebhookEvent` phase updates via Server-Sent Events (`idempotencyKey`, `phase`, `route` filters and `Last-Event-ID` resumption) |
 | `/openapi.json` | `GET` | Read the OpenAPI 3.1 specification for the operations API |
+| `/reports/settlement` | `GET` | Settlement report for transfers created from `from` to `to` (`YYYY-MM-DD`, inclusive) in `tz` (default `UTC`), as JSON or `format=csv`. See [Settlement reports](#settlement-reports) |
 | `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
@@ -458,6 +459,7 @@ The CLI is published as the `parabola` bin:
 
 ```bash
 parabola list --store-dir .parabola/transfers
+parabola report --from 2026-12-01 --to 2026-12-31 --tz Africa/Lagos --format csv
 parabola reconcile --key order-123 --mint-tx 0x...
 parabola resolve --from arc --burn-tx 0x...
 parabola simulate --from arc --to stellar --amount 10 --recipient GBZX... --speed fast --source-address 0x...
@@ -468,7 +470,7 @@ parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
 parabola list --store-url "$PARABOLA_STORE_URL" --store-token "$PARABOLA_STORE_TOKEN"
 ```
 
-Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`. `list`, `reconcile`, `resolve`, `sync`, and `serve` accept `--store-url`/`--store-token` or `PARABOLA_STORE_URL`/`PARABOLA_STORE_TOKEN` to use a remote store server instead of local directories. The Helm chart in [`deploy/helm/parabola`](deploy/helm/parabola/README.md) deploys these roles with file, PostgreSQL, or remote store configuration.
+Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`. `report` also accepts `--format csv`. `list`, `report`, `reconcile`, `resolve`, `sync`, and `serve` accept `--store-url`/`--store-token` or `PARABOLA_STORE_URL`/`PARABOLA_STORE_TOKEN` to use a remote store server instead of local directories. The Helm chart in [`deploy/helm/parabola`](deploy/helm/parabola/README.md) deploys these roles with file, PostgreSQL, or remote store configuration.
 
 Errors are printed to standard error in the chosen format: `error [<CODE>]: <message>` in `table` mode, and `{"error":{"code":"...","message":"...","context":{...}}}` in `json` (pretty-printed) and `ndjson` (single-line) modes.
 
@@ -709,6 +711,36 @@ Network configuration used internally:
 | Arc RPC | `https://rpc.mainnet.arc.io` (chain ID `5042`) | `https://rpc.testnet.arc.io` (chain ID `5042002`) |
 | Stellar Soroban RPC | `https://mainnet.sorobanrpc.com` | `https://soroban-testnet.stellar.org` |
 | Iris API | `https://iris-api.circle.com/v2/` | `https://iris-api-sandbox.circle.com/v2/` |
+
+### Settlement reports
+
+`buildSettlementReport(store, period, options)` from `@asctp/parabola/execution` summarizes the transfers created in a period. `parabola report` and `GET /reports/settlement` return the same report.
+
+```typescript
+import {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  settlementReportPeriod,
+} from "@asctp/parabola/execution";
+
+const period = settlementReportPeriod("2026-12-01", "2026-12-31", "Africa/Lagos");
+const report = await buildSettlementReport(store, period);
+const csv = formatSettlementReportCsv(report);
+```
+
+How each figure is defined:
+
+- **Period.** A transfer is in the period when its `createdAt` is at or after the start of day `from` and before the start of the day after `to`, both in `tz`. Days follow the zone's daylight saving rules, so a day can be 23 or 25 hours long.
+- **Phase.** Each transfer's phase now, when the report is built. A record does not keep its phase history, so a transfer that settled after the period ended counts as settled.
+- **Speed.** `transferMode` on the record, or `unknown` when it was never set, for example a transfer still `planned`.
+- **`amount`.** The sum of the records' `amount` in USDC. Arc amounts have 6 decimals and Stellar amounts 7, so sums are exact integers at 7 decimals, formatted without trailing zeros.
+- **`fee`.** The sum of the records' `fee`, the quoted fast transfer fee. It is `0` for standard transfers, and it is not the fee the attestation charged.
+- **`settled`, `failed`, `inFlight`.** Transfers now `minted`, now `failed`, and in any other phase.
+- **`successRatio`.** `settled / (settled + failed)`. Transfers still in flight are left out. `null` when none ended.
+- **`durationMs`.** Nearest-rank p50, p90 and p99 of the completion durations of settled transfers on the route. `null` when none settled.
+- **`inFlight`.** Every transfer in the period that is not `minted` or `failed`. One is `stuck` when it is `recoverable` or has not been updated for `stuckAfterMs` (default one hour).
+
+`groups` has one row per route, network, speed and phase. `routes` sums the groups of a route, network and speed, and `totals` sums all of them. The CSV has a header and one line per group, with the columns `from,to,network,speed,phase,count,amount,fee` in that order, so the totals equal the sum of its rows.
 
 ## Operational notes
 

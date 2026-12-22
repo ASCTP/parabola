@@ -200,6 +200,54 @@ export function createApiOpenApiDocument(
           },
         },
       },
+      "/reports/settlement": {
+        get: {
+          operationId: "getSettlementReport",
+          summary:
+            "Summarize transfers created in a period by route, network, speed and phase",
+          parameters: [
+            {
+              name: "from",
+              in: "query",
+              required: true,
+              description: "First day of the period, YYYY-MM-DD",
+              schema: { type: "string", format: "date" },
+            },
+            {
+              name: "to",
+              in: "query",
+              required: true,
+              description: "Last day of the period, inclusive, YYYY-MM-DD",
+              schema: { type: "string", format: "date" },
+            },
+            {
+              name: "tz",
+              in: "query",
+              required: false,
+              description: "IANA time zone the days are in. Defaults to UTC",
+              schema: { type: "string" },
+            },
+            {
+              name: "format",
+              in: "query",
+              required: false,
+              schema: { type: "string", enum: ["json", "csv"] },
+            },
+          ],
+          responses: {
+            "200": {
+              description:
+                "The settlement report as JSON, or its groups as CSV with the columns from,to,network,speed,phase,count,amount,fee",
+              content: {
+                "application/json": { schema: { type: "object" } },
+                "text/csv": { schema: { type: "string" } },
+              },
+            },
+            "400": ERROR_RESPONSE,
+            "401": ERROR_RESPONSE,
+          },
+        },
+      },
       "/transfers/{idempotencyKey}": {
         get: {
           operationId: "getTransfer",
