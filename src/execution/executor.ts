@@ -1,3 +1,4 @@
+import { mergeTransferCosts } from "../costs.js";
 import { randomUUID } from "node:crypto";
 import { TransferError } from "../errors.js";
 import type {
@@ -131,6 +132,9 @@ function applyProgress(
   if (progress.fee !== undefined) {
     record.fee = progress.fee;
   }
+  if (progress.costs !== undefined) {
+    record.costs = mergeTransferCosts(record.costs, progress.costs);
+  }
   record.updatedAt = Date.now();
 }
 
@@ -237,6 +241,7 @@ async function resumeTransfer(
     mintTxHash: completed.mintTxHash,
     fee: record.fee ?? "0",
     durationMs: Date.now() - record.createdAt,
+    ...(record.costs ? { costs: record.costs } : {}),
   };
   record.phase = "minted";
   record.attestationHash = completed.attestationHash;

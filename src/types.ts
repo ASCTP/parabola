@@ -1,3 +1,4 @@
+import type { TransferCosts } from "./costs.js";
 import type { WalletClient } from "viem";
 import type { Keypair } from "@stellar/stellar-sdk";
 import type { TransferMetadata } from "./execution/contracts.js";
@@ -141,6 +142,8 @@ export interface TransferResult {
   mintTxHash: string;
   fee: string;
   durationMs: number;
+  /** What the transfer actually paid, when the dependencies can read it. */
+  costs?: TransferCosts;
 }
 
 export type EstimatedDurationSource = "default" | "observed";
@@ -232,6 +235,7 @@ interface CompleteMintParamsBase {
 export interface CompleteMintResult {
   mintTxHash: string;
   attestationHash: string;
+  costs?: TransferCosts;
 }
 
 export interface ResolveBurnParams {

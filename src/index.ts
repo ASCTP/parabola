@@ -29,6 +29,20 @@ export type {
   ReattestResponse,
 } from "./iris/reattest.js";
 export { decodeCctpMessage } from "./utils/message.js";
+export {
+  arcNetworkFee,
+  type CostReader,
+  type EvmFeeReceipt,
+  mergeTransferCosts,
+  type NetworkFeeCost,
+  type NetworkFeeRequest,
+  protocolFeeFromMessage,
+  type ProtocolFeeCost,
+  recordTransferCostMetrics,
+  type StellarFeeReport,
+  stellarNetworkFee,
+  type TransferCosts,
+} from "./costs.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
 export {
   DestinationCallerMismatchError,

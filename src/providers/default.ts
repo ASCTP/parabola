@@ -3,6 +3,7 @@ import {
   burnUsdcOnArcWithStellarForward,
   getArcUsdcAllowance,
   getArcUsdcBalance,
+  readArcTransactionReceiptFee,
   receiveMessageOnArc,
 } from "../chains/arc.js";
 import {
@@ -12,7 +13,9 @@ import {
   getStellarUsdcAllowance,
   getStellarUsdcBalance,
   mintAndForwardOnStellar,
+  readStellarTransactionFee,
 } from "../chains/stellar.js";
+import { arcNetworkFee, type CostReader, stellarNetworkFee } from "../costs.js";
 import { ARC_DOMAIN, STELLAR_DOMAIN, stellarConfig } from "../constants.js";
 import {
   fetchFastTransferFeeBps,
@@ -243,8 +246,31 @@ const chainAdapters = new ChainAdapterRegistry([
   stellarChainAdapter,
 ]);
 
+/** Reads fees from the Arc receipt and from Stellar `getTransaction`. */
+export const rpcCostReader: CostReader = {
+  async networkFee(request) {
+    if (request.chain === "arc") {
+      const receipt = await readArcTransactionReceiptFee(
+        request.transactionHash,
+        request.network,
+        request.rpcUrl,
+      );
+      return arcNetworkFee(request.step, request.transactionHash, receipt);
+    }
+    const report = await readStellarTransactionFee(
+      request.transactionHash,
+      request.network,
+      request.rpcUrl,
+    );
+    return report
+      ? stellarNetworkFee(request.step, request.transactionHash, report)
+      : undefined;
+  },
+};
+
 export const defaultSettlementDependencies: SettlementDependencies = {
   chains: chainAdapters.toRecord(),
   attestations: irisAttestationAdapter,
   fees: irisFeeAdapter,
+  costs: rpcCostReader,
 };

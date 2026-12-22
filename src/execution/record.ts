@@ -124,6 +124,7 @@ export function resultFromRecord(
     fee: record.fee ?? "0",
     durationMs:
       record.durationMs ?? Math.max(0, record.updatedAt - record.createdAt),
+    ...(record.costs ? { costs: record.costs } : {}),
   };
 }
 
