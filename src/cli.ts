@@ -54,7 +54,7 @@ const DEFAULT_INTERVAL_MS = 15_000;
 const USAGE = `Usage: parabola <command> [options]
 
 Commands:
-  list       List stored transfer records
+  list       List stored transfer records (--tag, --metadata key=value, --search)
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
   simulate   Run pre-flight checks for a transfer without signing
@@ -134,13 +134,30 @@ Exit codes:
   6  Partial success (some tasks in a batch succeeded, others failed)
 `;
 
+type FlagValue = string | true | false | string[];
+
+function setFlag(
+  values: Map<string, FlagValue>,
+  name: string,
+  value: FlagValue,
+): void {
+  const existing = values.get(name);
+  if (existing === undefined) {
+    values.set(name, value);
+  } else if (Array.isArray(existing)) {
+    existing.push(value as string);
+  } else {
+    values.set(name, [existing as string, value as string]);
+  }
+}
+
 interface ParsedArgs {
-  values: Map<string, string | true | false>;
+  values: Map<string, FlagValue>;
   positionals: string[];
 }
 
 function parseArgs(argv: string[]): ParsedArgs {
-  const values = new Map<string, string | true | false>();
+  const values = new Map<string, FlagValue>();
   const positionals: string[] = [];
 
   for (let index = 0; index < argv.length; index += 1) {
@@ -163,12 +180,12 @@ function parseArgs(argv: string[]): ParsedArgs {
       continue;
     }
     if (inline !== undefined) {
-      values.set(name, inline);
+      setFlag(values, name, inline);
       continue;
     }
     const next = argv[index + 1];
     if (next !== undefined && !next.startsWith("--")) {
-      values.set(name, next);
+      setFlag(values, name, next);
       index += 1;
       continue;
     }
@@ -226,6 +243,20 @@ function stringFlag(
   return value;
 }
 
+function repeatedStringFlag(parsed: ParsedArgs, name: string): string[] {
+  const value = parsed.values.get(name);
+  if (value === undefined) {
+    return [];
+  }
+  const entries = Array.isArray(value) ? value : [value];
+  return entries.map((entry) => {
+    if (typeof entry !== "string" || entry.trim() === "") {
+      throw new Error(`Option --${name} requires a value`);
+    }
+    return entry;
+  });
+}
+
 function requiredStringFlag(parsed: ParsedArgs, name: string): string {
   const value = stringFlag(parsed, name);
   if (value === undefined) {
@@ -250,6 +281,11 @@ function booleanFlag(
   }
   if (value === false || value === "false") {
     return false;
+  }
+  if (Array.isArray(value)) {
+    throw new CliUsageError(`Option --${name} may only be given once`, {
+      option: name,
+    });
   }
   throw new CliUsageError(`Option --${name} must be true or false`, {
     option: name,
@@ -382,17 +418,42 @@ async function listCommand(
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, ["store-dir", "output", "json"]);
+  assertKnownFlags(parsed, [
+    "store-dir",
+    "output",
+    "json",
+    "tag",
+    "metadata",
+    "search",
+  ]);
   const store = new FileTransferStore(
     stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
   );
-  const records = await store.list();
+  const metadata: Record<string, string> = {};
+  for (const entry of repeatedStringFlag(parsed, "metadata")) {
+    const equals = entry.indexOf("=");
+    if (equals <= 0) {
+      throw new CliUsageError("Option --metadata must be key=value", {
+        option: "metadata",
+        value: entry,
+      });
+    }
+    metadata[entry.slice(0, equals)] = entry.slice(equals + 1);
+  }
+  const tags = repeatedStringFlag(parsed, "tag");
+  const search = stringFlag(parsed, "search");
+  const records = await store.list({
+    ...(Object.keys(metadata).length === 0 ? {} : { metadata }),
+    ...(tags.length === 0 ? {} : { tags }),
+    ...(search === undefined ? {} : { search }),
+  });
 
   const rendered = formatOutput(format, records, () => {
     if (records.length === 0) {
       return "No transfers.";
     }
-    const header = "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED";
+    const header =
+      "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED\tTAGS\tMETADATA";
     const rows = records.map((record) =>
       [
         record.idempotencyKey,
@@ -401,6 +462,10 @@ async function listCommand(
         record.amount,
         record.network,
         new Date(record.updatedAt).toISOString(),
+        (record.tags ?? []).join(","),
+        Object.entries(record.metadata ?? {})
+          .map(([key, value]) => `${key}=${value}`)
+          .join(","),
       ].join("\t"),
     );
     return [header, ...rows].join("\n");
