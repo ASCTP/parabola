@@ -98,11 +98,14 @@ export type { TransferWebhookEventOptions } from "./transfer-event.js";
 export { inboxWebhookEvent } from "./inbox-event.js";
 export type { InboxWebhookEventOptions } from "./inbox-event.js";
 export {
+  selectRoundRobinByEndpoint,
   WebhookDispatcher,
   webhookDeliveryId,
 } from "./dispatcher.js";
 export type {
+  WebhookAdaptiveBackoffOptions,
   WebhookDeliveryResult,
   WebhookDispatchResult,
   WebhookDispatcherOptions,
+  WebhookEndpointRateLimit,
 } from "./dispatcher.js";
