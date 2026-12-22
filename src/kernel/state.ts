@@ -1,6 +1,7 @@
 import { InvalidStateTransitionError } from "./errors.js";
 
 export type TransferPhase =
+  | "awaiting_approval"
   | "planned"
   | "burning"
   | "burned"
@@ -21,7 +22,11 @@ export type TransferEvent =
   | { type: "MINT_STARTED" }
   | { type: "MINT_CONFIRMED" }
   | { type: "DEFERRED" }
-  | { type: "RECOVERY_REQUIRED" };
+  | { type: "RECOVERY_REQUIRED" }
+  | { type: "APPROVAL_REQUESTED" }
+  | { type: "APPROVAL_GRANTED" }
+  | { type: "APPROVAL_REJECTED" }
+  | { type: "APPROVAL_EXPIRED" };
 
 export type TransferEventType = TransferEvent["type"];
 
@@ -29,7 +34,13 @@ const TRANSITIONS: Record<
   TransferPhase,
   Partial<Record<TransferEventType, TransferPhase>>
 > = {
+  awaiting_approval: {
+    APPROVAL_GRANTED: "planned",
+    APPROVAL_REJECTED: "failed",
+    APPROVAL_EXPIRED: "failed",
+  },
   planned: {
+    APPROVAL_REQUESTED: "awaiting_approval",
     BURN_STARTED: "burning",
     BURN_FAILED: "failed",
   },

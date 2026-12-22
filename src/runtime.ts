@@ -9,6 +9,8 @@ import {
   type ErrorReporter,
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
+import type { ScreeningOptions } from "./execution/screening.js";
+import type { SettlementMetrics } from "./observability.js";
 import {
   executeTransfer,
   type ExecuteTransferOptions,
@@ -79,6 +81,9 @@ export {
 
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  /** Applied to every `execute()` that does not pass its own. */
+  screening?: ScreeningOptions;
+  metrics?: SettlementMetrics;
   durationEstimator?: DurationEstimatorOptions;
   errorReporter?: ErrorReporter;
 }
@@ -147,7 +152,11 @@ export function createSettlementRuntime(
     },
     execute(params, executeOptions) {
       return capture("execute", executeOptions.idempotencyKey, () =>
-        executeTransfer(kernel, store, params, executeOptions),
+        executeTransfer(kernel, store, params, {
+          screening: options.screening,
+          metrics: options.metrics,
+          ...executeOptions,
+        }),
       );
     },
     reconcile(reconcileOptions) {

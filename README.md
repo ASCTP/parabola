@@ -401,6 +401,51 @@ The store server centralizes record access and lease claims, so every client obs
 
 The sync wrappers advance a cursor even when no candidates exist, so a transfer created after its burn block was scanned needs an explicit cursor reset or backfill.
 
+### Approvals
+
+Pass `approval` to hold large transfers until enough people agree. The hold happens before any chain call.
+
+```ts
+import {
+  approveTransfer,
+  TransferAwaitingApprovalError,
+} from "@asctp/parabola/execution";
+
+const options = {
+  idempotencyKey: "payout-42",
+  approval: { required: 2, minAmount: "10000", expiresInMs: 86_400_000 },
+  requestedBy: "alice@example.com",
+};
+try {
+  await runtime.execute(params, options);
+} catch (err) {
+  if (!(err instanceof TransferAwaitingApprovalError)) throw err;
+}
+
+await approveTransfer(store, "payout-42", { approver: "bob@example.com" });
+await approveTransfer(store, "payout-42", { approver: "carol@example.com" });
+await runtime.execute(params, options); // burns now
+```
+
+Approvers must be distinct and none can be the requester. One `rejectTransfer()` fails the transfer. Run `expireApprovals(store)` on a schedule to fail requests past `expiresInMs`. A retry or a decision on an expired request also fails it. Operators can use `parabola approvals list`, `parabola approvals approve <key> --approver <id>` and `parabola approvals reject <key> --approver <id> --reason <text>`.
+
+### Screening
+
+Pass `screening` to check every transfer with a sanctions or compliance provider before the burn. It runs last, after any approval hold, so the decision is fresh when funds move.
+
+```ts
+import { LocalListScreeningProvider } from "@asctp/parabola/providers";
+
+const runtime = createSettlementRuntime(store, {
+  screening: {
+    provider: new LocalListScreeningProvider({ deny: blockedAddresses }),
+    reviewApprovals: 1,
+  },
+});
+```
+
+A `deny` fails the transfer with `ScreeningDeniedError` and no chain call. A `review` holds it in `awaiting_approval` for `reviewApprovals` approvers. After approval, the next execute burns without screening again, unless the decision has expired. If the provider fails or takes longer than `timeoutMs` (default 10 seconds), the transfer does not start and throws `ScreeningUnavailableError`, so the same key can be retried. `failOpen: true` lets the transfer burn instead. It is unsafe and only for providers you can audit later, and the record carries `screening.failedOpen`. Providers receive the idempotency key, route, network, amount, recipient and source address, never signer material or metadata. Test your own provider with `assertScreeningProviderConforms()` from `@asctp/parabola/conformance`.
+
 ## Operations API and CLI
 
 The runtime ships with an HTTP server and a terminal client. Both use the same store and cursor contracts as the embedded runtime, so an operator can inspect and repair records without writing a second application.

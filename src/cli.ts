@@ -1,4 +1,9 @@
 import { createApiServer } from "./api.js";
+import {
+  approveTransfer,
+  listPendingApprovals,
+  rejectTransfer,
+} from "./execution/approvals.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
 import {
   CLI_EXIT_CODES,
@@ -95,6 +100,7 @@ Commands:
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
   token      Generate strong bearer tokens
+  approvals  List, approve, or reject transfers held for approval
 
 Common options:
   --store-dir <path>            Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -192,6 +198,12 @@ store migrate:
   --webhook-deliveries-dir <path> Optional webhook deliveries file store directory
   --backup-dir <path>             Optional base backup directory
   --json                          Print machine-readable JSON
+
+approvals list | approve <key> | reject <key>:
+  --approver <id>         Required for approve and reject. Must differ from the requester
+  --reason <text>         Reason recorded with the decision
+  The approver identity is what the operator passes. The API will check it against
+  an approver role once scoped tokens land.
 
 token generate:
   --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
@@ -1365,6 +1377,71 @@ async function storeCommand(
   return await runUntilSignal(server, io, format);
 }
 
+async function approvalsCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  const [action, key, ...extra] = parsed.positionals;
+  const usage = () =>
+    new CliUsageError(
+      "Usage: parabola approvals list | approve <key> --approver <id> | reject <key> --approver <id>",
+      { command: "approvals" },
+    );
+  if (action === "list") {
+    if (key !== undefined) {
+      throw usage();
+    }
+    assertKnownFlags(parsed, [...STORE_OPTIONS, "output", "json"]);
+    const { store } = openStores(parsed);
+    const pending = await listPendingApprovals(store);
+    write(
+      io,
+      formatOutput(format, pending, () =>
+        pending.length === 0
+          ? "no transfers awaiting approval"
+          : pending
+              .map((record) => {
+                const approval = record.approval;
+                const approved = (approval?.approvals ?? []).length;
+                return `${record.idempotencyKey}  ${record.amount} ${record.from}->${record.to}  ${approved}/${approval?.required ?? 0} approvals  requested by ${approval?.requestedBy ?? "unknown"}`;
+              })
+              .join("\n"),
+      ),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if ((action !== "approve" && action !== "reject") || !key || extra.length) {
+    throw usage();
+  }
+  assertKnownFlags(parsed, [
+    ...STORE_OPTIONS,
+    "approver",
+    "reason",
+    "output",
+    "json",
+  ]);
+  const input = {
+    approver: requiredStringFlag(parsed, "approver"),
+    reason: stringFlag(parsed, "reason"),
+  };
+  const { store } = openStores(parsed);
+  const record =
+    action === "approve"
+      ? await approveTransfer(store, key, input)
+      : await rejectTransfer(store, key, input);
+  write(
+    io,
+    formatOutput(
+      format,
+      record,
+      () =>
+        `${record.idempotencyKey}: ${record.phase} (${record.approval?.status})`,
+    ),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
 async function tokenCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -1458,6 +1535,10 @@ async function runCli(
     if (command === "token") {
       format = outputFormatFlag(parsed);
       return await tokenCommand(parsed, io, format);
+    }
+    if (command === "approvals") {
+      format = outputFormatFlag(parsed);
+      return await approvalsCommand(parsed, io, format);
     }
     if (command === "inbox") {
       format = outputFormatFlag(parsed);

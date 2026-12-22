@@ -32,6 +32,25 @@ export {
 } from "./file-store.js";
 export { MemoryTransferStore } from "./memory-store.js";
 export {
+  ScreeningDeniedError,
+  type ScreeningOptions,
+  ScreeningUnavailableError,
+  type TransferScreening,
+} from "./screening.js";
+export {
+  ApprovalError,
+  type ApprovalDecisionInput,
+  type ApprovalErrorReason,
+  type ApprovalRequirement,
+  approveTransfer,
+  expireApprovals,
+  listPendingApprovals,
+  rejectTransfer,
+  type TransferApproval,
+  type TransferApprovalState,
+  TransferAwaitingApprovalError,
+} from "./approvals.js";
+export {
   RemoteTransferStore,
   type RemoteTransferStoreOptions,
 } from "./remote-store.js";

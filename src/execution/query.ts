@@ -52,6 +52,7 @@ interface DecodedCursor {
 }
 
 const VALID_PHASES: ReadonlySet<string> = new Set<TransferPhase>([
+  "awaiting_approval",
   "planned",
   "burning",
   "burned",
@@ -59,6 +60,8 @@ const VALID_PHASES: ReadonlySet<string> = new Set<TransferPhase>([
   "attested",
   "minting",
   "minted",
+  "pending",
+  "recoverable",
   "failed",
 ]);
 

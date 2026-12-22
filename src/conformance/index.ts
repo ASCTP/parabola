@@ -36,3 +36,7 @@ export {
   stellarAdapterValidators,
   type ChainAdapterValidators,
 } from "./validators.js";
+export {
+  assertScreeningProviderConforms,
+  type ScreeningProviderConformanceOptions,
+} from "./screening.js";

@@ -22,7 +22,25 @@ import {
   TransferLeaseLostError,
   TransferPersistenceError,
 } from "./errors.js";
+import {
+  ApprovalError,
+  type ApprovalRequirement,
+  assertApprovalRequirement,
+  expireApprovalRequest,
+  isApprovalExpired,
+  needsApproval,
+  requestApproval,
+  TransferAwaitingApprovalError,
+} from "./approvals.js";
+import type { SettlementMetrics } from "../observability.js";
 import { validateTransferMetadataAndTags } from "./metadata.js";
+import {
+  ScreeningDeniedError,
+  type ScreeningOptions,
+  screeningStillValid,
+  screenRecord,
+  type TransferScreening,
+} from "./screening.js";
 import { resultFromRecord } from "./record.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
@@ -31,6 +49,20 @@ export interface ExecuteTransferOptions {
   idempotencyKey: string;
   owner?: string;
   leaseMs?: number;
+  /**
+   * Holds a new transfer in `awaiting_approval` instead of burning, and throws
+   * `TransferAwaitingApprovalError`. Once approved, execute the same key again to burn.
+   */
+  approval?: ApprovalRequirement;
+  /** Who asked for the transfer. They cannot approve it. */
+  requestedBy?: string;
+  /**
+   * Screens the transfer last, after any approval hold and before the burn. A `review`
+   * decision holds the transfer for `reviewApprovals` approvers.
+   */
+  screening?: ScreeningOptions;
+  /** Records screening decisions and provider failures. */
+  metrics?: SettlementMetrics;
 }
 
 export interface ExecuteTransferOutcome {
@@ -260,11 +292,134 @@ async function resumeTransfer(
   return { record, result };
 }
 
+async function runTransfer(
+  kernel: SettlementKernel,
+  store: TransferStore,
+  record: TransferRecord,
+  params: TransferParams,
+  owner: string,
+  leaseMs: number,
+): Promise<ExecuteTransferOutcome> {
+  record.phase = "burning";
+  record.updatedAt = Date.now();
+  try {
+    await store.put(record);
+  } catch (err) {
+    throw new TransferPersistenceError(
+      "Failed to persist transfer start",
+      record,
+      undefined,
+      { cause: err },
+    );
+  }
+
+  let result: TransferResult;
+  try {
+    result = await kernel.transfer(params, {
+      onProgress: progressWriter(store, record, owner, leaseMs),
+    });
+  } catch (err) {
+    rethrowProgressError(err, record);
+    if (err instanceof TransferError) {
+      record.phase = "recoverable";
+      record.burnTxHash = err.burnTxHash;
+      if (err.attestationHash !== undefined) {
+        record.attestationHash = err.attestationHash;
+      }
+      record.error = err.message;
+    } else {
+      record.phase = "failed";
+      record.error = err instanceof Error ? err.message : String(err);
+    }
+    record.updatedAt = Date.now();
+    await persistFailure(store, record);
+    throw err;
+  }
+
+  record.phase = result.status === "success" ? "minted" : "pending";
+  record.result = result;
+  record.burnTxHash = result.burnTxHash;
+  record.attestationHash = result.attestationHash || undefined;
+  record.mintTxHash = result.mintTxHash || undefined;
+  if (result.status === "success") {
+    record.durationMs = result.durationMs;
+  }
+  record.updatedAt = Date.now();
+  delete record.error;
+
+  try {
+    await store.put(record);
+  } catch (err) {
+    throw new TransferPersistenceError(
+      "Failed to persist completed transfer state",
+      record,
+      result,
+      { cause: err },
+    );
+  }
+
+  return { record, result };
+}
+
+async function screenBeforeBurn(
+  store: TransferStore,
+  record: TransferRecord,
+  options: ExecuteTransferOptions,
+): Promise<void> {
+  const screening = options.screening;
+  if (!screening || screeningStillValid(record, Date.now())) {
+    return;
+  }
+  let decision: TransferScreening;
+  try {
+    decision = await screenRecord(record, screening, options.metrics);
+  } catch (err) {
+    // A new record that failed closed decided nothing, so the key stays free to retry.
+    if (record.phase === "planned" && !record.approval) {
+      await store.delete(record.idempotencyKey).catch(() => undefined);
+    }
+    throw err;
+  }
+  record.screening = decision;
+  record.updatedAt = Date.now();
+  if (decision.decision === "deny") {
+    const denied = new ScreeningDeniedError(decision, record);
+    record.phase = "failed";
+    record.error = denied.message;
+    await persistFailure(store, record);
+    throw denied;
+  }
+  if (decision.decision === "review") {
+    requestApproval(
+      record,
+      {
+        required: screening.reviewApprovals ?? 1,
+        ...(screening.reviewExpiresInMs === undefined
+          ? {}
+          : { expiresInMs: screening.reviewExpiresInMs }),
+      },
+      options.requestedBy ?? record.approval?.requestedBy,
+    );
+    try {
+      await store.put(record);
+    } catch (err) {
+      throw new TransferPersistenceError(
+        "Failed to persist screening review",
+        record,
+        undefined,
+        { cause: err },
+      );
+    }
+    throw new TransferAwaitingApprovalError(record);
+  }
+}
+
 async function resolveClaimedRecord(
   kernel: SettlementKernel,
   store: TransferStore,
   record: TransferRecord,
   params: TransferParams,
+  options: ExecuteTransferOptions,
   owner: string,
   leaseMs: number,
 ): Promise<ExecuteTransferOutcome> {
@@ -275,6 +430,24 @@ async function resolveClaimedRecord(
   }
   if (isResumable(record)) {
     return resumeTransfer(kernel, store, record, params, owner, leaseMs);
+  }
+  if (record.phase === "awaiting_approval") {
+    const now = Date.now();
+    if (isApprovalExpired(record, now)) {
+      expireApprovalRequest(record, now);
+      await persistFailure(store, record);
+      throw new ApprovalError("expired", record.idempotencyKey, record);
+    }
+    throw new TransferAwaitingApprovalError(record);
+  }
+  // Approved and not yet burned: this retry is what moves the funds.
+  if (
+    record.phase === "planned" &&
+    record.approval?.status === "approved" &&
+    record.burnTxHash === undefined
+  ) {
+    await screenBeforeBurn(store, record, options);
+    return runTransfer(kernel, store, record, params, owner, leaseMs);
   }
   if (record.phase === "recoverable") {
     throw new TransferConflictError("recoverable", record);
@@ -299,6 +472,9 @@ export async function executeTransfer(
     params.metadata,
     params.tags,
   );
+  if (options.approval) {
+    assertApprovalRequirement(options.approval);
+  }
   const owner = options.owner ?? randomUUID();
   const leaseMs =
     options.leaseMs ??
@@ -336,6 +512,7 @@ export async function executeTransfer(
         store,
         claim.record,
         params,
+        options,
         owner,
         leaseMs,
       );
@@ -370,70 +547,29 @@ export async function executeTransfer(
         store,
         raced,
         params,
+        options,
         owner,
         leaseMs,
       );
     }
 
-    record.phase = "burning";
-    record.updatedAt = Date.now();
-    try {
-      await store.put(record);
-    } catch (err) {
-      throw new TransferPersistenceError(
-        "Failed to persist transfer start",
-        record,
-        undefined,
-        { cause: err },
-      );
-    }
-
-    let result: TransferResult;
-    try {
-      result = await kernel.transfer(params, {
-        onProgress: progressWriter(store, record, owner, leaseMs),
-      });
-    } catch (err) {
-      rethrowProgressError(err, record);
-      if (err instanceof TransferError) {
-        record.phase = "recoverable";
-        record.burnTxHash = err.burnTxHash;
-        if (err.attestationHash !== undefined) {
-          record.attestationHash = err.attestationHash;
-        }
-        record.error = err.message;
-      } else {
-        record.phase = "failed";
-        record.error = err instanceof Error ? err.message : String(err);
+    if (options.approval && needsApproval(options.approval, record.amount)) {
+      requestApproval(record, options.approval, options.requestedBy);
+      try {
+        await store.put(record);
+      } catch (err) {
+        throw new TransferPersistenceError(
+          "Failed to persist approval request",
+          record,
+          undefined,
+          { cause: err },
+        );
       }
-      record.updatedAt = Date.now();
-      await persistFailure(store, record);
-      throw err;
+      throw new TransferAwaitingApprovalError(record);
     }
 
-    record.phase = result.status === "success" ? "minted" : "pending";
-    record.result = result;
-    record.burnTxHash = result.burnTxHash;
-    record.attestationHash = result.attestationHash || undefined;
-    record.mintTxHash = result.mintTxHash || undefined;
-    if (result.status === "success") {
-      record.durationMs = result.durationMs;
-    }
-    record.updatedAt = Date.now();
-    delete record.error;
-
-    try {
-      await store.put(record);
-    } catch (err) {
-      throw new TransferPersistenceError(
-        "Failed to persist completed transfer state",
-        record,
-        result,
-        { cause: err },
-      );
-    }
-
-    return { record, result };
+    await screenBeforeBurn(store, record, options);
+    return await runTransfer(kernel, store, record, params, owner, leaseMs);
   } finally {
     await store.release(idempotencyKey, owner).catch(() => undefined);
   }

@@ -395,6 +395,21 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
+  parabola_screening_decisions_total: {
+    name: "parabola_screening_decisions_total",
+    kind: "counter",
+    unit: "{decision}",
+    description: "Total screening decisions, by provider and decision.",
+    labels: ["provider", "decision"],
+  },
+  parabola_screening_failures_total: {
+    name: "parabola_screening_failures_total",
+    kind: "counter",
+    unit: "{failure}",
+    description:
+      "Total screening provider failures, by provider and whether the transfer failed open or closed.",
+    labels: ["provider", "outcome"],
+  },
 };
 
 export interface OpenTelemetryMetricsOptions {

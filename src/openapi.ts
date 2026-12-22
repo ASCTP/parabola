@@ -24,6 +24,7 @@ const DEFAULT_TITLE = "Parabola Operations API";
 const DEFAULT_VERSION = "0.5.0";
 
 const TRANSFER_PHASES = [
+  "awaiting_approval",
   "planned",
   "burning",
   "burned",
@@ -44,6 +45,8 @@ const TRANSFER_WEBHOOK_EVENT_TYPES = [
   "transfer.pending",
   "transfer.recoverable",
   "transfer.failed",
+  "transfer.approval_requested",
+  "transfer.approved",
 ] as const;
 
 const ERROR_RESPONSE = {
