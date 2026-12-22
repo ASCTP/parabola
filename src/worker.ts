@@ -1,3 +1,7 @@
+import {
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import type { ArcSyncResult } from "./indexer/arc-sync.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import type { StellarSyncResult } from "./indexer/stellar-sync.js";
@@ -88,6 +92,7 @@ export interface IndexerWorkerOptions {
   random?: () => number;
   /** Optional clock override. Defaults to Date.now. */
   now?: () => number;
+  errorReporter?: ErrorReporter;
   onCycle?: (cycle: WorkerCycleResult) => void;
   onError?: (error: unknown, task: IndexerTaskName) => void;
 }
@@ -467,6 +472,10 @@ export function createIndexerWorker(
             { task: task.name },
           );
           recordSupervisorMetrics(state);
+          reportUnexpectedError(options.errorReporter, error, {
+            component: "worker",
+            phase: task.name,
+          });
           options.onError?.(error, task.name);
           return { task: task.name, ok: false, error };
         } finally {
