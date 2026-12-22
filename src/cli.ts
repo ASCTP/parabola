@@ -11,6 +11,11 @@ import {
   formatOutput,
 } from "./cli-format.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import {
+  migrateFileStoreDirectory,
+  type MigrateDirectoryResult,
+  type VersionedRecordKind,
+} from "./execution/schema-version.js";
 import { MemoryTransferStore } from "./execution/memory-store.js";
 import { FileIndexerCursorStore } from "./indexer/cursor.js";
 import type {
@@ -121,11 +126,19 @@ serve:
   --indexer-max-staleness <secs>   Max seconds since cursor update before degraded (default: 300)
 
 store:
-  --store-dir <path>      Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --host <name>           Bind address (default: 127.0.0.1)
-  --port <n>              Bind port (default: 8788)
-  --token <value>         Bearer token, or set PARABOLA_STORE_TOKEN
+  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --host <name>                   Bind address (default: 127.0.0.1)
+  --port <n>                      Bind port (default: 8788)
+  --token <value>                 Bearer token, or set PARABOLA_STORE_TOKEN
+
+store migrate:
+  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --webhook-endpoints-dir <path>  Optional webhook endpoints file store directory
+  --webhook-deliveries-dir <path> Optional webhook deliveries file store directory
+  --backup-dir <path>             Optional base backup directory
+  --json                          Print machine-readable JSON
 
 token generate:
   --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
@@ -916,6 +929,63 @@ async function serveCommand(
   return await runUntilSignal(api, io, format);
 }
 
+async function storeMigrateCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [
+    "store-dir",
+    "cursor-dir",
+    "webhook-endpoints-dir",
+    "webhook-deliveries-dir",
+    "backup-dir",
+    "output",
+    "json",
+  ]);
+
+  const backupBase = stringFlag(parsed, "backup-dir");
+  const targets: Array<{ kind: VersionedRecordKind; directory: string }> = [
+    {
+      kind: "transfer",
+      directory: stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    },
+    {
+      kind: "cursor",
+      directory: stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
+    },
+  ];
+  const endpointsDir = stringFlag(parsed, "webhook-endpoints-dir");
+  if (endpointsDir) {
+    targets.push({ kind: "webhookEndpoint", directory: endpointsDir });
+  }
+  const deliveriesDir = stringFlag(parsed, "webhook-deliveries-dir");
+  if (deliveriesDir) {
+    targets.push({ kind: "webhookDelivery", directory: deliveriesDir });
+  }
+
+  const results: MigrateDirectoryResult[] = [];
+  for (const target of targets) {
+    const result = await migrateFileStoreDirectory({
+      directory: target.directory,
+      kind: target.kind,
+      backupDir: backupBase ? `${backupBase}/${target.kind}` : undefined,
+    });
+    results.push(result);
+  }
+
+  const rendered = formatOutput(format, { results }, () =>
+    results
+      .map((result) => {
+        const backup = result.backupDir ? ` (backup: ${result.backupDir})` : "";
+        return `${result.kind} (${result.directory}): migrated=${result.migratedFiles}, alreadyCurrent=${result.alreadyCurrentFiles}, total=${result.totalFiles}${backup}`;
+      })
+      .join("\n"),
+  );
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
+}
+
 async function storeCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -1038,6 +1108,13 @@ async function runCli(
     if (command === "token") {
       format = outputFormatFlag(parsed);
       return await tokenCommand(parsed, io, format);
+    }
+    if (command === "store" && parsed.positionals[0] === "migrate") {
+      if (parsed.positionals.length > 1) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+      }
+      format = outputFormatFlag(parsed);
+      return await storeMigrateCommand(parsed, io, format);
     }
     if (parsed.positionals.length > 0) {
       throw new CliUsageError(`Unexpected argument: ${parsed.positionals[0]}`, {

@@ -20,6 +20,10 @@ describe("package subpath exports", () => {
     expect(execution.FileTransferStore).toBeTypeOf("function");
     expect(execution.RemoteTransferStore).toBeTypeOf("function");
     expect(execution.RemoteStoreError).toBeTypeOf("function");
+    expect(execution.SchemaMigrationRegistry).toBeTypeOf("function");
+    expect(execution.UnsupportedSchemaVersionError).toBeTypeOf("function");
+    expect(execution.migrateFileStoreDirectory).toBeTypeOf("function");
+    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(2);
   });
 
   it("exposes the indexer surface", () => {

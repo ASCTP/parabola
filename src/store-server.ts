@@ -19,6 +19,12 @@ import {
 import { validateTransferMetadataAndTags } from "./execution/metadata.js";
 import { parseTransferListQuery } from "./execution/record.js";
 import {
+  cursorSchemaRegistry,
+  InvalidSchemaVersionError,
+  transferSchemaRegistry,
+  UnsupportedSchemaVersionError,
+} from "./execution/schema-version.js";
+import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   readJson,
@@ -99,10 +105,14 @@ function statusFor(error: unknown): number {
   ) {
     return 409;
   }
+  if (error instanceof UnsupportedSchemaVersionError) {
+    return 422;
+  }
   if (
     error instanceof InvalidIdempotencyKeyError ||
     error instanceof InvalidTransferMetadataError ||
     error instanceof InvalidIndexerCursorError ||
+    error instanceof InvalidSchemaVersionError ||
     error instanceof RangeError
   ) {
     return 400;
@@ -170,22 +180,29 @@ function requireTransferRecord(body: Record<string, unknown>): TransferRecord {
     body.metadata,
     body.tags,
   );
-  return {
+  const upgraded = transferSchemaRegistry.upgrade({
     ...body,
     ...(metadata === undefined ? {} : { metadata }),
     ...(tags === undefined ? {} : { tags }),
     idempotencyKey,
     createdAt,
     updatedAt,
-  } as TransferRecord;
+  });
+  return upgraded.record as TransferRecord;
 }
 
 function requireCursor(body: Record<string, unknown>): IndexerCursor {
+  const upgraded = cursorSchemaRegistry.upgrade(body);
+  const record = upgraded.record as Record<string, unknown>;
   return {
-    stream: requiredString(body, "stream"),
-    blockNumber: requiredBigInt(body, "blockNumber"),
-    blockHash: requiredString(body, "blockHash") as IndexerCursor["blockHash"],
-    updatedAt: requiredNumber(body, "updatedAt"),
+    schemaVersion: record.schemaVersion as number,
+    stream: requiredString(record, "stream"),
+    blockNumber: requiredBigInt(record, "blockNumber"),
+    blockHash: requiredString(
+      record,
+      "blockHash",
+    ) as IndexerCursor["blockHash"],
+    updatedAt: requiredNumber(record, "updatedAt"),
   };
 }
 
