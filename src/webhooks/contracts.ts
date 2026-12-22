@@ -18,6 +18,7 @@ export interface WebhookEndpoint {
   transport?: string;
   events?: readonly string[];
   enabled?: boolean;
+  topic?: string;
   queueUrl?: string;
   signingKeyId?: string;
 }
@@ -28,6 +29,19 @@ export interface WebhookEvent<T = unknown> {
   createdAt: number;
   data: T;
   traceContext?: TraceContext;
+}
+
+export type WebhookDeliveryAttemptOutcome = "delivered" | "retry" | "failed";
+
+export interface WebhookDeliveryAttempt {
+  attempt: number;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+  outcome: WebhookDeliveryAttemptOutcome;
+  responseStatus?: number;
+  responseBody?: string;
+  error?: string;
 }
 
 export interface WebhookDelivery {
@@ -46,6 +60,7 @@ export interface WebhookDelivery {
   deliveredAt?: number;
   responseStatus?: number;
   lastError?: string;
+  attemptLog?: WebhookDeliveryAttempt[];
   traceContext?: TraceContext;
   event: WebhookEvent;
 }
@@ -72,6 +87,7 @@ export interface WebhookHttpResponse {
   status: number;
   ok: boolean;
   headers: { get(name: string): string | null };
+  text?: () => Promise<string>;
 }
 
 export interface WebhookHttpRequest {
@@ -101,6 +117,7 @@ export interface WebhookTransportResult {
   ok: boolean;
   retryable?: boolean;
   statusCode?: number;
+  responseBody?: string;
   error?: string;
   retryDelayMs?: number;
   metadata?: Record<string, string>;
