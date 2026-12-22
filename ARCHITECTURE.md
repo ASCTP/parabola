@@ -45,20 +45,30 @@ This rule is what makes the kernel testable with fake providers and lets the exe
 ## Transfer state machine
 
 - planned -> burning on BURN_STARTED.
+- planned -> burned on BURN_CONFIRMED, when the reconciler observes a burn.
+- planned -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - planned -> failed on BURN_FAILED.
 - burning -> burned on BURN_CONFIRMED.
+- burning -> recoverable on RECOVERY_REQUIRED, when a burn submission times out after a burn hash is known.
+- burning -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - burning -> failed on BURN_FAILED.
 - burned -> attesting on ATTESTATION_STARTED.
 - burned -> recoverable on RECOVERY_REQUIRED.
+- burned -> minted on MINT_CONFIRMED, when the reconciler or a mint indexer observes a mint.
 - attesting -> attested on ATTESTATION_READY.
 - attesting -> recoverable on RECOVERY_REQUIRED.
+- attesting -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - attested -> minting on MINT_STARTED.
 - attested -> pending on DEFERRED.
 - attested -> recoverable on RECOVERY_REQUIRED.
+- attested -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - minting -> minted on MINT_CONFIRMED.
 - minting -> recoverable on RECOVERY_REQUIRED.
+- pending -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
+- recoverable -> attesting on ATTESTATION_STARTED, when a resume re-attests the burn.
+- recoverable -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 
-`minted`, `pending`, `recoverable`, and `failed` are terminal. An invalid transition throws `InvalidStateTransitionError` with the phase and event.
+`minted` and `failed` are terminal. `pending` and `recoverable` accept only the edges listed above, which the reconciler and the resume path use. An invalid transition throws `InvalidStateTransitionError` with the phase and event.
 
 `recoverable` means the source-chain burn exists but the transfer did not finish. The executor persists this phase and the recovery hashes.
 
@@ -80,7 +90,7 @@ The file store serializes claim operations with a short-lived lock directory and
 
 A record left in `burning` without a burn hash is indeterminate because the burn may have landed. A record left in `minting` is indeterminate because the mint may have landed. Neither is resumed automatically.
 
-`reconcileTransfer` applies externally observed evidence to those records under the same lease discipline as the executor. Burn evidence promotes `planned` or `burning` to `burned`. Mint evidence promotes any non-terminal, non-failed record that has a burn hash to `minted` and reconstructs the result. Evidence that contradicts a stored hash raises `TransferEvidenceError`, and `failed` records remain terminal. The reconciler does not scan chains or read Iris.
+`reconcileTransfer` applies externally observed evidence to those records under the same lease discipline as the executor. Burn evidence promotes `planned` or `burning` to `burned`. Mint evidence promotes any record that has a burn hash to `minted` and reconstructs the result, except `failed` records, which remain terminal. Evidence that contradicts a stored hash raises `TransferEvidenceError`, and `failed` records remain terminal. The reconciler does not scan chains or read Iris.
 
 ## Chain event indexing
 
