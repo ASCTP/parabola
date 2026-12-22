@@ -1,11 +1,10 @@
-import {
-  createServer,
-  type IncomingMessage,
-  type Server,
-  type ServerResponse,
-} from "node:http";
+import { setTimeout as delay } from "node:timers/promises";
 import { afterEach, describe, expect, it } from "vitest";
-import type { TransferRecord } from "../../src/execution/contracts.js";
+import type {
+  TransferRecord,
+  TransferRecordChange,
+  TransferStore,
+} from "../../src/execution/contracts.js";
 import { MemoryTransferStore } from "../../src/execution/memory-store.js";
 import { RemoteTransferStore } from "../../src/execution/remote-store.js";
 import type { IndexerCursor } from "../../src/indexer/cursor.js";
@@ -47,6 +46,7 @@ function record(
   overrides: Partial<TransferRecord> = {},
 ): TransferRecord {
   return {
+    schemaVersion: 2,
     idempotencyKey,
     phase: "planned",
     from: "arc",
@@ -65,6 +65,7 @@ function cursor(
   overrides: Partial<IndexerCursor> = {},
 ): IndexerCursor {
   return {
+    schemaVersion: 1,
     stream,
     blockNumber: 42n,
     blockHash: `0x${"11".repeat(32)}`,
@@ -180,11 +181,13 @@ describe("remote transfer store", () => {
   });
 
   it("requires a bearer token when configured", async () => {
-    const { url } = await start({ token: "secret" });
+    const { url } = await start({
+      token: "test-store-bearer-token-at-least-32-chars",
+    });
     const anonymous = new RemoteTransferStore({ url });
     const authenticated = new RemoteTransferStore({
       url,
-      token: "secret",
+      token: "test-store-bearer-token-at-least-32-chars",
     });
 
     await expect(anonymous.get("order-1")).rejects.toMatchObject({
@@ -228,6 +231,38 @@ describe("remote transfer store", () => {
       body: "{}",
     });
     expect(wrongType.status).toBe(415);
+  });
+
+  it("filters records across the store server", async () => {
+    const { url } = await start();
+    const store = new RemoteTransferStore({ url });
+    await store.create(
+      record("order-1", {
+        metadata: { order_id: "order-123", customer: "acme" },
+        tags: ["payroll", "eu-west"],
+      }),
+    );
+    await store.create(
+      record("order-2", {
+        metadata: { order_id: "order-456" },
+        tags: ["payroll"],
+      }),
+    );
+    await store.create(record("order-3"));
+
+    await expect(
+      store.list({ metadata: { customer: "acme" } }),
+    ).resolves.toMatchObject([{ idempotencyKey: "order-1" }]);
+    await expect(
+      store.list({ tags: ["payroll", "eu-west"] }),
+    ).resolves.toMatchObject([{ idempotencyKey: "order-1" }]);
+    await expect(store.list({ search: "ORDER-456" })).resolves.toMatchObject([
+      { idempotencyKey: "order-2" },
+    ]);
+    await expect(store.list({ search: "eu-west" })).resolves.toMatchObject([
+      { idempotencyKey: "order-1" },
+    ]);
+    await expect(store.list()).resolves.toHaveLength(3);
   });
 
   it("records request metrics", async () => {
@@ -296,7 +331,9 @@ describe("remote indexer cursor store", () => {
 
 describe("store server routes", () => {
   it("serves health without authentication", async () => {
-    const { url } = await start({ token: "secret" });
+    const { url } = await start({
+      token: "test-store-bearer-token-at-least-32-chars",
+    });
     const response = await fetch(`${url}/health`);
 
     expect(response.status).toBe(200);
@@ -317,6 +354,192 @@ describe("store server routes", () => {
     });
 
     expect(response.status).toBe(405);
+  });
+
+  it("returns 405 for POST /events and rejects invalid eventKeepaliveMs", async () => {
+    const { url } = await start();
+    const response = await fetch(`${url}/events`, { method: "POST" });
+    expect(response.status).toBe(405);
+    expect(() =>
+      createStoreServer({
+        transferStore: new MemoryTransferStore(),
+        eventKeepaliveMs: 0,
+      }),
+    ).toThrow(RangeError);
+    expect(() => new RemoteTransferStore({ url, reconnectDelayMs: 0 })).toThrow(
+      RangeError,
+    );
+  });
+
+  it("streams transfer changes from the store server to remote subscribers", async () => {
+    let streamConnected = false;
+    const { url } = await start({
+      token: "test-store-bearer-token-at-least-32-chars",
+      eventKeepaliveMs: 40,
+      onRequest: (event) => {
+        if (event.route === "/events" && event.status === 200) {
+          streamConnected = true;
+        }
+      },
+    });
+    const subscriber = new RemoteTransferStore({
+      url,
+      token: "test-store-bearer-token-at-least-32-chars",
+      reconnectDelayMs: 20,
+    });
+    const writer = new RemoteTransferStore({
+      url,
+      token: "test-store-bearer-token-at-least-32-chars",
+    });
+    const changes: TransferRecordChange[] = [];
+
+    const unsubscribe = subscriber.subscribe((change) => {
+      changes.push(change);
+    });
+    const throwingUnsub = subscriber.subscribe(() => {
+      throw new Error("listener error");
+    });
+
+    try {
+      const connectDeadline = Date.now() + 2_000;
+      while (!streamConnected && Date.now() < connectDeadline) {
+        await delay(15);
+      }
+      expect(streamConnected).toBe(true);
+      await writer.create(record("order-stream", { phase: "planned" }));
+      await writer.put(record("order-stream", { phase: "burning" }));
+      await writer.put(record("order-stream", { phase: "minted" }));
+
+      const deadline = Date.now() + 2_000;
+      while (changes.length < 3 && Date.now() < deadline) {
+        await delay(20);
+      }
+
+      expect(changes.map((entry) => entry.record.phase)).toEqual([
+        "planned",
+        "burning",
+        "minted",
+      ]);
+      expect(changes.map((entry) => entry.previousPhase)).toEqual([
+        undefined,
+        "planned",
+        "burning",
+      ]);
+    } finally {
+      throwingUnsub();
+      unsubscribe();
+      unsubscribe();
+    }
+  });
+
+  it("notifies remote subscribers when the wrapped store has no subscribe hook", async () => {
+    const backing = new MemoryTransferStore();
+    const storeWithoutSubscribe: TransferStore = {
+      get: (key) => backing.get(key),
+      list: () => backing.list(),
+      create: (rec) => backing.create(rec),
+      put: (rec) => backing.put(rec),
+      delete: (key) => backing.delete(key),
+      claim: (key, owner, leaseMs) => backing.claim(key, owner, leaseMs),
+      renew: (key, owner, leaseMs) => backing.renew(key, owner, leaseMs),
+      release: (key, owner) => backing.release(key, owner),
+    };
+    let streamConnected = false;
+    const { url } = await start({
+      transferStore: storeWithoutSubscribe,
+      onRequest: (event) => {
+        if (event.route === "/events" && event.status === 200) {
+          streamConnected = true;
+        }
+      },
+    });
+    const subscriber = new RemoteTransferStore({ url, reconnectDelayMs: 20 });
+    const writer = new RemoteTransferStore({ url });
+    const changes: TransferRecordChange[] = [];
+    const unsubscribe = subscriber.subscribe((change) => {
+      changes.push(change);
+    });
+
+    try {
+      const connectDeadline = Date.now() + 2_000;
+      while (!streamConnected && Date.now() < connectDeadline) {
+        await delay(15);
+      }
+      expect(streamConnected).toBe(true);
+      await writer.create(record("fallback-1", { phase: "planned" }));
+      await writer.put(record("fallback-1", { phase: "burned" }));
+
+      const deadline = Date.now() + 2_000;
+      while (changes.length < 2 && Date.now() < deadline) {
+        await delay(20);
+      }
+
+      expect(changes).toMatchObject([
+        {
+          previousPhase: undefined,
+          record: { idempotencyKey: "fallback-1", phase: "planned" },
+        },
+        {
+          previousPhase: "planned",
+          record: { idempotencyKey: "fallback-1", phase: "burned" },
+        },
+      ]);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it("reconnects its remote event stream after a transient failure", async () => {
+    let attempts = 0;
+    const encoder = new TextEncoder();
+    const fakeFetch: typeof fetch = async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        return new Response("unavailable", { status: 503 });
+      }
+      const change: TransferRecordChange = {
+        previousPhase: "planned",
+        record: record("reconnected-1", { phase: "burning" }),
+      };
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            encoder.encode(
+              `: connected\n\ndata: ${JSON.stringify(change)}\n\n`,
+            ),
+          );
+          controller.close();
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "text/event-stream" },
+      });
+    };
+
+    const store = new RemoteTransferStore({
+      url: "http://127.0.0.1:9999",
+      fetch: fakeFetch,
+      reconnectDelayMs: 15,
+    });
+    const changes: TransferRecordChange[] = [];
+    const unsubscribe = store.subscribe((change) => {
+      changes.push(change);
+    });
+
+    try {
+      const deadline = Date.now() + 2_000;
+      while (changes.length < 1 && Date.now() < deadline) {
+        await delay(15);
+      }
+      expect(attempts).toBeGreaterThanOrEqual(2);
+      expect(changes[0]).toMatchObject({
+        previousPhase: "planned",
+        record: { idempotencyKey: "reconnected-1", phase: "burning" },
+      });
+    } finally {
+      unsubscribe();
+    }
   });
 });
 

@@ -11,12 +11,14 @@ import { toRawAmount } from "../utils/amount.js";
 import { evmAddressToBytes32 } from "../utils/encoding.js";
 import type { IndexerSummary, StellarBurnIndexOptions } from "./contracts.js";
 import { InvalidLedgerRangeError } from "./errors.js";
+import { recordInboxOutcomes } from "./inbox.js";
 import { readStellarEvents } from "./stellar-events.js";
 
 const EVENT_NAME = "deposit_for_burn";
 
 interface StellarBurnLog {
   transactionHash: string;
+  ledger: number;
   burnToken: string;
   amount: bigint;
   depositor: string;
@@ -78,6 +80,7 @@ function decodeBurn(event: rpc.Api.EventResponse): StellarBurnLog | undefined {
 
   return {
     transactionHash: event.txHash,
+    ledger: event.ledger,
     burnToken,
     amount,
     depositor,
@@ -147,14 +150,29 @@ export async function indexStellarBurns(
     busy: [],
   };
 
-  const candidates = (await store.list()).filter((record) =>
+  const allRecords = await store.list();
+  const candidates = allRecords.filter((record) =>
     isStellarBurnCandidate(record, options.network),
   );
-  if (candidates.length === 0) {
+  if (candidates.length === 0 && !options.inboxStore) {
     return summary;
   }
 
   const burns = await readStellarBurns(options);
+  const matchedTxHashes = new Set<string>();
+  const ambiguousTxHashes = new Set<string>();
+  const knownTxHashes = new Set<string>(
+    allRecords
+      .filter(
+        (record) =>
+          record.from === "stellar" &&
+          record.to === "arc" &&
+          record.network === options.network &&
+          record.burnTxHash !== undefined,
+      )
+      .map((record) => (record.burnTxHash as string).toLowerCase()),
+  );
+
   for (const record of candidates) {
     if (!record.sourceAddress) {
       summary.skipped.push(record.idempotencyKey);
@@ -169,6 +187,9 @@ export async function indexStellarBurns(
     }
     if (matches.length > 1) {
       summary.ambiguous.push(record.idempotencyKey);
+      for (const match of matches) {
+        ambiguousTxHashes.add(match.transactionHash.toLowerCase());
+      }
       continue;
     }
 
@@ -184,16 +205,45 @@ export async function indexStellarBurns(
         evidence: { burnTxHash: match.transactionHash },
       });
       summary.reconciled.push(outcome);
+      matchedTxHashes.add(match.transactionHash.toLowerCase());
     } catch (err) {
       if (
         err instanceof TransferConflictError &&
         err.reason === "in_progress"
       ) {
         summary.busy.push(record.idempotencyKey);
+        matchedTxHashes.add(match.transactionHash.toLowerCase());
         continue;
       }
       throw err;
     }
+  }
+
+  if (options.inboxStore) {
+    await recordInboxOutcomes({
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
+      chain: "stellar",
+      kind: "burn",
+      network: options.network,
+      observed: burns.map((burn) => ({
+        transactionHash: burn.transactionHash,
+        position: BigInt(burn.ledger),
+        event: {
+          chain: "stellar",
+          kind: "burn",
+          burnToken: burn.burnToken,
+          amount: burn.amount,
+          depositor: burn.depositor,
+          mintRecipient: burn.mintRecipient,
+          destinationDomain: burn.destinationDomain,
+          hookData: burn.hookData,
+        },
+      })),
+      matchedTxHashes,
+      ambiguousTxHashes,
+      knownTxHashes,
+    });
   }
 
   return summary;

@@ -356,160 +356,17 @@ export class RemoteStoreClient {
     }
   }
 
-  private async parseResponse(
-    response: Response,
-  ): Promise<RemoteStoreResponse> {
-    const text = await response.text();
-    let parsed: unknown;
-    if (text !== "") {
-      try {
-        parsed = JSON.parse(text);
-      } catch {
-        throw new RemoteStoreError(
-          response.status,
-          "Remote store returned invalid JSON",
-        );
-      }
+  async openEventStream(path: string, signal: AbortSignal): Promise<Response> {
+    const headers: Record<string, string> = {
+      accept: "text/event-stream",
+    };
+    if (this.token !== undefined) {
+      headers.authorization = `Bearer ${this.token}`;
     }
-    return { status: response.status, body: parsed };
-  }
-
-  private assertAvailable(): void {
-    if (this.breakerState === "open") {
-      const elapsed = this.nowFn() - this.openedAt;
-      if (elapsed < this.resetTimeoutMs) {
-        throw new StoreUnavailableError(
-          "Remote store circuit breaker is open",
-          {
-            state: "open",
-            retryAfterMs: Math.max(0, this.resetTimeoutMs - elapsed),
-          },
-        );
-      }
-      return;
-    }
-    if (this.breakerState === "half_open" && this.halfOpenInFlight) {
-      throw new StoreUnavailableError(
-        "Remote store circuit breaker is half-open",
-        {
-          state: "half_open",
-          retryAfterMs: 0,
-        },
-      );
-    }
-  }
-
-  private enterAttempt(): void {
-    if (this.breakerState === "open") {
-      const elapsed = this.nowFn() - this.openedAt;
-      if (elapsed < this.resetTimeoutMs) {
-        throw new StoreUnavailableError(
-          "Remote store circuit breaker is open",
-          {
-            state: "open",
-            retryAfterMs: Math.max(0, this.resetTimeoutMs - elapsed),
-          },
-        );
-      }
-      this.transitionBreaker("half_open");
-      this.halfOpenSuccesses = 0;
-      this.halfOpenInFlight = true;
-      return;
-    }
-    if (this.breakerState === "half_open") {
-      if (this.halfOpenInFlight) {
-        throw new StoreUnavailableError(
-          "Remote store circuit breaker is half-open",
-          {
-            state: "half_open",
-            retryAfterMs: 0,
-          },
-        );
-      }
-      this.halfOpenInFlight = true;
-    }
-  }
-
-  private recordSuccess(): void {
-    if (this.breakerState === "half_open") {
-      this.halfOpenInFlight = false;
-      this.halfOpenSuccesses += 1;
-      if (this.halfOpenSuccesses >= this.halfOpenSuccessThreshold) {
-        this.consecutiveFailures = 0;
-        this.halfOpenSuccesses = 0;
-        this.transitionBreaker("closed");
-      }
-      return;
-    }
-    this.consecutiveFailures = 0;
-  }
-
-  private recordFailure(): void {
-    if (this.breakerState === "half_open") {
-      this.halfOpenInFlight = false;
-      this.halfOpenSuccesses = 0;
-      this.openedAt = this.nowFn();
-      this.transitionBreaker("open");
-      return;
-    }
-    this.consecutiveFailures += 1;
-    if (this.consecutiveFailures >= this.failureThreshold) {
-      this.openedAt = this.nowFn();
-      this.transitionBreaker("open");
-    }
-  }
-
-  private canRetry(): boolean {
-    return this.breakerState === "closed";
-  }
-
-  private transitionBreaker(next: CircuitBreakerState): void {
-    const previous = this.breakerState;
-    if (previous === next) {
-      return;
-    }
-    this.breakerState = next;
-    this.metrics?.counter(
-      "parabola_store_client_circuit_breaker_transitions_total",
-      1,
-      { from: previous, to: next },
-    );
-    this.metrics?.gauge(
-      "parabola_store_client_circuit_breaker_state",
-      BREAKER_STATE_VALUE[next],
-    );
-  }
-
-  private computeRetryDelay(attempt: number): number {
-    const exponential = Math.min(
-      this.maxDelayMs,
-      this.baseDelayMs * 2 ** (attempt - 1),
-    );
-    if (this.jitter === 0 || exponential === 0) {
-      return exponential;
-    }
-    const min = exponential * (1 - this.jitter);
-    return Math.round(min + this.randomFn() * (exponential - min));
-  }
-
-  private acquireSlot(): Promise<void> {
-    if (this.inFlight < this.maxInFlight) {
-      this.inFlight += 1;
-      return Promise.resolve();
-    }
-    return new Promise((resolve) => {
-      this.waitQueue.push(() => {
-        this.inFlight += 1;
-        resolve();
-      });
+    return this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: "GET",
+      headers,
+      signal,
     });
-  }
-
-  private releaseSlot(): void {
-    this.inFlight -= 1;
-    const next = this.waitQueue.shift();
-    if (next) {
-      next();
-    }
   }
 }

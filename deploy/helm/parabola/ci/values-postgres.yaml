@@ -1,0 +1,33 @@
+image:
+  repository: parabola
+  tag: ci
+  pullPolicy: IfNotPresent
+
+store:
+  file:
+    enabled: false
+  postgres:
+    enabled: true
+    existingSecret: parabola-postgres
+    urlKey: database-url
+  remote:
+    enabled: false
+
+api:
+  auth:
+    existingSecret: parabola-api-token
+    tokenKey: token
+
+worker:
+  arc:
+    enabled: true
+    startBlock: 1000000
+    confirmations: 12
+  stellar:
+    enabled: true
+    startLedger: 500000
+
+storeServer:
+  auth:
+    existingSecret: parabola-store-token
+    tokenKey: token
