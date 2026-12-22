@@ -14,10 +14,7 @@ import {
   reportUnexpectedError,
   type ErrorReporter,
 } from "./error-reporting.js";
-import {
-  parseTransferRequest,
-  queryTransferStore,
-} from "./execution/query.js";
+import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,

@@ -10,10 +10,7 @@ import {
   type ErrorReporter,
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
-import {
-  parseTransferRequest,
-  queryTransferStore,
-} from "./execution/query.js";
+import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
