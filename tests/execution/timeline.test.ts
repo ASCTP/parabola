@@ -11,6 +11,7 @@ import type {
   TransferRecord,
   TransferStore,
 } from "../../src/execution/contracts.js";
+import { TransferLeaseLostError } from "../../src/execution/errors.js";
 import { executeTransfer } from "../../src/execution/executor.js";
 import { FileTransferStore } from "../../src/execution/file-store.js";
 import { MemoryTransferStore } from "../../src/execution/memory-store.js";
@@ -26,6 +27,8 @@ import { MemoryIndexerCursorStore } from "../../src/indexer/cursor.js";
 import { indexStellarBurns } from "../../src/indexer/stellar-burns.js";
 import { indexStellarMints } from "../../src/indexer/stellar-mints.js";
 import type { SettlementKernel } from "../../src/kernel/contracts.js";
+import { TransferProgressError } from "../../src/kernel/errors.js";
+import type { TransferPhase } from "../../src/kernel/state.js";
 import type { TransferParams } from "../../src/types.js";
 import { toRawAmount } from "../../src/utils/amount.js";
 import { evmAddressToBytes32 } from "../../src/utils/encoding.js";
@@ -77,6 +80,38 @@ function legacyRecord(overrides: Partial<TransferRecord> = {}): TransferRecord {
     createdAt: 1_000,
     updatedAt: 1_000,
     ...overrides,
+  };
+}
+
+function kernelWithProgress(
+  phases: Array<{ phase: TransferPhase; attestationHash?: string }>,
+  finalStatus: "success" | "pending",
+): SettlementKernel {
+  return {
+    transfer: async (_params, options) => {
+      for (const progress of phases) {
+        await options?.onProgress?.({
+          burnTxHash: "0xburn-ok",
+          transferMode: "standard",
+          ...progress,
+        });
+      }
+      return {
+        status: finalStatus,
+        transferMode: "standard",
+        burnTxHash: "0xburn-ok",
+        attestationHash: "0xatt-ok",
+        mintTxHash: finalStatus === "success" ? "0xmint-ok" : "",
+        fee: "0",
+        durationMs: 5,
+      };
+    },
+    completeMint: async () => {
+      throw new Error("unused");
+    },
+    resolveBurn: async () => {
+      throw new Error("unused");
+    },
   };
 }
 
@@ -591,5 +626,151 @@ describe("transfer phase-transition timeline", () => {
     ]);
     expect(timelineWebhook.data.timelineTruncated).toBe(true);
     expect(compactTimeline(undefined)).toEqual([]);
+  });
+
+  it("does not append on idempotent reconcile replay with identical evidence", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(legacyRecord({ idempotencyKey: "replay-1" }));
+
+    const first = await reconcileTransfer(store, {
+      idempotencyKey: "replay-1",
+      evidence: { burnTxHash: "0xburn-replay" },
+    });
+    expect(first.changed).toBe(true);
+
+    const second = await reconcileTransfer(store, {
+      idempotencyKey: "replay-1",
+      evidence: { burnTxHash: "0xburn-replay" },
+    });
+    expect(second.changed).toBe(false);
+    expect(second.record.timeline).toHaveLength(1);
+  });
+
+  it("records the executor success path through attestation and mint", async () => {
+    const store = new MemoryTransferStore();
+    const outcome = await executeTransfer(
+      kernelWithProgress(
+        [
+          { phase: "burned" },
+          { phase: "attesting" },
+          { phase: "attested", attestationHash: "0xatt-ok" },
+          { phase: "minting", attestationHash: "0xatt-ok" },
+        ],
+        "success",
+      ),
+      store,
+      PARAMS,
+      { idempotencyKey: "success-1" },
+    );
+
+    expect(outcome.record.phase).toBe("minted");
+    expect(outcome.record.timeline?.map((entry) => entry.to)).toEqual([
+      "planned",
+      "burning",
+      "burned",
+      "attesting",
+      "attested",
+      "minting",
+      "minted",
+    ]);
+    expect(outcome.record.timeline?.at(-1)).toMatchObject({
+      from: "minting",
+      to: "minted",
+      source: "executor",
+      evidence: { mintTxHash: "0xmint-ok" },
+    });
+  });
+
+  it("records the executor pending path after attestation", async () => {
+    const store = new MemoryTransferStore();
+    const outcome = await executeTransfer(
+      kernelWithProgress(
+        [
+          { phase: "burned" },
+          { phase: "attesting" },
+          { phase: "attested", attestationHash: "0xatt-ok" },
+        ],
+        "pending",
+      ),
+      store,
+      PARAMS,
+      { idempotencyKey: "pending-1" },
+    );
+
+    expect(outcome.record.phase).toBe("pending");
+    expect(outcome.record.timeline?.map((entry) => entry.to)).toEqual([
+      "planned",
+      "burning",
+      "burned",
+      "attesting",
+      "attested",
+      "pending",
+    ]);
+    expect(outcome.record.timeline?.at(-1)).toMatchObject({
+      from: "attested",
+      to: "pending",
+      source: "executor",
+    });
+  });
+
+  it("does not append on executeTransfer replay of a minted record", async () => {
+    const store = new MemoryTransferStore();
+    const kernel = kernelWithProgress(
+      [
+        { phase: "burned" },
+        { phase: "attesting" },
+        { phase: "attested", attestationHash: "0xatt-ok" },
+        { phase: "minting", attestationHash: "0xatt-ok" },
+      ],
+      "success",
+    );
+    await executeTransfer(kernel, store, PARAMS, { idempotencyKey: "exec-replay" });
+    const before = (await store.get("exec-replay"))?.timeline;
+
+    const replay = await executeTransfer(kernel, store, PARAMS, {
+      idempotencyKey: "exec-replay",
+    });
+    expect(replay.record.phase).toBe("minted");
+    expect(replay.record.timeline).toEqual(before);
+    expect(before?.at(-1)?.to).toBe("minted");
+  });
+
+  it("leaves the timeline untouched when the lease is lost mid-progress", async () => {
+    class LeaseLostStore extends MemoryTransferStore {
+      override async renew(): Promise<boolean> {
+        return false;
+      }
+    }
+    const store = new LeaseLostStore();
+    const kernel: SettlementKernel = {
+      transfer: async (_params, options) => {
+        try {
+          await options?.onProgress?.({
+            phase: "burned",
+            burnTxHash: "0xburn-lease",
+          });
+        } catch (err) {
+          throw new TransferProgressError(err);
+        }
+        throw new Error("unreachable");
+      },
+      completeMint: async () => {
+        throw new Error("unused");
+      },
+      resolveBurn: async () => {
+        throw new Error("unused");
+      },
+    };
+
+    await expect(
+      executeTransfer(kernel, store, PARAMS, { idempotencyKey: "lease-1" }),
+    ).rejects.toBeInstanceOf(TransferLeaseLostError);
+
+    const stored = await store.get("lease-1");
+    expect(stored?.phase).toBe("burning");
+    expect(stored?.timeline?.map((entry) => entry.to)).toEqual([
+      "planned",
+      "burning",
+    ]);
   });
 });
