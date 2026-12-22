@@ -219,6 +219,7 @@ const irisAttestationAdapter: AttestationAdapter = {
       useSandbox: useSandbox(request.network),
       pollInterval: request.pollInterval,
       pollTimeout: request.pollTimeout,
+      signal: request.signal,
     });
     return {
       attestation: message.attestation,

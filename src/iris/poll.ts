@@ -5,6 +5,7 @@ import {
   DEFAULT_POLL_TIMEOUT_MS,
 } from "../constants.js";
 import { AttestationNotReadyError, IrisRequestError } from "../errors.js";
+import { abortableSleep } from "../utils/abort.js";
 import type {
   IrisMessage,
   IrisMessagesResponse,
@@ -150,7 +151,8 @@ export async function getAttestation(params: {
  * Throws AttestationNotReadyError when the deadline passes without an attestation, which
  * means the burn is real but unattested and the caller should retry. Throws
  * IrisRequestError, without waiting out the deadline, when Iris is persistently returning
- * responses that polling cannot resolve.
+ * responses that polling cannot resolve. Rejects with the signal's reason once `signal`
+ * aborts: at once while waiting between polls, or as soon as a request in flight returns.
  */
 export async function pollForAttestation(params: {
   sourceDomain: number;
@@ -158,6 +160,7 @@ export async function pollForAttestation(params: {
   useSandbox: boolean;
   pollInterval?: number;
   pollTimeout?: number;
+  signal?: AbortSignal;
 }): Promise<IrisMessage> {
   const pollInterval = params.pollInterval ?? DEFAULT_POLL_INTERVAL_MS;
   const pollTimeout = params.pollTimeout ?? DEFAULT_POLL_TIMEOUT_MS;
@@ -171,6 +174,7 @@ export async function pollForAttestation(params: {
   let consecutiveFailures = 0;
 
   while (Date.now() < deadline) {
+    params.signal?.throwIfAborted();
     const outcome = await pollOnce(url, params.transactionHash);
 
     if (outcome.kind === "message" && outcome.complete) {
@@ -186,15 +190,15 @@ export async function pollForAttestation(params: {
       consecutiveFailures = 0;
     }
 
-    await sleep(Math.min(pollInterval, Math.max(0, deadline - Date.now())));
+    params.signal?.throwIfAborted();
+    await abortableSleep(
+      Math.min(pollInterval, Math.max(0, deadline - Date.now())),
+      params.signal,
+    );
   }
 
   throw new AttestationNotReadyError(
     `Timed out after ${pollTimeout}ms waiting for Iris attestation of ${params.transactionHash}`,
     params.transactionHash,
   );
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

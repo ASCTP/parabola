@@ -7,6 +7,7 @@ import {
 import {
   AttestationNotReadyError,
   SubmissionTimeoutError,
+  TransferAbortedError,
   TransferError,
 } from "../errors.js";
 import { TransferProgressError } from "./errors.js";
@@ -28,6 +29,7 @@ import {
 } from "../utils/amount.js";
 import { parseUsdcAmount } from "../utils/encoding.js";
 import { decodeCctpMessage } from "../utils/message.js";
+import { throwIfAborted } from "../utils/abort.js";
 import type {
   DefaultSettlementKernel,
   SettlementDependencies,
@@ -53,6 +55,23 @@ function progressReporter(handler?: TransferProgressHandler) {
   };
 }
 
+/** Turns the poll's rejection on abort into a TransferAbortedError that keeps the burn hash. */
+async function abortablePoll<T>(
+  poll: Promise<T>,
+  signal: AbortSignal | undefined,
+  phase: TransferPhase,
+  burnTxHash: string,
+): Promise<T> {
+  try {
+    return await poll;
+  } catch (err) {
+    if (signal?.aborted && err === signal.reason) {
+      throw new TransferAbortedError(phase, burnTxHash, err);
+    }
+    throw err;
+  }
+}
+
 export function createSettlementKernel(
   deps: SettlementDependencies,
 ): DefaultSettlementKernel {
@@ -69,6 +88,8 @@ export function createSettlementKernel(
       const arcRpcUrl = options.arcRpcUrl;
       const pollInterval = options.pollInterval ?? DEFAULT_POLL_INTERVAL_MS;
       const pollTimeout = options.pollTimeout ?? DEFAULT_POLL_TIMEOUT_MS;
+      const signal = runOptions?.signal ?? options.signal;
+      throwIfAborted(signal, "planned");
 
       let transferMode: TransferMode = params.speed;
       let feeRaw = 0n;
@@ -118,6 +139,7 @@ export function createSettlementKernel(
       let phase: TransferPhase = "planned";
 
       try {
+        throwIfAborted(signal, phase);
         await destinationAdapter.assertCanReceive?.({
           recipient: params.recipient,
           network,
@@ -128,6 +150,8 @@ export function createSettlementKernel(
         throw err;
       }
 
+      // Last point at which stopping leaves nothing on chain.
+      throwIfAborted(signal, phase);
       phase = transition(phase, { type: "BURN_STARTED" });
       await report({ phase, transferMode, fee });
       let burnTxHash: string;
@@ -159,14 +183,21 @@ export function createSettlementKernel(
       let status: TransferResult["status"] = "pending";
 
       try {
+        throwIfAborted(signal, phase, burnTxHash);
         phase = transition(phase, { type: "ATTESTATION_STARTED" });
-        const attestation = await deps.attestations.poll({
-          source: params.from,
-          transactionHash: burnTxHash,
-          network,
-          pollInterval,
-          pollTimeout,
-        });
+        const attestation = await abortablePoll(
+          deps.attestations.poll({
+            source: params.from,
+            transactionHash: burnTxHash,
+            network,
+            pollInterval,
+            pollTimeout,
+            signal,
+          }),
+          signal,
+          phase,
+          burnTxHash,
+        );
         phase = transition(phase, { type: "ATTESTATION_READY" });
         attestationHash = attestation.attestation ?? undefined;
         await report({
@@ -182,6 +213,7 @@ export function createSettlementKernel(
           attestation.message &&
           attestation.attestation
         ) {
+          throwIfAborted(signal, phase, burnTxHash);
           phase = transition(phase, { type: "MINT_STARTED" });
           await report({
             phase,
@@ -221,7 +253,10 @@ export function createSettlementKernel(
           });
         }
       } catch (err) {
-        if (err instanceof TransferProgressError) {
+        if (
+          err instanceof TransferProgressError ||
+          err instanceof TransferAbortedError
+        ) {
           throw err;
         }
         const message = err instanceof Error ? err.message : String(err);
@@ -257,19 +292,27 @@ export function createSettlementKernel(
         options.pollTimeout ?? params.pollTimeout ?? DEFAULT_POLL_TIMEOUT_MS;
       const stellarRpcUrl = options.stellarRpcUrl ?? params.stellarRpcUrl;
       const arcRpcUrl = options.arcRpcUrl ?? params.arcRpcUrl;
+      const signal = runOptions?.signal ?? options.signal;
 
       let phase: TransferPhase = "burned";
 
       try {
+        throwIfAborted(signal, phase, params.burnTxHash);
         phase = transition(phase, { type: "ATTESTATION_STARTED" });
         await report({ phase, burnTxHash: params.burnTxHash });
-        const attestation = await deps.attestations.poll({
-          source: params.from,
-          transactionHash: params.burnTxHash,
-          network,
-          pollInterval,
-          pollTimeout,
-        });
+        const attestation = await abortablePoll(
+          deps.attestations.poll({
+            source: params.from,
+            transactionHash: params.burnTxHash,
+            network,
+            pollInterval,
+            pollTimeout,
+            signal,
+          }),
+          signal,
+          phase,
+          params.burnTxHash,
+        );
         phase = transition(phase, { type: "ATTESTATION_READY" });
 
         if (!attestation.message || !attestation.attestation) {
@@ -298,6 +341,7 @@ export function createSettlementKernel(
           });
         }
 
+        throwIfAborted(signal, phase, params.burnTxHash);
         phase = transition(phase, { type: "MINT_STARTED" });
         await report({
           phase,
@@ -326,7 +370,10 @@ export function createSettlementKernel(
           attestationHash: attestation.attestation,
         };
       } catch (err) {
-        if (err instanceof TransferProgressError) {
+        if (
+          err instanceof TransferProgressError ||
+          err instanceof TransferAbortedError
+        ) {
           throw err;
         }
         transition(phase, { type: "RECOVERY_REQUIRED" });
