@@ -63,6 +63,8 @@ describe("package subpath exports", () => {
     expect(api.validateAuthToken).toBeTypeOf("function");
     expect(api.DEFAULT_AUTH_OPTIONS).toBeDefined();
     expect(api.DEFAULT_MIN_TOKEN_LENGTH).toBe(32);
+    expect(api.createApiOpenApiDocument).toBeTypeOf("function");
+    expect(api.createStoreOpenApiDocument).toBeTypeOf("function");
   });
 
   it("exposes the observability surface", () => {

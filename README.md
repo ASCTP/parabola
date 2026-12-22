@@ -421,12 +421,18 @@ const api = createApiServer({
 await api.listen();
 ```
 
-`GET /health` is unauthenticated and returns `{ "status": "ok" }`. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
+`GET /health` is unauthenticated and returns `{ "status": "ok" }`. `GET /livez` and `GET /readyz` are unauthenticated probes. `GET /openapi.json` is unauthenticated on both the operations API and the store server, and returns the OpenAPI 3.1.0 description generated from that server's request and response schemas. `GET /metrics` requires `Authorization: Bearer <token>` unless `metricsPublic` is set. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
 
 | Route | Method | Purpose |
 | --- | --- | --- |
 | `/events` | `GET` | Stream live `TransferWebhookEvent` phase updates via Server-Sent Events (`idempotencyKey`, `phase`, `route` filters and `Last-Event-ID` resumption) |
-| `/openapi.json` | `GET` | Read the OpenAPI 3.1 specification for the operations API |
+| `/openapi.json` | `GET` | Read the OpenAPI 3.1.0 description of the HTTP API |
+| `/livez` | `GET` | Event loop liveness probe |
+| `/readyz` | `GET` | Dependency readiness probe (`503` when a required check fails) |
+| `/metrics` | `GET` | Prometheus text exposition |
+| `/inbox` | `GET` | List chain events held for reconciliation (requires an inbox store) |
+| `/inbox/:eventId` | `GET` | Read one held chain event |
+| `/inbox/:eventId/attach` | `POST` | Attach a held chain event to a transfer by `idempotencyKey` (requires bearer token authentication) |
 | `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
@@ -466,6 +472,8 @@ parabola sync --stellar-start-ledger 500000 --watch --interval 15000
 parabola serve --token "$PARABOLA_API_TOKEN" --port 8787
 parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
 parabola list --store-url "$PARABOLA_STORE_URL" --store-token "$PARABOLA_STORE_TOKEN"
+parabola openapi --server api
+parabola openapi --server store
 ```
 
 Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`. `list`, `reconcile`, `resolve`, `sync`, and `serve` accept `--store-url`/`--store-token` or `PARABOLA_STORE_URL`/`PARABOLA_STORE_TOKEN` to use a remote store server instead of local directories. The Helm chart in [`deploy/helm/parabola`](deploy/helm/parabola/README.md) deploys these roles with file, PostgreSQL, or remote store configuration.
