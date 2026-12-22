@@ -3,7 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { CliDependencies, CliIo } from "../src/cli.js";
-import { CLI_EXIT_CODES, main, parseHealthStreamsFlag, watchWorkerUntilSignal } from "../src/cli.js";
+import {
+  CLI_EXIT_CODES,
+  main,
+  parseHealthStreamsFlag,
+  watchWorkerUntilSignal,
+} from "../src/cli.js";
 import { classifyCliError } from "../src/cli-format.js";
 import {
   AttestationNotReadyError,
