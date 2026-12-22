@@ -1,4 +1,9 @@
-export { transfer, completeMint, resolveBurn } from "./transfer.js";
+export {
+  transfer,
+  completeMint,
+  resolveBurn,
+  simulateTransfer,
+} from "./transfer.js";
 export {
   computePercentile,
   createDurationEstimator,
@@ -59,4 +64,9 @@ export type {
   ResolveBurnParams,
   ResolvedBurn,
   CctpBurnMessage,
+  SimulationCheckStatus,
+  SimulationCheckName,
+  SimulationCheck,
+  SimulateTransferParams,
+  SimulateTransferReport,
 } from "./types.js";

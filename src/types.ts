@@ -234,3 +234,78 @@ export interface ResolvedBurn extends CctpBurnMessage {
   /** Circle's attestation for the burn, or null while it is still pending. */
   attestation: string | null;
 }
+
+export type SimulationCheckStatus = "pass" | "fail" | "unknown";
+
+export type SimulationCheckName =
+  | "route"
+  | "iris"
+  | "fee"
+  | "source_balance"
+  | "allowance"
+  | "destination_recipient"
+  | "destination_signer";
+
+export interface SimulationCheck {
+  name: SimulationCheckName;
+  status: SimulationCheckStatus;
+  reason: string;
+}
+
+/**
+ * Parameters for simulateTransfer(). Accepts any TransferParams directly, and also allows
+ * omitting `signer` (optionally supplying `sourceAddress` instead) for read-only callers
+ * such as the CLI or HTTP API.
+ */
+export type SimulateTransferParams = TransferParamsBase & {
+  /**
+   * Optional source account address used for balance and allowance checks when `signer`
+   * is not provided (for example from the CLI or HTTP API). When `signer` carries an
+   * address, the signer's address takes precedence.
+   */
+  sourceAddress?: string;
+} & (
+    | {
+        from: "arc";
+        to: "stellar";
+        signer?: ArcSigner;
+        options?: StellarDestinationOptions;
+      }
+    | {
+        from: "stellar";
+        to: "arc";
+        signer?: StellarSigner;
+        options?: ArcDestinationOptions;
+      }
+    | {
+        from: ChainId;
+        to: ChainId;
+        signer?: undefined;
+        options?: TransferOptionsBase;
+      }
+  );
+
+export interface SimulateTransferReport {
+  /**
+   * True when no check failed. Checks with status `"unknown"` mean the check could not be
+   * performed with the supplied inputs and do not mark `ok` false.
+   */
+  ok: boolean;
+  from: ChainId;
+  to: ChainId;
+  network: Network;
+  amount: string;
+  recipient: string;
+  /** Resolved transfer mode after applying maxFee/maxWait fallback, or null when unknown. */
+  transferMode: TransferMode | null;
+  /** Quoted protocol fee in whole USDC ("0" for standard), or null when unknown. */
+  fee: string | null;
+  /** CCTP minFinalityThreshold (1000 for fast, 2000 for standard), or null when unknown. */
+  minFinalityThreshold: number | null;
+  /** Whether a USDC approve transaction will be needed before burning, or null when unknown. */
+  approvalNeeded: boolean | null;
+  /** Whether a valid destinationSigner is supplied so transfer() can finish minting in one call. */
+  singleCallCompletion: boolean;
+  /** Ordered list of pre-flight check outcomes. */
+  checks: SimulationCheck[];
+}
