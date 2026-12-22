@@ -229,9 +229,9 @@ describe("webhook transport contract", () => {
       attempts: 2,
       error: "negative",
     });
-    expect((await store.get(deliveryId))?.nextAttemptAt).toBe(NOW + 300);
+    expect((await store.get(deliveryId))?.nextAttemptAt).toBe(NOW + 200);
 
-    const attempt3 = await dispatcher.dispatchDue(NOW + 300);
+    const attempt3 = await dispatcher.dispatchDue(NOW + 200);
     expect(attempt3.deliveries[0]).toMatchObject({
       status: "delivered",
       attempts: 3,
