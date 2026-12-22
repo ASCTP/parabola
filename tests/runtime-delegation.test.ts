@@ -7,6 +7,8 @@ const indexStellarBurns = vi.fn();
 const indexStellarMints = vi.fn();
 const syncArcBurns = vi.fn();
 const syncArcMints = vi.fn();
+const watchArcBurns = vi.fn();
+const watchArcMints = vi.fn();
 const syncStellarBurns = vi.fn();
 const syncStellarMints = vi.fn();
 const reconcileTransfer = vi.fn();
@@ -17,6 +19,10 @@ vi.mock("../src/indexer/arc-mints.js", () => ({ indexArcMints }));
 vi.mock("../src/indexer/stellar-burns.js", () => ({ indexStellarBurns }));
 vi.mock("../src/indexer/stellar-mints.js", () => ({ indexStellarMints }));
 vi.mock("../src/indexer/arc-sync.js", () => ({ syncArcBurns, syncArcMints }));
+vi.mock("../src/indexer/arc-watch.js", () => ({
+  watchArcBurns,
+  watchArcMints,
+}));
 vi.mock("../src/indexer/stellar-sync.js", () => ({
   syncStellarBurns,
   syncStellarMints,
@@ -39,6 +45,7 @@ describe("settlement runtime delegation", () => {
     transfer: vi.fn(),
     completeMint: vi.fn(),
     resolveBurn: vi.fn().mockResolvedValue({ resolved: true }),
+    simulateTransfer: vi.fn().mockResolvedValue({ ok: true, checks: [] }),
   } as unknown as SettlementKernel;
 
   it("passes each indexing call to its indexer with the store", async () => {
@@ -99,7 +106,25 @@ describe("settlement runtime delegation", () => {
     expect(syncStellarMints).toHaveBeenCalledWith(store, stellar);
   });
 
-  it("delegates execute, reconcile, and resolveBurn", async () => {
+  it("passes each watch call to its watcher with the store", () => {
+    const runtime = createSettlementRuntime(store, { kernel });
+    const cursorStore = {} as never;
+    const watchOptions = {
+      network: "testnet" as const,
+      cursorStore,
+    };
+    const burnWatcher = { stream: "arc:testnet:burns" } as never;
+    const mintWatcher = { stream: "arc:testnet:mints" } as never;
+    watchArcBurns.mockReturnValue(burnWatcher);
+    watchArcMints.mockReturnValue(mintWatcher);
+
+    expect(runtime.watchArcBurns(watchOptions)).toBe(burnWatcher);
+    expect(runtime.watchArcMints(watchOptions)).toBe(mintWatcher);
+    expect(watchArcBurns).toHaveBeenCalledWith(store, watchOptions);
+    expect(watchArcMints).toHaveBeenCalledWith(store, watchOptions);
+  });
+
+  it("delegates execute, reconcile, resolveBurn, and simulateTransfer", async () => {
     const runtime = createSettlementRuntime(store, { kernel });
     executeTransfer.mockResolvedValue("executed");
     reconcileTransfer.mockResolvedValue("reconciled");
@@ -110,6 +135,10 @@ describe("settlement runtime delegation", () => {
     expect(await runtime.execute(params, executeOptions)).toBe("executed");
     expect(await runtime.reconcile(reconcileOptions)).toBe("reconciled");
     expect(await runtime.resolveBurn({} as never)).toEqual({ resolved: true });
+    expect(await runtime.simulateTransfer(params)).toEqual({
+      ok: true,
+      checks: [],
+    });
 
     expect(executeTransfer).toHaveBeenCalledWith(
       kernel,
@@ -118,5 +147,6 @@ describe("settlement runtime delegation", () => {
       executeOptions,
     );
     expect(reconcileTransfer).toHaveBeenCalledWith(store, reconcileOptions);
+    expect(kernel.simulateTransfer).toHaveBeenCalledWith(params);
   });
 });

@@ -1,4 +1,5 @@
 import type { Hex } from "viem";
+import { cursorSchemaRegistry } from "../execution/schema-version.js";
 import {
   ensureOk,
   RemoteStoreClient,
@@ -7,6 +8,7 @@ import {
 import type { IndexerCursor, IndexerCursorStore } from "./cursor.js";
 
 interface SerializedCursor {
+  schemaVersion?: number;
   stream: string;
   blockNumber: string;
   blockHash: Hex;
@@ -30,19 +32,26 @@ export class RemoteIndexerCursorStore implements IndexerCursorStore {
       return undefined;
     }
     const body = ensureOk(response) as { cursor: SerializedCursor };
+    const upgraded = cursorSchemaRegistry.upgrade(
+      body.cursor as unknown as Record<string, unknown>,
+    ).record as SerializedCursor;
     return {
-      stream: body.cursor.stream,
-      blockNumber: BigInt(body.cursor.blockNumber),
-      blockHash: body.cursor.blockHash,
-      updatedAt: body.cursor.updatedAt,
+      schemaVersion: upgraded.schemaVersion,
+      stream: upgraded.stream,
+      blockNumber: BigInt(upgraded.blockNumber),
+      blockHash: upgraded.blockHash,
+      updatedAt: upgraded.updatedAt,
     };
   }
 
   async put(cursor: IndexerCursor): Promise<void> {
+    const stamped = cursorSchemaRegistry.stamp(
+      cursor as unknown as { schemaVersion?: number },
+    );
     const response = await this.client.request(
       "PUT",
       pathFor(cursor.stream),
-      cursor,
+      stamped,
     );
     ensureOk(response);
   }
