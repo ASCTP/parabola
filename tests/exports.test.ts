@@ -17,6 +17,11 @@ describe("package subpath exports", () => {
   it("exposes the durable execution surface", () => {
     expect(execution.executeTransfer).toBeTypeOf("function");
     expect(execution.reconcileTransfer).toBeTypeOf("function");
+    expect(execution.appendTimelineEntry).toBeTypeOf("function");
+    expect(execution.compactTimeline).toBeTypeOf("function");
+    expect(execution.migrateTransferRecord).toBeTypeOf("function");
+    expect(execution.migrateTransferStore).toBeTypeOf("function");
+    expect(execution.TRANSFER_RECORD_SCHEMA_VERSION).toBe(2);
     expect(execution.MemoryTransferStore).toBeTypeOf("function");
     expect(execution.FileTransferStore).toBeTypeOf("function");
     expect(execution.RemoteTransferStore).toBeTypeOf("function");

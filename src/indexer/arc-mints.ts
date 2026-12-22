@@ -363,6 +363,7 @@ export async function indexArcMints(
               reconcileTransfer(store, {
                 idempotencyKey: record.idempotencyKey,
                 evidence: { mintTxHash: match.transactionHash },
+                source: "indexer:arc-mints",
               }),
           );
           summary.reconciled.push(outcome);

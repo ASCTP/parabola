@@ -366,6 +366,7 @@ export async function indexArcBurns(
               reconcileTransfer(store, {
                 idempotencyKey: record.idempotencyKey,
                 evidence: { burnTxHash: match.transactionHash },
+                source: "indexer:arc-burns",
               }),
           );
           summary.reconciled.push(outcome);

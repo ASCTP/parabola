@@ -411,7 +411,17 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
     if (!record) {
       throw new TransferNotFoundError(idempotencyKey);
     }
-    sendJson(response, 200, { transfer: record });
+    sendJson(response, 200, {
+      transfer: record,
+      timeline: record.timeline ?? [],
+      ...(record.timelineTruncated
+        ? {
+            timelineTruncated: true,
+            timelineOmittedCount: record.timelineOmittedCount,
+            timelineTruncationNote: record.timelineTruncationNote,
+          }
+        : {}),
+    });
   },
   async reconcileTransfer({
     request,
