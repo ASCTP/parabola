@@ -149,17 +149,25 @@ export function appendTransitionEntry(
   return appendTimelineEntry(record, options);
 }
 
+/** Throws a RangeError unless `maxEntries` is undefined or a positive integer. */
+export function assertTimelineLimit(maxEntries: number | undefined): void {
+  if (
+    maxEntries !== undefined &&
+    (!Number.isInteger(maxEntries) || maxEntries <= 0)
+  ) {
+    throw new RangeError("maxTimelineEntries must be a positive integer");
+  }
+}
+
 export function compactTimeline(
   entries: readonly TransferTimelineEntry[] | undefined,
   maxEntries?: number,
 ): CompactTimelineEntry[] {
+  assertTimelineLimit(maxEntries);
   if (!entries || entries.length === 0) {
     return [];
   }
-  const slice =
-    maxEntries !== undefined && maxEntries > 0
-      ? entries.slice(-maxEntries)
-      : entries;
+  const slice = maxEntries !== undefined ? entries.slice(-maxEntries) : entries;
   return slice.map((entry) => {
     const compact: CompactTimelineEntry = {
       to: entry.to,
