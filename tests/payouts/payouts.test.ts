@@ -173,12 +173,9 @@ describe("executePayoutBatch", () => {
       result: result(),
     }));
 
-    const outcome = await executePayoutBatch(
-      { execute },
-      store,
-      "batch-1",
-      { paramsFor },
-    );
+    const outcome = await executePayoutBatch({ execute }, store, "batch-1", {
+      paramsFor,
+    });
 
     expect(outcome.succeeded).toBe(3);
     expect(outcome.failed).toBe(0);
@@ -227,11 +224,7 @@ describe("executePayoutBatch", () => {
     // Row 2 was retried, rows 1 and 3 were not paid a second time.
     expect(paid.size).toBe(3);
     expect(paid).toEqual(
-      new Set([
-        "payout:batch-1:1",
-        "payout:batch-1:2",
-        "payout:batch-1:3",
-      ]),
+      new Set(["payout:batch-1:1", "payout:batch-1:2", "payout:batch-1:3"]),
     );
   });
 
