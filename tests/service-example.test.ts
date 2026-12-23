@@ -126,7 +126,14 @@ describe("example service application layer", () => {
       "webhooks:manage",
     ]);
 
-    const tampered = `${token.slice(0, -2)}aa`;
+    const [encodedHeader, encodedPayload, encodedSignature] = token.split(".");
+    const signatureBytes = Buffer.from(encodedSignature as string, "base64url");
+    signatureBytes[0] = (signatureBytes[0] as number) ^ 0xff;
+    const tampered = [
+      encodedHeader,
+      encodedPayload,
+      signatureBytes.toString("base64url"),
+    ].join(".");
     expect(() => verifier.verify(tampered)).toThrow(JwtAuthError);
     const expired = signJwt(
       { ...payload, exp: 1_699_999_000 },
