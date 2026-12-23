@@ -9,5 +9,6 @@
   "conformance": 307200,
   "providers": 307200,
   "webhooks": 307200,
+  "redis": 307200,
   "cli": 819200
 }
