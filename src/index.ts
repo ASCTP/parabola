@@ -51,6 +51,18 @@ export {
 } from "./utils/destination-caller.js";
 export { decimalsForChain } from "./utils/amount.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
+export {
+  Eip5792BatchError,
+  sendAtomicApproveAndBurnBatch,
+  supportsAtomicBatching,
+} from "./chains/arc-batch.js";
+export type {
+  AtomicBatchResult,
+  BatchingMode,
+  Eip5792Call,
+  Eip5792WalletRequest,
+  SendAtomicBatchParams,
+} from "./chains/arc-batch.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
 export {
   DEFAULT_INCLUSION_FEE_HEADROOM_STROOPS,
@@ -85,8 +97,11 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  PARABOLA_ERROR_CODES,
+  errorCode,
+  isRetryable,
 } from "./errors.js";
-export type { TransferErrorCode } from "./errors.js";
+export type { ParabolaErrorMetadata, TransferErrorCode } from "./errors.js";
 export { InvalidTransferMetadataError } from "./execution/errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {

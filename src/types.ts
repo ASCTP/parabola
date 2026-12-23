@@ -62,6 +62,11 @@ export interface TransferOptionsBase {
    */
   arcRpcUrl?: string;
   /**
+   * Controls EIP-5792 atomic approve+burn batching on Arc smart-account signers.
+   * Default: "auto" (uses atomic batching when supported, falls back to two transactions).
+   */
+  batching?: "auto" | "off";
+  /**
    * Optional destination-chain address permitted to submit the mint.
    * When omitted, CCTP sets destinationCaller to zero (any relayer may mint).
    */
