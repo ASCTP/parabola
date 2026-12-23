@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Soroban submission resilience helpers (`submitSorobanWithResilience()`, `computeStellarFeeWithHeadroom()`, `StellarRestoreError`, `StellarFeeCapExceededError`, `StellarSubmissionFailedError`, and `maxStellarFee` on `TransferOptionsBase`) handling archived entry restoration, resource/inclusion fee headroom, and `txBadSeq` retries.
+- Redis transfer and cursor stores at `@asctp/parabola/redis` (`RedisTransferStore`, `RedisIndexerCursorStore`, `RedisClient`, `RENEW_LEASE_LUA`, `RELEASE_LEASE_LUA`) with zero runtime dependencies.
 - Seeded property-based test suite in `tests/property-based.test.ts` covering USDC amount parsing/formatting, cross-chain decimal conversion, EVM and Stellar address/hook encoding, CCTP V2 message/body decoding, and fee bounds (`PARABOLA_PBT_RUNS`, `PARABOLA_PBT_SEED`).
 - Resumable, rate-limited historical backfill (`backfill()`, `MemoryBackfillProgressStore`, `backfillProgressKey()`, `DEFAULT_BACKFILL_WINDOW_SIZE`, and `DEFAULT_BACKFILL_RPS`) in `@asctp/parabola/indexer`.
 - CycloneDX 1.5 JSON SBOM generation (`scripts/generate-sbom.mjs`, `pnpm sbom`, `pnpm sbom:check`) covering production dependencies with license-declaration verification in CI and automatic attachment to GitHub releases (`docs/SBOM.md`).
