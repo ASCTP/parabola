@@ -1,0 +1,15 @@
+.git
+.github
+.husky
+coverage
+dist
+node_modules
+website/node_modules
+docs-site/node_modules
+demos/wallet-transfer-demo/node_modules
+**/node_modules
+**/dist
+*.log
+.parabola
+.env
+.env.*

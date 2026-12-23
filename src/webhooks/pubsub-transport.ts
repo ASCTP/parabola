@@ -1,7 +1,7 @@
 import type {
   WebhookEvent,
   WebhookTransport,
-  WebhookTransportRequest,
+  WebhookTransportMessage,
   WebhookTransportResult,
 } from "./contracts.js";
 import { WebhookConfigurationError } from "./errors.js";
@@ -41,7 +41,7 @@ export interface PubSubPublisherLike {
 
 export interface PubSubWebhookTransportOptions {
   publisher: PubSubPublisherLike;
-  /** Signing key identifier sent as the `parabola-key-id` attribute. */
+  /** `parabola-key-id` attribute to send when neither the message nor the endpoint names a key. */
   keyId?: string;
 }
 
@@ -199,37 +199,38 @@ export class PubSubWebhookTransport implements WebhookTransport {
     this.keyId = options.keyId;
   }
 
-  async deliver(
-    request: WebhookTransportRequest,
+  async send(
+    message: WebhookTransportMessage,
   ): Promise<WebhookTransportResult> {
-    const topic = request.endpoint.url;
-    assertPubSubTopicName(topic, request.endpoint.id);
+    const topic = message.endpoint.url;
+    assertPubSubTopicName(topic, message.endpoint.id);
 
-    const event = request.delivery.event;
+    const event = message.delivery.event;
     const orderingKey = pubSubOrderingKey(event);
-    const keyId = request.headers["x-parabola-key-id"] ?? this.keyId;
+    const keyId = message.keyId ?? message.endpoint.signingKeyId ?? this.keyId;
     const attributes: Record<string, string> = {
-      "parabola-signature": request.signature,
-      "parabola-timestamp": String(request.timestamp),
+      "parabola-signature": message.signature,
+      "parabola-timestamp": String(message.timestamp),
       "parabola-event-id": event.id,
       "parabola-event-type": event.type,
-      "parabola-delivery-id": request.delivery.id,
-      "parabola-attempt": String(request.attempt),
+      "parabola-delivery-id": message.delivery.id,
+      "parabola-attempt": String(message.delivery.attempts),
       ...(keyId !== undefined ? { "parabola-key-id": keyId } : {}),
     };
 
     try {
       await this.publisher.publish(topic, {
-        data: Buffer.from(request.body, "utf8"),
+        data: Buffer.from(message.payload, "utf8"),
         attributes,
         orderingKey,
       });
-      return { outcome: "delivered" };
+      return { ok: true, metadata: { topic, orderingKey } };
     } catch (err) {
       this.publisher.resumePublishing?.(topic, orderingKey);
       const classified = classifyPubSubError(err);
       return {
-        outcome: classified.outcome,
+        ok: false,
+        retryable: classified.outcome !== "terminal_failure",
         error:
           classified.code === undefined
             ? classified.reason
