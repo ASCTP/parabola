@@ -13,4 +13,3 @@ overrides:
   "tsup>esbuild": "^0.28.2"
   "vitepress>vite": "^6.4.6"
   "ws": "^8.23.2"
-  "axios": "^1.21.0"
