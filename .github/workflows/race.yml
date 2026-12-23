@@ -1,0 +1,42 @@
+name: Race Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      runs:
+        description: Number of consecutive runs
+        default: "100"
+
+permissions:
+  contents: read
+
+jobs:
+  race:
+    name: Race (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run race tests
+        shell: bash
+        env:
+          RUNS: ${{ inputs.runs || '1' }}
+        run: |
+          for i in $(seq 1 "$RUNS"); do
+            echo "Run $i of $RUNS"
+            pnpm vitest run tests/race
+          done

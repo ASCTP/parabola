@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import {
+  link,
   mkdir,
-  open,
   readFile,
   readdir,
   rename,
@@ -38,7 +38,9 @@ import {
 
 const LEASE_LOCK_STALE_MS = 5_000;
 const LEASE_LOCK_RETRY_MS = 10;
-const LEASE_LOCK_ATTEMPTS = 200;
+// Must exceed the stale window so waiters outlive a lock left by a dead process.
+const LEASE_LOCK_TIMEOUT_MS = 15_000;
+const BUSY_RETRIES = 50;
 const DEFAULT_POLL_INTERVAL_MS = 500;
 
 export interface FileTransferStoreOptions {
@@ -68,6 +70,28 @@ function isAlreadyPresent(err: unknown): boolean {
   return isNodeError(err) && err.code === "EEXIST";
 }
 
+// Windows rejects file operations while another process has the path open.
+function isSharingViolation(err: unknown): boolean {
+  return (
+    process.platform === "win32" &&
+    isNodeError(err) &&
+    (err.code === "EPERM" || err.code === "EACCES" || err.code === "EBUSY")
+  );
+}
+
+async function retryBusy<T>(operation: () => Promise<T>): Promise<T> {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      return await operation();
+    } catch (err) {
+      if (attempt >= BUSY_RETRIES || !isSharingViolation(err)) {
+        throw err;
+      }
+      await delay(LEASE_LOCK_RETRY_MS);
+    }
+  }
+}
+
 export class FileTransferStore implements TransferStore {
   private readonly directory: string;
   private readonly pollIntervalMs: number;
@@ -77,6 +101,7 @@ export class FileTransferStore implements TransferStore {
   private pollTimer: ReturnType<typeof setTimeout> | undefined;
   private watchActive = false;
   private polling = false;
+  private swept = false;
 
   constructor(directory: string, options: FileTransferStoreOptions = {}) {
     this.directory = directory;
@@ -312,7 +337,7 @@ export class FileTransferStore implements TransferStore {
     const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
     try {
       await writeFile(temporaryPath, JSON.stringify(value, null, 2), "utf8");
-      await rename(temporaryPath, path);
+      await retryBusy(() => rename(temporaryPath, path));
     } catch (err) {
       await unlink(temporaryPath).catch(() => undefined);
       throw err;
@@ -321,7 +346,7 @@ export class FileTransferStore implements TransferStore {
 
   private async unlinkIfPresent(path: string): Promise<void> {
     try {
-      await unlink(path);
+      await retryBusy(() => unlink(path));
     } catch (err) {
       if (!isNotFound(err)) {
         throw err;
@@ -333,7 +358,9 @@ export class FileTransferStore implements TransferStore {
     idempotencyKey: string,
   ): Promise<TransferLease | undefined> {
     try {
-      const raw = await readFile(this.leasePathFor(idempotencyKey), "utf8");
+      const raw = await retryBusy(() =>
+        readFile(this.leasePathFor(idempotencyKey), "utf8"),
+      );
       return JSON.parse(raw) as TransferLease;
     } catch (err) {
       if (isNotFound(err)) {
@@ -343,45 +370,91 @@ export class FileTransferStore implements TransferStore {
     }
   }
 
+  private async isStale(path: string): Promise<boolean> {
+    try {
+      const info = await stat(path);
+      return Date.now() - info.mtimeMs > LEASE_LOCK_STALE_MS;
+    } catch (err) {
+      if (isNotFound(err) || isSharingViolation(err)) {
+        return false;
+      }
+      throw err;
+    }
+  }
+
+  private async removeDirectory(path: string): Promise<void> {
+    try {
+      await retryBusy(() => rmdir(path));
+    } catch (err) {
+      if (!isNotFound(err)) {
+        throw err;
+      }
+    }
+  }
+
+  /**
+   * Removes a lock left by a dead process. A second directory lets only one
+   * waiter do this, so a slow waiter cannot remove a newly acquired lock.
+   */
+  private async breakStaleLock(lockPath: string): Promise<void> {
+    const guardPath = `${lockPath}.break`;
+    try {
+      await mkdir(guardPath);
+    } catch (err) {
+      if (!isAlreadyPresent(err) && !isSharingViolation(err)) {
+        throw err;
+      }
+      if (await this.isStale(guardPath)) {
+        await this.removeDirectory(guardPath);
+      }
+      return;
+    }
+    try {
+      if (await this.isStale(lockPath)) {
+        await this.removeDirectory(lockPath);
+      }
+    } finally {
+      await this.removeDirectory(guardPath);
+    }
+  }
+
+  /** Removes temporary files left by processes that died during a write. */
+  private async sweepTemporaryFiles(): Promise<void> {
+    for (const name of await readdir(this.directory)) {
+      const path = join(this.directory, name);
+      if (name.endsWith(".tmp") && (await this.isStale(path))) {
+        await this.unlinkIfPresent(path);
+      }
+    }
+  }
+
   private async withLeaseLock<T>(fn: () => Promise<T>): Promise<T> {
     await mkdir(this.directory, { recursive: true });
     const lockPath = this.lockPath();
+    const deadline = Date.now() + LEASE_LOCK_TIMEOUT_MS;
 
-    for (let attempt = 0; attempt < LEASE_LOCK_ATTEMPTS; attempt += 1) {
+    while (Date.now() < deadline) {
       try {
         await mkdir(lockPath);
       } catch (err) {
-        if (!isAlreadyPresent(err)) {
+        if (!isAlreadyPresent(err) && !isSharingViolation(err)) {
           throw err;
         }
-        let stale = false;
-        try {
-          const info = await stat(lockPath);
-          stale = Date.now() - info.mtimeMs > LEASE_LOCK_STALE_MS;
-        } catch (statErr) {
-          if (isNotFound(statErr)) {
-            continue;
-          }
-          throw statErr;
-        }
-        if (stale) {
-          try {
-            await rmdir(lockPath);
-          } catch (removeErr) {
-            if (!isNotFound(removeErr)) {
-              throw removeErr;
-            }
-          }
-          continue;
+        if (await this.isStale(lockPath)) {
+          await this.breakStaleLock(lockPath);
         }
         await delay(LEASE_LOCK_RETRY_MS);
         continue;
       }
 
       try {
+        if (!this.swept) {
+          await this.sweepTemporaryFiles();
+          this.swept = true;
+        }
         return await fn();
       } finally {
-        await rmdir(lockPath).catch(() => undefined);
+        await this.removeDirectory(lockPath).catch(() => undefined);
       }
     }
 
@@ -391,7 +464,7 @@ export class FileTransferStore implements TransferStore {
   async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
     const path = this.pathFor(idempotencyKey);
     try {
-      const raw = await readFile(path, "utf8");
+      const raw = await retryBusy(() => readFile(path, "utf8"));
       const parsed = JSON.parse(raw) as Record<string, unknown>;
       const upgraded = this.registry.upgrade(parsed);
       if (upgraded.migrated) {
@@ -452,24 +525,19 @@ export class FileTransferStore implements TransferStore {
     const stamped = this.registry.stamp(record);
     await mkdir(this.directory, { recursive: true });
     const path = this.pathFor(stamped.idempotencyKey);
-    let handle: Awaited<ReturnType<typeof open>>;
+    // Link a complete temporary file into place so no reader sees a partial record.
+    const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
     try {
-      handle = await open(path, "wx");
+      await writeFile(temporaryPath, JSON.stringify(stamped, null, 2), "utf8");
+      await link(temporaryPath, path);
     } catch (err) {
       if (isAlreadyPresent(err)) {
         return false;
       }
       throw err;
+    } finally {
+      await unlink(temporaryPath).catch(() => undefined);
     }
-
-    try {
-      await handle.writeFile(JSON.stringify(stamped, null, 2), "utf8");
-    } catch (err) {
-      await handle.close().catch(() => undefined);
-      await unlink(path).catch(() => undefined);
-      throw err;
-    }
-    await handle.close();
     await this.notifyLocalWrite(stamped);
     return true;
   }

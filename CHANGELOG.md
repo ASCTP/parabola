@@ -7,9 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `FileTransferStore` multi-process races: `create()` now publishes a complete record atomically (the directory's filesystem must support hard links), only one waiter can break a stale lease lock, waiters outlive the stale window, temporary files left by killed processes are removed, and transient Windows sharing errors are retried.
+
+### Tests
+
+- Multi-process race tests for the file store and the store server, run on Linux, macOS and Windows.
+
 ### Added
 
-- Seeded property-based test suite in `tests/property-based.test.ts` covering USDC amount parsing/formatting, cross-chain decimal conversion, EVM and Stellar address/hook encoding, CCTP V2 message/body decoding, and fee bounds (`PARABOLA_PBT_RUNS`, `PARABOLA_PBT_SEED`).
 - Resumable, rate-limited historical backfill (`backfill()`, `MemoryBackfillProgressStore`, `backfillProgressKey()`, `DEFAULT_BACKFILL_WINDOW_SIZE`, and `DEFAULT_BACKFILL_RPS`) in `@asctp/parabola/indexer`.
 - CycloneDX 1.5 JSON SBOM generation (`scripts/generate-sbom.mjs`, `pnpm sbom`, `pnpm sbom:check`) covering production dependencies with license-declaration verification in CI and automatic attachment to GitHub releases (`docs/SBOM.md`).
 - EIP-5792 atomic approve+burn batching helpers for Arc smart-account signers (`supportsAtomicBatching()`, `sendAtomicApproveAndBurnBatch()`, `Eip5792BatchError`, and `batching?: "auto" | "off"` on `TransferOptionsBase`).
