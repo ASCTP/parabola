@@ -10,6 +10,7 @@ function endpoint(
   overrides: Partial<WebhookEndpoint> = {},
 ): WebhookEndpoint {
   return {
+    schemaVersion: 1,
     id,
     url: `https://example.com/${id}`,
     secret: `secret_${id}`,
