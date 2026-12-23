@@ -12,7 +12,12 @@ import type {
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import type { EventInboxStore } from "./indexer/inbox.js";
 import type { StellarSyncResult } from "./indexer/stellar-sync.js";
-import type { SettlementMetrics } from "./observability.js";
+import {
+  runInSpan,
+  type SettlementMetrics,
+  type SettlementTracer,
+  type TraceContext,
+} from "./observability.js";
 import type { SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
 import type { InboxWebhookEvent } from "./webhooks/contracts.js";
@@ -96,7 +101,9 @@ export interface IndexerWorkerOptions {
     SettlementRuntime,
     "syncArcBurns" | "syncArcMints" | "syncStellarBurns" | "syncStellarMints"
   > &
-    Partial<Pick<SettlementRuntime, "watchArcBurns" | "watchArcMints">>;
+    Partial<
+      Pick<SettlementRuntime, "watchArcBurns" | "watchArcMints" | "tracer">
+    >;
   cursorStore: IndexerCursorStore;
   inboxStore?: EventInboxStore;
   onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
@@ -111,6 +118,11 @@ export interface IndexerWorkerOptions {
   /** Optional clock override. Defaults to Date.now. */
   now?: () => number;
   errorReporter?: ErrorReporter;
+  /**
+   * Tracer for worker cycle and task spans. Defaults to `runtime.tracer`, so a
+   * tracer configured only on the runtime still produces indexer spans.
+   */
+  tracer?: SettlementTracer;
   onCycle?: (cycle: WorkerCycleResult) => void;
   onError?: (error: unknown, task: IndexerTaskName) => void;
 }
@@ -149,7 +161,9 @@ const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
 
 interface Task {
   name: IndexerTaskName;
-  run: () => Promise<ArcSyncResult | StellarSyncResult>;
+  run: (
+    parentTraceContext?: TraceContext,
+  ) => Promise<ArcSyncResult | StellarSyncResult>;
 }
 
 interface StreamTask {
@@ -242,6 +256,12 @@ function buildWatchOptions(
   };
 }
 
+function resolveTracer(
+  options: IndexerWorkerOptions,
+): SettlementTracer | undefined {
+  return options.tracer ?? options.runtime.tracer;
+}
+
 function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
   const allTasks: Task[] = [];
   const pollTasks: Task[] = [];
@@ -258,7 +278,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
     if (burnsMode !== undefined) {
       const task: Task = {
         name: "arc-burns",
-        run: () =>
+        run: (parentTraceContext) =>
           options.runtime.syncArcBurns({
             network: stream.network,
             startBlock: stream.startBlock,
@@ -269,6 +289,8 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
+            tracer: resolveTracer(options),
+            parentTraceContext,
           }),
       };
       allTasks.push(task);
@@ -301,7 +323,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
     if (mintsMode !== undefined) {
       const task: Task = {
         name: "arc-mints",
-        run: () =>
+        run: (parentTraceContext) =>
           options.runtime.syncArcMints({
             network: stream.network,
             startBlock: stream.startBlock,
@@ -312,6 +334,8 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
+            tracer: resolveTracer(options),
+            parentTraceContext,
           }),
       };
       allTasks.push(task);
@@ -346,7 +370,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
       const stream = options.stellar;
       const task: Task = {
         name: "stellar-burns",
-        run: () =>
+        run: (parentTraceContext) =>
           options.runtime.syncStellarBurns({
             network: stream.network,
             startLedger: stream.startLedger,
@@ -355,6 +379,8 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
+            tracer: resolveTracer(options),
+            parentTraceContext,
           }),
       };
       allTasks.push(task);
@@ -364,7 +390,7 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
       const stream = options.stellar;
       const task: Task = {
         name: "stellar-mints",
-        run: () =>
+        run: (parentTraceContext) =>
           options.runtime.syncStellarMints({
             network: stream.network,
             startLedger: stream.startLedger,
@@ -373,6 +399,8 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
             inboxStore: options.inboxStore,
             onInboxEvent: options.onInboxEvent,
             ...metricsOpt,
+            tracer: resolveTracer(options),
+            parentTraceContext,
           }),
       };
       allTasks.push(task);
@@ -510,148 +538,173 @@ export function createIndexerWorker(
   }
 
   async function executeCycle(tasksToRun: Task[]): Promise<WorkerCycleResult> {
-    const startedAt = now();
-    inFlightCompleted = [];
+    return runInSpan(
+      resolveTracer(options),
+      "parabola.indexer.cycle",
+      { "parabola.indexer.task_count": tasksToRun.length },
+      undefined,
+      async (cycleSpan) => {
+        const startedAt = now();
+        inFlightCompleted = [];
 
-    const results = await Promise.all(
-      tasksToRun.map(async (task): Promise<WorkerTaskResult> => {
-        const state = streamStates.get(task.name) as InternalStreamState;
-        const current = now();
+        const results = await Promise.all(
+          tasksToRun.map(async (task): Promise<WorkerTaskResult> => {
+            const state = streamStates.get(task.name) as InternalStreamState;
+            const current = now();
 
-        if (state.state === "open") {
-          if (state.nextAttemptAt !== null && current < state.nextAttemptAt) {
-            options.metrics?.counter(
-              "parabola_indexer_stream_skipped_total",
-              1,
-              {
+            if (state.state === "open") {
+              if (
+                state.nextAttemptAt !== null &&
+                current < state.nextAttemptAt
+              ) {
+                options.metrics?.counter(
+                  "parabola_indexer_stream_skipped_total",
+                  1,
+                  {
+                    task: task.name,
+                    reason: "circuit_open",
+                  },
+                );
+                recordSupervisorMetrics(state);
+                return {
+                  task: task.name,
+                  ok: true,
+                  skipped: true,
+                  skipReason: "circuit_open",
+                };
+              }
+              state.state = "half_open";
+              recordSupervisorMetrics(state);
+            } else if (
+              state.state === "closed" &&
+              state.nextAttemptAt !== null &&
+              current < state.nextAttemptAt
+            ) {
+              options.metrics?.counter(
+                "parabola_indexer_stream_skipped_total",
+                1,
+                {
+                  task: task.name,
+                  reason: "backoff",
+                },
+              );
+              recordSupervisorMetrics(state);
+              return {
                 task: task.name,
-                reason: "circuit_open",
-              },
-            );
-            recordSupervisorMetrics(state);
-            return {
-              task: task.name,
-              ok: true,
-              skipped: true,
-              skipReason: "circuit_open",
-            };
-          }
-          state.state = "half_open";
-          recordSupervisorMetrics(state);
-        } else if (
-          state.state === "closed" &&
-          state.nextAttemptAt !== null &&
-          current < state.nextAttemptAt
-        ) {
-          options.metrics?.counter("parabola_indexer_stream_skipped_total", 1, {
-            task: task.name,
-            reason: "backoff",
-          });
-          recordSupervisorMetrics(state);
-          return {
-            task: task.name,
-            ok: true,
-            skipped: true,
-            skipReason: "backoff",
-          };
-        }
+                ok: true,
+                skipped: true,
+                skipReason: "backoff",
+              };
+            }
 
-        const taskStartedAt = now();
-        state.inFlight = true;
-        try {
-          const result = await task.run();
-          const completedAt = now();
-          state.state = "closed";
-          state.consecutiveFailures = 0;
-          state.backoffMs = 0;
-          state.nextAttemptAt = null;
-          state.lastSuccessAt = completedAt;
-          state.lastError = undefined;
+            const taskStartedAt = now();
+            state.inFlight = true;
+            try {
+              const result = await runInSpan(
+                resolveTracer(options),
+                "parabola.indexer.task",
+                { "parabola.indexer.task": task.name },
+                cycleSpan.context,
+                (taskSpan) => task.run(taskSpan.context),
+              );
+              const completedAt = now();
+              state.state = "closed";
+              state.consecutiveFailures = 0;
+              state.backoffMs = 0;
+              state.nextAttemptAt = null;
+              state.lastSuccessAt = completedAt;
+              state.lastError = undefined;
 
-          options.metrics?.counter("parabola_indexer_task_total", 1, {
-            task: task.name,
-            status: "ok",
-          });
-          options.metrics?.histogram(
-            "parabola_indexer_task_duration_ms",
-            completedAt - taskStartedAt,
-            { task: task.name },
-          );
-          recordSupervisorMetrics(state);
-          return { task: task.name, ok: true, result };
-        } catch (error) {
-          const failedAt = now();
-          state.consecutiveFailures += 1;
-          state.lastFailureAt = failedAt;
-          state.lastError =
-            error instanceof Error ? error.message : String(error);
+              options.metrics?.counter("parabola_indexer_task_total", 1, {
+                task: task.name,
+                status: "ok",
+              });
+              options.metrics?.histogram(
+                "parabola_indexer_task_duration_ms",
+                completedAt - taskStartedAt,
+                { task: task.name },
+              );
+              recordSupervisorMetrics(state);
+              return { task: task.name, ok: true, result };
+            } catch (error) {
+              const failedAt = now();
+              state.consecutiveFailures += 1;
+              state.lastFailureAt = failedAt;
+              state.lastError =
+                error instanceof Error ? error.message : String(error);
 
-          if (
-            state.state === "half_open" ||
-            state.consecutiveFailures >= breakerFailureThreshold
-          ) {
-            state.state = "open";
-            const delay = applyJitter(
-              breakerProbeIntervalMs,
-              jitterRatio,
-              random,
-            );
-            state.backoffMs = delay;
-            state.nextAttemptAt = failedAt + delay;
-          } else {
-            const rawDelay = Math.min(
-              maxBackoffMs,
-              initialBackoffMs *
-                backoffFactor ** (state.consecutiveFailures - 1),
-            );
-            const delay = Math.min(
-              maxBackoffMs,
-              applyJitter(rawDelay, jitterRatio, random),
-            );
-            state.backoffMs = delay;
-            state.nextAttemptAt = failedAt + delay;
-          }
+              if (
+                state.state === "half_open" ||
+                state.consecutiveFailures >= breakerFailureThreshold
+              ) {
+                state.state = "open";
+                const delay = applyJitter(
+                  breakerProbeIntervalMs,
+                  jitterRatio,
+                  random,
+                );
+                state.backoffMs = delay;
+                state.nextAttemptAt = failedAt + delay;
+              } else {
+                const rawDelay = Math.min(
+                  maxBackoffMs,
+                  initialBackoffMs *
+                    backoffFactor ** (state.consecutiveFailures - 1),
+                );
+                const delay = Math.min(
+                  maxBackoffMs,
+                  applyJitter(rawDelay, jitterRatio, random),
+                );
+                state.backoffMs = delay;
+                state.nextAttemptAt = failedAt + delay;
+              }
 
-          options.metrics?.counter("parabola_indexer_task_total", 1, {
-            task: task.name,
-            status: "error",
-          });
-          options.metrics?.histogram(
-            "parabola_indexer_task_duration_ms",
-            failedAt - taskStartedAt,
-            { task: task.name },
-          );
-          recordSupervisorMetrics(state);
-          reportUnexpectedError(options.errorReporter, error, {
-            component: "worker",
-            phase: task.name,
-          });
-          options.onError?.(error, task.name);
-          return { task: task.name, ok: false, error };
-        } finally {
-          state.inFlight = false;
-          inFlightCompleted.push(task.name);
-        }
-      }),
+              options.metrics?.counter("parabola_indexer_task_total", 1, {
+                task: task.name,
+                status: "error",
+              });
+              options.metrics?.histogram(
+                "parabola_indexer_task_duration_ms",
+                failedAt - taskStartedAt,
+                { task: task.name },
+              );
+              recordSupervisorMetrics(state);
+              reportUnexpectedError(options.errorReporter, error, {
+                component: "worker",
+                phase: task.name,
+              });
+              options.onError?.(error, task.name);
+              return { task: task.name, ok: false, error };
+            } finally {
+              state.inFlight = false;
+              inFlightCompleted.push(task.name);
+            }
+          }),
+        );
+
+        const finishedAt = now();
+        const failed = results.filter((result) => !result.ok).length;
+        cycleSpan.setAttribute(
+          "parabola.indexer.status",
+          failed === 0 ? "ok" : "partial",
+        );
+        options.metrics?.counter("parabola_indexer_cycle_total", 1, {
+          status: failed === 0 ? "ok" : "partial",
+        });
+        options.metrics?.histogram(
+          "parabola_indexer_cycle_duration_ms",
+          finishedAt - startedAt,
+        );
+
+        const cycle: WorkerCycleResult = {
+          startedAt,
+          finishedAt,
+          tasks: results,
+        };
+        options.onCycle?.(cycle);
+        return cycle;
+      },
     );
-
-    const finishedAt = now();
-    const failed = results.filter((result) => !result.ok).length;
-    options.metrics?.counter("parabola_indexer_cycle_total", 1, {
-      status: failed === 0 ? "ok" : "partial",
-    });
-    options.metrics?.histogram(
-      "parabola_indexer_cycle_duration_ms",
-      finishedAt - startedAt,
-    );
-
-    const cycle: WorkerCycleResult = {
-      startedAt,
-      finishedAt,
-      tasks: results,
-    };
-    options.onCycle?.(cycle);
-    return cycle;
   }
 
   async function runTasks(tasksToRun: Task[]): Promise<WorkerCycleResult> {

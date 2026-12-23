@@ -34,8 +34,23 @@ describe("Iris reattestation for expired fast transfers", () => {
           JSON.stringify({
             messages: [
               {
-                message: "0xnewmessage",
-                attestation: "0xnewattestation",
+                message: "0x1a2b3c",
+                attestation: "0x4d5e6f",
+                eventNonce:
+                  "0x57b2f1abb6cd742baaaeae7667bf6b2200336cccfa63812fd025c0ed21151c44",
+                cctpVersion: 2,
+                decodedMessage: {
+                  sourceDomain: "26",
+                  destinationDomain: "27",
+                  nonce:
+                    "0x57b2f1abb6cd742baaaeae7667bf6b2200336cccfa63812fd025c0ed21151c44",
+                  sender:
+                    "0x0000000000000000000000008fe6b999dc680ccfdd5bf7eb0974218be2542daa",
+                  recipient:
+                    "0xda6f9ee0786c812344d82817ef19b648b4af120f8bd10bf658e6b99eacff24b8",
+                  destinationCaller:
+                    "0x0000000000000000000000000000000000000000000000000000000000000000",
+                },
                 status: "complete",
               },
             ],
@@ -55,7 +70,7 @@ describe("Iris reattestation for expired fast transfers", () => {
       onReattested,
     });
 
-    expect(result.attestation).toBe("0xnewattestation");
+    expect(result.attestation).toBe("0x4d5e6f");
     expect(onReattested).toHaveBeenCalledWith({
       nonce: SAMPLE_NONCE,
       transactionHash: "0xburn1",
@@ -79,8 +94,23 @@ describe("Iris reattestation for expired fast transfers", () => {
           JSON.stringify({
             messages: [
               {
-                message: "0xexpiredmessage",
-                attestation: "0xexpiredattestation",
+                message: "0x7a8b9c",
+                attestation: "0xdeadbeef",
+                eventNonce:
+                  "0x57b2f1abb6cd742baaaeae7667bf6b2200336cccfa63812fd025c0ed21151c44",
+                cctpVersion: 2,
+                decodedMessage: {
+                  sourceDomain: "26",
+                  destinationDomain: "27",
+                  nonce:
+                    "0x57b2f1abb6cd742baaaeae7667bf6b2200336cccfa63812fd025c0ed21151c44",
+                  sender:
+                    "0x0000000000000000000000008fe6b999dc680ccfdd5bf7eb0974218be2542daa",
+                  recipient:
+                    "0xda6f9ee0786c812344d82817ef19b648b4af120f8bd10bf658e6b99eacff24b8",
+                  destinationCaller:
+                    "0x0000000000000000000000000000000000000000000000000000000000000000",
+                },
                 status: "pending_confirmations",
               },
             ],
@@ -93,8 +123,23 @@ describe("Iris reattestation for expired fast transfers", () => {
           JSON.stringify({
             messages: [
               {
-                message: "0xnewmessage",
-                attestation: "0xnewattestation",
+                message: "0x1a2b3c",
+                attestation: "0x4d5e6f",
+                eventNonce:
+                  "0x57b2f1abb6cd742baaaeae7667bf6b2200336cccfa63812fd025c0ed21151c44",
+                cctpVersion: 2,
+                decodedMessage: {
+                  sourceDomain: "26",
+                  destinationDomain: "27",
+                  nonce:
+                    "0x57b2f1abb6cd742baaaeae7667bf6b2200336cccfa63812fd025c0ed21151c44",
+                  sender:
+                    "0x0000000000000000000000008fe6b999dc680ccfdd5bf7eb0974218be2542daa",
+                  recipient:
+                    "0xda6f9ee0786c812344d82817ef19b648b4af120f8bd10bf658e6b99eacff24b8",
+                  destinationCaller:
+                    "0x0000000000000000000000000000000000000000000000000000000000000000",
+                },
                 status: "complete",
               },
             ],
@@ -112,8 +157,8 @@ describe("Iris reattestation for expired fast transfers", () => {
       pollTimeout: 1000,
     });
 
-    expect(result.attestation).toBe("0xnewattestation");
-    expect(result.attestation).not.toBe("0xexpiredattestation");
+    expect(result.attestation).toBe("0x4d5e6f");
+    expect(result.attestation).not.toBe("0xdeadbeef");
   });
 
   it("keeps polling when the onReattested callback throws", async () => {
@@ -129,8 +174,23 @@ describe("Iris reattestation for expired fast transfers", () => {
           JSON.stringify({
             messages: [
               {
-                message: "0xnewmessage",
-                attestation: "0xnewattestation",
+                message: "0x1a2b3c",
+                attestation: "0x4d5e6f",
+                eventNonce:
+                  "0x57b2f1abb6cd742baaaeae7667bf6b2200336cccfa63812fd025c0ed21151c44",
+                cctpVersion: 2,
+                decodedMessage: {
+                  sourceDomain: "26",
+                  destinationDomain: "27",
+                  nonce:
+                    "0x57b2f1abb6cd742baaaeae7667bf6b2200336cccfa63812fd025c0ed21151c44",
+                  sender:
+                    "0x0000000000000000000000008fe6b999dc680ccfdd5bf7eb0974218be2542daa",
+                  recipient:
+                    "0xda6f9ee0786c812344d82817ef19b648b4af120f8bd10bf658e6b99eacff24b8",
+                  destinationCaller:
+                    "0x0000000000000000000000000000000000000000000000000000000000000000",
+                },
                 status: "complete",
               },
             ],
@@ -154,7 +214,7 @@ describe("Iris reattestation for expired fast transfers", () => {
 
     expect(onReattested).toHaveBeenCalledTimes(1);
     expect(fetchSpy).toHaveBeenCalledTimes(2);
-    expect(result.attestation).toBe("0xnewattestation");
+    expect(result.attestation).toBe("0x4d5e6f");
   });
 
   it("throws ReattestationError on non-2xx responses or empty nonce", async () => {

@@ -18,6 +18,19 @@ export {
 } from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
 export {
+  IrisSchemaError,
+  validateIrisFeesResponse,
+  assertIrisFeesResponse,
+  validateIrisMessagesResponse,
+  assertIrisMessagesResponse,
+  validateIrisErrorResponse,
+  assertIrisErrorResponse,
+} from "./iris/schema.js";
+export type {
+  IrisErrorResponse,
+  IrisSchemaViolation,
+} from "./iris/schema.js";
+export {
   ReattestationError,
   isAttestationExpired,
   reattestAndPoll,
