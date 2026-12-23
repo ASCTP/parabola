@@ -1,0 +1,20 @@
+{
+  "name": "payouts-demo",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Batch payout reference: upload a CSV, validate and simulate every row, require a second approver, then execute through the durable runtime.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@asctp/parabola": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vite": "^6.4.6"
+  }
+}
