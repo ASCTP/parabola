@@ -388,12 +388,42 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     labels: ["outcome"],
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.webhookDeliveryDurationMs,
   },
+  parabola_webhook_attempt_latency_ms: {
+    name: "parabola_webhook_attempt_latency_ms",
+    kind: "histogram",
+    unit: "ms",
+    description:
+      "Latency of individual outbound webhook delivery attempts by endpoint.",
+    labels: ["endpoint_id", "outcome"],
+    boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.webhookDeliveryDurationMs,
+  },
   parabola_webhook_replay_total: {
     name: "parabola_webhook_replay_total",
     kind: "counter",
     unit: "{replay}",
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
+  },
+  parabola_webhook_in_flight: {
+    name: "parabola_webhook_in_flight",
+    kind: "gauge",
+    unit: "{delivery}",
+    description: "Number of outbound webhook deliveries currently in flight.",
+  },
+  parabola_webhook_queue_depth: {
+    name: "parabola_webhook_queue_depth",
+    kind: "gauge",
+    unit: "{delivery}",
+    description: "Number of due webhook deliveries queued per endpoint.",
+    labels: ["endpoint_id"],
+  },
+  parabola_webhook_throttled_total: {
+    name: "parabola_webhook_throttled_total",
+    kind: "counter",
+    unit: "{delivery}",
+    description:
+      "Total webhook deliveries deferred due to rate limits or adaptive backoff.",
+    labels: ["endpoint_id", "reason"],
   },
 };
 
