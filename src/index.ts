@@ -52,6 +52,20 @@ export {
 export { decimalsForChain } from "./utils/amount.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
 export {
+  ArcFeeCeilingExceededError,
+  DEFAULT_PRIORITY_FEE_PER_GAS,
+  DEFAULT_REPLACEMENT_BUMP_BPS,
+  bumpArcGasFees,
+  computeArcGasFees,
+  submitArcWithReplacement,
+} from "./chains/arc-gas.js";
+export type {
+  ArcComputedFees,
+  ArcGasOptions,
+  ArcReplacementResult,
+  SubmitArcWithReplacementParams,
+} from "./chains/arc-gas.js";
+export {
   Eip5792BatchError,
   sendAtomicApproveAndBurnBatch,
   supportsAtomicBatching,
