@@ -1,3 +1,5 @@
+export interface OpenApiDocument {
+  openapi: "3.1.0";
 import type { TransferRecord } from "./execution/contracts.js";
 import { HttpRequestError } from "./http-json.js";
 import {

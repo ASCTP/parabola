@@ -191,6 +191,20 @@ export function assertWebhookEndpoint(
       endpoint.id,
     );
   }
+  if (!options.allowUnsafeUrls) {
+    if (url.username !== "" || url.password !== "") {
+      throw new WebhookConfigurationError(
+        "Webhook endpoint url must not contain credentials",
+        endpoint.id,
+      );
+    }
+    if (isUnsafeHost(url.hostname)) {
+      throw new WebhookConfigurationError(
+        "Webhook endpoint url must not target a private or loopback host",
+        endpoint.id,
+      );
+    }
+  }
 }
 
 export function assertWebhookEndpoints(

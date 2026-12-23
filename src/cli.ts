@@ -75,6 +75,7 @@ export {
 export interface CliIo {
   stdout: { write(chunk: string): unknown };
   stderr: { write(chunk: string): unknown };
+  fetch?: import("./webhooks/contracts.js").WebhookFetch;
 }
 
 export interface CliDependencies {
