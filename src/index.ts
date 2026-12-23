@@ -52,6 +52,20 @@ export {
 export { decimalsForChain } from "./utils/amount.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
 export {
+  ArcFeeCeilingExceededError,
+  DEFAULT_PRIORITY_FEE_PER_GAS,
+  DEFAULT_REPLACEMENT_BUMP_BPS,
+  bumpArcGasFees,
+  computeArcGasFees,
+  submitArcWithReplacement,
+} from "./chains/arc-gas.js";
+export type {
+  ArcComputedFees,
+  ArcGasOptions,
+  ArcReplacementResult,
+  SubmitArcWithReplacementParams,
+} from "./chains/arc-gas.js";
+export {
   Eip5792BatchError,
   sendAtomicApproveAndBurnBatch,
   supportsAtomicBatching,
@@ -74,6 +88,23 @@ export type {
   BuildStellarTrustlineOptions,
   StellarTrustlineTransaction,
 } from "./chains/stellar-trustline.js";
+export {
+  DEFAULT_INCLUSION_FEE_HEADROOM_STROOPS,
+  DEFAULT_MAX_STELLAR_FEE_STROOPS,
+  DEFAULT_RESOURCE_FEE_HEADROOM_BPS,
+  StellarFeeCapExceededError,
+  StellarRestoreError,
+  StellarSubmissionFailedError,
+  computeStellarFeeWithHeadroom,
+  submitSorobanWithResilience,
+} from "./chains/stellar-resilience.js";
+export type {
+  SorobanPollStatus,
+  SorobanSimulationResult,
+  StellarFeeHeadroomInput,
+  StellarFeeHeadroomResult,
+  SubmitSorobanResilientOptions,
+} from "./chains/stellar-resilience.js";
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
 // structurally similar but distinct Keypair types, which the compiler cannot reconcile and
