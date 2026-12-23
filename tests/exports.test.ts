@@ -149,6 +149,9 @@ describe("package subpath exports", () => {
     expect(webhooks.signWebhookPayload).toBeTypeOf("function");
     expect(webhooks.verifyWebhookSignature).toBeTypeOf("function");
     expect(webhooks.transferWebhookEvent).toBeTypeOf("function");
+    expect(webhooks.PubSubWebhookTransport).toBeTypeOf("function");
+    expect(webhooks.assertPubSubTopicName).toBeTypeOf("function");
+    expect(webhooks.classifyPubSubError).toBeTypeOf("function");
     expect(webhooks.inboxWebhookEvent).toBeTypeOf("function");
   });
 });
