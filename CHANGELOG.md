@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Resumable, rate-limited historical backfill (`backfill()`, `MemoryBackfillProgressStore`, `backfillProgressKey()`, `DEFAULT_BACKFILL_WINDOW_SIZE`, and `DEFAULT_BACKFILL_RPS`) in `@asctp/parabola/indexer`.
 - CycloneDX 1.5 JSON SBOM generation (`scripts/generate-sbom.mjs`, `pnpm sbom`, `pnpm sbom:check`) covering production dependencies with license-declaration verification in CI and automatic attachment to GitHub releases (`docs/SBOM.md`).
 - EIP-5792 atomic approve+burn batching helpers for Arc smart-account signers (`supportsAtomicBatching()`, `sendAtomicApproveAndBurnBatch()`, `Eip5792BatchError`, and `batching?: "auto" | "off"` on `TransferOptionsBase`).
 - Documentation TypeScript code-sample typechecker (`scripts/check-doc-samples.mjs`, `pnpm check:docs`) supporting `ignore` / `partial` fence annotations and reporting exact `file:line` compiler diagnostics.
