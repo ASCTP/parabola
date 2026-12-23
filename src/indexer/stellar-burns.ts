@@ -44,7 +44,10 @@ function bytesToHex(value: unknown): Hex | undefined {
   return toHex(value);
 }
 
-function decodeBurn(event: rpc.Api.EventResponse): StellarBurnLog | undefined {
+/** @internal Exported for the decoder fuzz tests; not part of the package API. */
+export function decodeBurn(
+  event: rpc.Api.EventResponse,
+): StellarBurnLog | undefined {
   if (
     event.type !== "contract" ||
     !event.inSuccessfulContractCall ||

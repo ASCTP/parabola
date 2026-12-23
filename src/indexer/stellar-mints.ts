@@ -23,7 +23,10 @@ interface StellarMintLog {
   amount: bigint;
 }
 
-function decodeMint(event: rpc.Api.EventResponse): StellarMintLog | undefined {
+/** @internal Exported for the decoder fuzz tests; not part of the package API. */
+export function decodeMint(
+  event: rpc.Api.EventResponse,
+): StellarMintLog | undefined {
   if (
     event.type !== "contract" ||
     !event.inSuccessfulContractCall ||

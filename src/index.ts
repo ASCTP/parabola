@@ -79,6 +79,7 @@ export {
   TransferError,
   SubmissionTimeoutError,
   AttestationNotReadyError,
+  CctpMessageDecodeError,
   IrisRequestError,
   PARABOLA_ERROR_CODES,
   errorCode,
