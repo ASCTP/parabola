@@ -202,7 +202,9 @@ async function runStoreDurationContract(
     );
 
     expect(store.listRecentDurations).toBeDefined();
-    const listRecentDurations = store.listRecentDurations!;
+    const listRecentDurations = store.listRecentDurations as NonNullable<
+      typeof store.listRecentDurations
+    >;
 
     const all = await listRecentDurations.call(store, {
       from: "arc",
