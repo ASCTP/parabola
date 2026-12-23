@@ -1,0 +1,114 @@
+name: Helm chart
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: helm-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  lint-and-template:
+    name: Helm lint and template fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test:helm
+      - run: pnpm vitest run tests/helm-chart.test.ts
+
+  kind:
+    name: Kind install and readiness
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - uses: azure/setup-helm@v4
+        with:
+          version: v3.16.4
+      - uses: azure/setup-kubectl@v4
+      - uses: helm/kind-action@v1.12.0
+        with:
+          version: v0.25.0
+          cluster_name: parabola
+      - name: Build and load the image
+        run: |
+          docker build -t parabola:ci .
+          kind load docker-image parabola:ci --name parabola
+      - name: Create the file store persistent volume
+        run: |
+          kubectl apply -f - <<'EOF'
+          apiVersion: v1
+          kind: PersistentVolume
+          metadata:
+            name: parabola-store-pv
+          spec:
+            capacity:
+              storage: 1Gi
+            accessModes:
+              - ReadWriteOnce
+            persistentVolumeReclaimPolicy: Retain
+            storageClassName: ""
+            hostPath:
+              path: /tmp/parabola-store-data
+              type: DirectoryOrCreate
+          ---
+          apiVersion: v1
+          kind: PersistentVolumeClaim
+          metadata:
+            name: parabola-store-data
+          spec:
+            accessModes:
+              - ReadWriteOnce
+            storageClassName: ""
+            volumeName: parabola-store-pv
+            resources:
+              requests:
+                storage: 1Gi
+          EOF
+      - name: Install the chart
+        run: |
+          helm upgrade --install parabola deploy/helm/parabola \
+            -f deploy/helm/parabola/ci/values-kind.yaml \
+            --wait --timeout 5m
+      - name: Verify readiness
+        run: |
+          kubectl get deploy,svc,pdb,sa,pvc
+          for component in api worker store; do
+            kubectl wait --for=condition=Ready pod \
+              -l "app.kubernetes.io/instance=parabola,app.kubernetes.io/component=${component}" \
+              --timeout=180s
+          done
+          kubectl port-forward svc/parabola-api 8787:8787 >/tmp/parabola-port-forward.log 2>&1 &
+          PF_PID=$!
+          trap 'kill $PF_PID 2>/dev/null || true' EXIT
+          for attempt in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:8787/health | grep -q '"status":"ok"'; then
+              echo "API health check passed"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "API health check failed"
+          cat /tmp/parabola-port-forward.log
+          exit 1
+      - name: Collect diagnostics
+        if: failure()
+        run: |
+          kubectl describe pods
+          kubectl logs -l app.kubernetes.io/instance=parabola --all-containers --tail=200

@@ -1,0 +1,25 @@
+{
+  "maxDirectDependencies": 2,
+  "maxTotalProductionDependencies": 65,
+  "allowedLicenses": [
+    "MIT",
+    "ISC",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "CC0-1.0",
+    "Unlicense",
+    "BlueOak-1.0.0",
+    "WTFPL"
+  ],
+  "bannedPackages": [
+    "event-stream",
+    "flatmap-stream",
+    "node-ipc",
+    "colors",
+    "faker",
+    "left-pad"
+  ],
+  "approvedInstallScripts": []
+}

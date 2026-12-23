@@ -7,16 +7,19 @@ import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
 } from "../execution/reconciler.js";
+import { runInSpan } from "../observability.js";
 import { toRawAmount } from "../utils/amount.js";
 import { evmAddressToBytes32 } from "../utils/encoding.js";
 import type { IndexerSummary, StellarBurnIndexOptions } from "./contracts.js";
 import { InvalidLedgerRangeError } from "./errors.js";
+import { recordInboxOutcomes } from "./inbox.js";
 import { readStellarEvents } from "./stellar-events.js";
 
 const EVENT_NAME = "deposit_for_burn";
 
 interface StellarBurnLog {
   transactionHash: string;
+  ledger: number;
   burnToken: string;
   amount: bigint;
   depositor: string;
@@ -81,6 +84,7 @@ export function decodeBurn(
 
   return {
     transactionHash: event.txHash,
+    ledger: event.ledger,
     burnToken,
     amount,
     depositor,
@@ -150,54 +154,136 @@ export async function indexStellarBurns(
     busy: [],
   };
 
-  const candidates = (await store.list()).filter((record) =>
-    isStellarBurnCandidate(record, options.network),
-  );
-  if (candidates.length === 0) {
-    return summary;
-  }
-
-  const burns = await readStellarBurns(options);
-  for (const record of candidates) {
-    if (!record.sourceAddress) {
-      summary.skipped.push(record.idempotencyKey);
-      continue;
-    }
-
-    const expected = expectedBurn(record);
-    const matches = burns.filter((burn) => matchesBurn(expected, burn));
-    if (matches.length === 0) {
-      summary.unmatched.push(record.idempotencyKey);
-      continue;
-    }
-    if (matches.length > 1) {
-      summary.ambiguous.push(record.idempotencyKey);
-      continue;
-    }
-
-    const match = matches[0];
-    if (!match) {
-      summary.unmatched.push(record.idempotencyKey);
-      continue;
-    }
-
-    try {
-      const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
-        idempotencyKey: record.idempotencyKey,
-        evidence: { burnTxHash: match.transactionHash },
-      });
-      summary.reconciled.push(outcome);
-    } catch (err) {
-      if (
-        err instanceof TransferConflictError &&
-        err.reason === "in_progress"
-      ) {
-        summary.busy.push(record.idempotencyKey);
-        continue;
+  return runInSpan(
+    options.tracer,
+    "parabola.indexer.stellar_burns",
+    {
+      "parabola.chain": "stellar",
+      "parabola.network": options.network,
+      "parabola.indexer.operation": "burns",
+    },
+    options.parentTraceContext,
+    async (indexSpan) => {
+      const allRecords = await store.list();
+      const candidates = allRecords.filter((record) =>
+        isStellarBurnCandidate(record, options.network),
+      );
+      if (candidates.length === 0 && !options.inboxStore) {
+        return summary;
       }
-      throw err;
-    }
-  }
 
-  return summary;
+      const burns = await runInSpan(
+        options.tracer,
+        "parabola.chain.read",
+        {
+          "parabola.chain": "stellar",
+          "parabola.network": options.network,
+          "parabola.chain.operation": "get_events",
+        },
+        indexSpan.context,
+        () => readStellarBurns(options),
+      );
+      const matchedTxHashes = new Set<string>();
+      const ambiguousTxHashes = new Set<string>();
+      const knownTxHashes = new Set<string>(
+        allRecords
+          .filter(
+            (record) =>
+              record.from === "stellar" &&
+              record.to === "arc" &&
+              record.network === options.network &&
+              record.burnTxHash !== undefined,
+          )
+          .map((record) => (record.burnTxHash as string).toLowerCase()),
+      );
+
+      for (const record of candidates) {
+        if (!record.sourceAddress) {
+          summary.skipped.push(record.idempotencyKey);
+          continue;
+        }
+
+        const expected = expectedBurn(record);
+        const matches = burns.filter((burn) => matchesBurn(expected, burn));
+        if (matches.length === 0) {
+          summary.unmatched.push(record.idempotencyKey);
+          continue;
+        }
+        if (matches.length > 1) {
+          summary.ambiguous.push(record.idempotencyKey);
+          for (const match of matches) {
+            ambiguousTxHashes.add(match.transactionHash.toLowerCase());
+          }
+          continue;
+        }
+
+        const match = matches[0];
+        if (!match) {
+          summary.unmatched.push(record.idempotencyKey);
+          continue;
+        }
+
+        try {
+          const outcome: ReconcileTransferOutcome = await runInSpan(
+            options.tracer,
+            "parabola.indexer.reconcile",
+            {
+              "parabola.route": `${record.from}->${record.to}`,
+              "parabola.network": record.network,
+              "parabola.idempotency_key": record.idempotencyKey,
+              "parabola.tx.burn": match.transactionHash,
+            },
+            record.traceContext ?? indexSpan.context,
+            () =>
+              reconcileTransfer(store, {
+                idempotencyKey: record.idempotencyKey,
+                evidence: { burnTxHash: match.transactionHash },
+                source: "indexer:stellar-burns",
+              }),
+          );
+          summary.reconciled.push(outcome);
+          matchedTxHashes.add(match.transactionHash.toLowerCase());
+        } catch (err) {
+          if (
+            err instanceof TransferConflictError &&
+            err.reason === "in_progress"
+          ) {
+            summary.busy.push(record.idempotencyKey);
+            matchedTxHashes.add(match.transactionHash.toLowerCase());
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (options.inboxStore) {
+        await recordInboxOutcomes({
+          inboxStore: options.inboxStore,
+          onInboxEvent: options.onInboxEvent,
+          chain: "stellar",
+          kind: "burn",
+          network: options.network,
+          observed: burns.map((burn) => ({
+            transactionHash: burn.transactionHash,
+            position: BigInt(burn.ledger),
+            event: {
+              chain: "stellar",
+              kind: "burn",
+              burnToken: burn.burnToken,
+              amount: burn.amount,
+              depositor: burn.depositor,
+              mintRecipient: burn.mintRecipient,
+              destinationDomain: burn.destinationDomain,
+              hookData: burn.hookData,
+            },
+          })),
+          matchedTxHashes,
+          ambiguousTxHashes,
+          knownTxHashes,
+        });
+      }
+
+      return summary;
+    },
+  );
 }
