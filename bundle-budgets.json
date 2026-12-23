@@ -10,5 +10,6 @@
   "providers": 307200,
   "webhooks": 307200,
   "redis": 307200,
+  "solana": 16384,
   "cli": 819200
 }

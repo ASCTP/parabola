@@ -738,6 +738,7 @@ The distinction that matters most in a service is between a transfer that is mer
 | `AttestationNotReadyError` | Circle has not attested this burn yet. Retryable. | Retry later, typically `409` |
 | `TransferError` with `code === "ATTESTATION_NOT_READY"` | Same condition, wrapped by `transfer()`. Retryable. | Retry later, typically `409` |
 | `TransferError` without a code | A real failure after the burn, for example the mint step was rejected. | Stop, typically `502` |
+| `UserRejectedError` | The user declined to sign in their wallet. Nothing was submitted. | Ask the user, then call again with the same idempotency key |
 | `SubmissionTimeoutError` | A transaction was broadcast but not confirmed in time. `hash` names it. | Reconcile against the chain |
 | `IrisRequestError` | Circle's Iris API returned a non-OK response or the request failed. `status` holds the HTTP status when there was a response. | Treat as an upstream outage |
 

@@ -131,10 +131,10 @@ export function assertChainAdapterConforms<
         `expected ${expected}, received ${String(adapter.chain)}`,
       );
     }
-  } else if (adapter.chain !== "arc" && adapter.chain !== "stellar") {
+  } else if (!["arc", "stellar", "solana"].includes(adapter.chain)) {
     throw new ConformanceError(
       "chain",
-      `expected "arc" or "stellar", received ${String(adapter.chain)}`,
+      `expected "arc", "stellar", or "solana", received ${String(adapter.chain)}`,
     );
   }
 

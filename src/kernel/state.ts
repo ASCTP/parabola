@@ -16,6 +16,7 @@ export type TransferEvent =
   | { type: "BURN_STARTED" }
   | { type: "BURN_CONFIRMED" }
   | { type: "BURN_FAILED" }
+  | { type: "BURN_DECLINED" }
   | { type: "ATTESTATION_STARTED" }
   | { type: "ATTESTATION_READY" }
   | { type: "MINT_STARTED" }
@@ -38,6 +39,7 @@ const TRANSITIONS: Record<
   burning: {
     BURN_CONFIRMED: "burned",
     BURN_FAILED: "failed",
+    BURN_DECLINED: "planned",
     RECOVERY_REQUIRED: "recoverable",
     MINT_CONFIRMED: "minted",
   },
