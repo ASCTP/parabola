@@ -184,3 +184,12 @@ export const solanaChainAdapter: SolanaChainAdapter = {
     assertValidSolanaAddress(request.recipient);
   },
 };
+
+export {
+  SolanaWalletError,
+  createWalletStandardSigner,
+  type SolanaWalletErrorCode,
+  type WalletStandardAccountLike,
+  type WalletStandardSignerOptions,
+  type WalletStandardWalletLike,
+} from "./wallet-standard.js";

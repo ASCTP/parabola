@@ -96,6 +96,7 @@ export {
   TransferError,
   SubmissionTimeoutError,
   AttestationNotReadyError,
+  UserRejectedError,
   IrisRequestError,
   PARABOLA_ERROR_CODES,
   errorCode,

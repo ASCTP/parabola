@@ -36,10 +36,45 @@ base pattern for this approach.
   **object**, not a plain string, and it never throws; check `.error` on every call). Your
   callback just needs to unwrap `.signedTxXdr`.
 
+- `SolanaSigner` can be built from any [Wallet Standard](https://github.com/wallet-standard/wallet-standard)
+  wallet. See [Solana wallets](#solana-wallets) below.
+
 **Reference:** [`demos/wallet-transfer-demo/`](demos/wallet-transfer-demo) is the full working
 example of this pattern, specifically
 [`src/lib/arcWallet.ts`](demos/wallet-transfer-demo/src/lib/arcWallet.ts) and
 [`src/lib/stellarWallet.ts`](demos/wallet-transfer-demo/src/lib/stellarWallet.ts).
+
+### Solana wallets
+
+`createWalletStandardSigner()` turns an account from any Wallet Standard wallet into a
+`SolanaSigner`. Your app finds and connects the wallet; Parabola needs no wallet package.
+
+```ts ignore
+import { getWallets } from "@wallet-standard/app";
+import { createWalletStandardSigner } from "@asctp/parabola/solana";
+
+const wallet = getWallets()
+  .get()
+  .find((w) => "solana:signTransaction" in w.features);
+if (!wallet) throw new Error("No Solana wallet found");
+
+const { accounts } = await wallet.features["standard:connect"].connect();
+
+const signer = createWalletStandardSigner({
+  wallet,
+  account: accounts[0],
+  network: "testnet", // Solana devnet
+});
+```
+
+- `UserRejectedError` (code `USER_REJECTED`, exported from `@asctp/parabola`) means the user
+  declined. Nothing was submitted. With the durable runtime, a transfer whose burn was
+  declined goes back to `planned`, so calling it again with the same idempotency key asks the
+  user once more. A declined mint leaves the transfer `recoverable`, as any other failure
+  after the burn does.
+- `SolanaWalletError` means the wallet cannot be used. Its `code` says why: for example
+  `WALLET_CHAIN_UNSUPPORTED`, or `WALLET_TRANSACTION_CHANGED` when a wallet adds its own
+  instructions, such as a priority fee, before signing.
 
 ## What happens when a call fails partway through
 
