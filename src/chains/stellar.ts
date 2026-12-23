@@ -162,7 +162,8 @@ export interface StellarRecipientStatus {
   ready: boolean;
 }
 
-const MISSING_TRUSTLINE_MESSAGE = "trustline entry is missing for account";
+export const MISSING_TRUSTLINE_MESSAGE =
+  "trustline entry is missing for account";
 
 /**
  * Checks whether a Stellar account can receive USDC: it must exist on-ledger (accounts do

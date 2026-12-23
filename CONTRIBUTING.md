@@ -130,6 +130,7 @@ parabola/
     api.ts            # operator HTTP API
     cli.ts            # operator CLI commands
     cli-entry.ts      # executable entry point for the parabola bin
+    doctor.ts         # deployment checks behind parabola doctor
     store-server.ts   # HTTP store and lease server for remote clients
     store-http.ts     # remote store client and error contract
     http-json.ts      # shared JSON request and response helpers

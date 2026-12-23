@@ -475,9 +475,30 @@ parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
 parabola list --store-url "$PARABOLA_STORE_URL" --store-token "$PARABOLA_STORE_TOKEN"
 parabola openapi --server api
 parabola openapi --server store
+parabola doctor --network testnet --store-dir .parabola/transfers
 ```
 
 Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`. `list`, `reconcile`, `resolve`, `sync`, and `serve` accept `--store-url`/`--store-token` or `PARABOLA_STORE_URL`/`PARABOLA_STORE_TOKEN` to use a remote store server instead of local directories. The Helm chart in [`deploy/helm/parabola`](deploy/helm/parabola/README.md) deploys these roles with file, PostgreSQL, or remote store configuration.
+
+### Checking a deployment
+
+`parabola doctor` verifies a deployment's configuration and connectivity before a transfer depends on it. Pass it the same store, network, and endpoint options as the commands you run. Independent checks run in parallel, each with its own `--timeout` (default `5000` ms), and each prints one line with `pass`, `warn`, or `fail` and how to fix it. With `--json` the report is `{ ok, network, checks }`, and each check has `name`, `status`, `message`, `durationMs`, and, unless it passed, `hint`.
+
+| Check | Verifies |
+| --- | --- |
+| `config` | URLs, bearer token lengths, and ports are usable |
+| `store:transfers`, `store:cursors`, `store:inbox`, `store:webhooks` | Each file store directory is readable and writable and holds only supported schema versions. A missing directory is a warning. `store:webhooks` runs only with `--webhook-dir` |
+| `store` | Replaces the three default directory checks when `PARABOLA_STORE_URL` or `--store-url` is set. The store server is reachable, accepts the token, supports the schema version, and can write. The write is a lease that is claimed on an unused key and released, so no transfer record is created |
+| `rpc:arc`, `rpc:arc-ws`, `rpc:stellar` | The endpoint answers with the chain id or network passphrase of `--network`. `rpc:arc-ws` runs only with `--arc-ws-url` |
+| `iris` | Circle's Iris API answers on the chosen network |
+| `port:api`, `port:store` | `--api-port` and `--store-port` can be bound on `--host`. These fail while `serve` or `store` is already running there. `port:store` is skipped with a remote store unless `--store-port` is given |
+| `signer:arc`, `signer:stellar` | Run only when `ARC_PRIVATE_KEY` or `STELLAR_SECRET_KEY` is set. The key parses, and its account exists and holds at least `--min-usdc` (default `1`) and, on Stellar, `--min-xlm` (default `2`). USDC is also the gas asset on Arc |
+
+A check that depends on one that failed is reported as a warning that it was not checked. The command never signs or submits a transaction, and its output never includes keys, tokens, RPC URL paths, or error text from an endpoint. It prints the public address of each signer.
+
+It exits `0` when no check fails, including when there are warnings, and `1` when any check fails. Invalid options exit `1`, or `2` with `--structured-exit-codes`.
+
+### Errors and exit codes
 
 Errors are printed to standard error in the chosen format: `error [<CODE>]: <message>` in `table` mode, and `{"error":{"code":"...","message":"...","context":{...}}}` in `json` (pretty-printed) and `ndjson` (single-line) modes.
 
@@ -769,7 +790,8 @@ Parabola's contract addresses, RPC URLs, and Iris endpoints are baked in for bot
 | --- | --- |
 | `ARC_PRIVATE_KEY` | EVM private key for an Arc account funded with USDC and gas. On testnet, fund via [faucet.circle.com](https://faucet.circle.com) |
 | `STELLAR_SECRET_KEY` | Stellar secret key (`S...`) funded with USDC and XLM. On testnet, fund via [faucet.circle.com](https://faucet.circle.com) |
-| `STELLAR_RPC_URL` | Optional Soroban RPC override, passed through as `options.stellarRpcUrl` |
+| `STELLAR_RPC_URL` | Optional Soroban RPC override, passed through as `options.stellarRpcUrl` and checked by `parabola doctor` |
+| `ARC_RPC_URL` | Optional Arc RPC override, passed through as `options.arcRpcUrl` and checked by `parabola doctor` |
 | `PARABOLA_API_TOKEN` | Optional bearer token for `parabola serve` |
 | `PARABOLA_STORE_URL` | Remote store server URL for CLI client commands; when set, they use remote stores instead of `--store-dir`/`--cursor-dir` |
 | `PARABOLA_STORE_TOKEN` | Store server bearer token for `parabola store` and for remote store clients |
