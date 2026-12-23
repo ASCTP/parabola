@@ -9,6 +9,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  type SchemaMigrationRegistry,
+  webhookDeliverySchemaRegistry,
+} from "../execution/schema-version.js";
 import type { WebhookDelivery, WebhookDeliveryStore } from "./contracts.js";
 
 function isNodeError(err: unknown): err is NodeJS.ErrnoException {
@@ -37,9 +41,14 @@ function sortFailed(a: WebhookDelivery, b: WebhookDelivery): number {
 
 export class FileWebhookDeliveryStore implements WebhookDeliveryStore {
   private readonly directory: string;
+  private readonly registry: SchemaMigrationRegistry<WebhookDelivery>;
 
-  constructor(directory: string) {
+  constructor(
+    directory: string,
+    registry: SchemaMigrationRegistry<WebhookDelivery> = webhookDeliverySchemaRegistry as SchemaMigrationRegistry<WebhookDelivery>,
+  ) {
     this.directory = directory;
+    this.registry = registry;
   }
 
   private pathFor(id: string): string {
@@ -58,9 +67,15 @@ export class FileWebhookDeliveryStore implements WebhookDeliveryStore {
   }
 
   async get(id: string): Promise<WebhookDelivery | undefined> {
+    const path = this.pathFor(id);
     try {
-      const raw = await readFile(this.pathFor(id), "utf8");
-      return JSON.parse(raw) as WebhookDelivery;
+      const raw = await readFile(path, "utf8");
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const upgraded = this.registry.upgrade(parsed);
+      if (upgraded.migrated) {
+        await this.writeJson(path, upgraded.record);
+      }
+      return upgraded.record;
     } catch (err) {
       if (isNotFound(err)) {
         return undefined;
@@ -116,8 +131,9 @@ export class FileWebhookDeliveryStore implements WebhookDeliveryStore {
   }
 
   async create(delivery: WebhookDelivery): Promise<boolean> {
+    const stamped = this.registry.stamp(delivery);
     await mkdir(this.directory, { recursive: true });
-    const path = this.pathFor(delivery.id);
+    const path = this.pathFor(stamped.id);
     let handle: Awaited<ReturnType<typeof open>>;
     try {
       handle = await open(path, "wx");
@@ -129,7 +145,7 @@ export class FileWebhookDeliveryStore implements WebhookDeliveryStore {
     }
 
     try {
-      await handle.writeFile(JSON.stringify(delivery, null, 2), "utf8");
+      await handle.writeFile(JSON.stringify(stamped, null, 2), "utf8");
     } catch (err) {
       await handle.close().catch(() => undefined);
       await unlink(path).catch(() => undefined);
@@ -140,8 +156,9 @@ export class FileWebhookDeliveryStore implements WebhookDeliveryStore {
   }
 
   async put(delivery: WebhookDelivery): Promise<void> {
+    const stamped = this.registry.stamp(delivery);
     await mkdir(this.directory, { recursive: true });
-    await this.writeJson(this.pathFor(delivery.id), delivery);
+    await this.writeJson(this.pathFor(stamped.id), stamped);
   }
 
   async delete(id: string): Promise<void> {
