@@ -1,0 +1,10 @@
+{
+  "endpoint": "messages/26?transactionHash=<tx>",
+  "network": "testnet",
+  "status": 503,
+  "contentType": "application/json",
+  "recordedAt": "2026-12-16",
+  "body": {
+    "error": "Service temporarily unavailable"
+  }
+}
