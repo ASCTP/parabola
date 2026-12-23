@@ -1,23 +1,24 @@
 import { useCallback, useEffect, useState } from "react";
-import type { Address } from "viem";
-import type { ArcSigner, Network } from "@asctp/parabola";
+import type { WalletClient } from "viem";
+import type { Network } from "@asctp/parabola";
+import { useArcSigner } from "@asctp/parabola-react";
 import { connectArcWallet } from "../lib/arcWallet.js";
 
 export type WalletStatus = "idle" | "connecting" | "connected" | "error";
 
 export function useArcWallet(network: Network) {
   const [status, setStatus] = useState<WalletStatus>("idle");
-  const [signer, setSigner] = useState<ArcSigner | null>(null);
-  const [address, setAddress] = useState<Address | null>(null);
+  const [walletClient, setWalletClient] = useState<WalletClient | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const arcSigner = useArcSigner(walletClient, { network });
+  const signer = arcSigner.status === "available" ? arcSigner.signer : null;
+  const address = arcSigner.status === "available" ? arcSigner.address : null;
 
   const connect = useCallback(async () => {
     setStatus("connecting");
     setError(null);
     try {
-      const result = await connectArcWallet(network);
-      setSigner(result.signer);
-      setAddress(result.address);
+      setWalletClient(await connectArcWallet(network));
       setStatus("connected");
     } catch (err) {
       setStatus("error");
@@ -26,8 +27,7 @@ export function useArcWallet(network: Network) {
   }, [network]);
 
   const disconnect = useCallback(() => {
-    setSigner(null);
-    setAddress(null);
+    setWalletClient(null);
     setStatus("idle");
     setError(null);
   }, []);

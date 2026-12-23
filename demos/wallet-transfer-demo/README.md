@@ -41,8 +41,10 @@ small amounts, and remember that mainnet moves real funds.
 
 ## What it demonstrates
 
-- Building an `ArcSigner` from an injected EVM wallet (`src/lib/arcWallet.ts`): just a viem
-  `WalletClient`, nothing Parabola-specific.
+- Building an `ArcSigner` from an injected EVM wallet: `src/lib/arcWallet.ts` creates a viem
+  `WalletClient`, the same type wagmi provides, and `src/hooks/useArcWallet.ts` passes it to
+  `useArcSigner` from `@asctp/parabola-react`. The wallet is asked to switch to Arc when it
+  signs, and a transfer is stopped if the wallet's account changes partway through.
 - Building a `StellarSigner` from Freighter (`src/lib/stellarWallet.ts`) via the
   `signTransaction` callback, rather than a raw `Keypair`.
 - The single-call path: both wallets connected, `options.destinationSigner` attached, one
