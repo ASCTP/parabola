@@ -1,7 +1,15 @@
 {
   "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
   "files": {
-    "includes": ["src/**", "tests/**", "scripts/**", "*.ts", "*.mjs"]
+    "includes": [
+      "src/**",
+      "tests/**",
+      "examples/service/src/**",
+      "scripts/**",
+      "packages/**/*.ts",
+      "*.ts",
+      "*.mjs"
+    ]
   },
   "formatter": {
     "enabled": true,
