@@ -3,6 +3,7 @@ import { toHex, type Hex } from "viem";
 import { ARC_DOMAIN, stellarConfig } from "../constants.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
 import { TransferConflictError } from "../execution/errors.js";
+import type { TransferEventSink } from "../events.js";
 import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
@@ -138,6 +139,7 @@ function isStellarBurnCandidate(
 export async function indexStellarBurns(
   store: TransferStore,
   options: StellarBurnIndexOptions,
+  emit?: TransferEventSink,
 ): Promise<IndexerSummary> {
   if (options.startLedger > options.endLedger) {
     throw new InvalidLedgerRangeError(options.startLedger, options.endLedger);
@@ -232,11 +234,15 @@ export async function indexStellarBurns(
             },
             record.traceContext ?? indexSpan.context,
             () =>
-              reconcileTransfer(store, {
-                idempotencyKey: record.idempotencyKey,
-                evidence: { burnTxHash: match.transactionHash },
-                source: "indexer:stellar-burns",
-              }),
+              reconcileTransfer(
+                store,
+                {
+                  idempotencyKey: record.idempotencyKey,
+                  evidence: { burnTxHash: match.transactionHash },
+                  source: "indexer:stellar-burns",
+                },
+                emit,
+              ),
           );
           summary.reconciled.push(outcome);
           matchedTxHashes.add(match.transactionHash.toLowerCase());

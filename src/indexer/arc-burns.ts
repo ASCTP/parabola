@@ -9,6 +9,7 @@ import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { STELLAR_DOMAIN, arcConfig, stellarConfig } from "../constants.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
 import { TransferConflictError } from "../execution/errors.js";
+import type { TransferEventSink } from "../events.js";
 import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
@@ -208,6 +209,7 @@ export async function reconcileArcBurnLog(
   store: TransferStore,
   network: Network,
   log: ArcBurnLog,
+  emit?: TransferEventSink,
 ): Promise<IndexerSummary> {
   const summary: IndexerSummary = {
     reconciled: [],
@@ -248,10 +250,14 @@ export async function reconcileArcBurnLog(
 
   const record = matches[0] as TransferRecord;
   try {
-    const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
-      idempotencyKey: record.idempotencyKey,
-      evidence: { burnTxHash: log.transactionHash },
-    });
+    const outcome: ReconcileTransferOutcome = await reconcileTransfer(
+      store,
+      {
+        idempotencyKey: record.idempotencyKey,
+        evidence: { burnTxHash: log.transactionHash },
+      },
+      emit,
+    );
     summary.reconciled.push(outcome);
   } catch (err) {
     if (err instanceof TransferConflictError && err.reason === "in_progress") {
@@ -267,6 +273,7 @@ export async function reconcileArcBurnLog(
 export async function indexArcBurns(
   store: TransferStore,
   options: ArcBurnIndexOptions,
+  emit?: TransferEventSink,
 ): Promise<IndexerSummary> {
   if (options.fromBlock > options.toBlock) {
     throw new InvalidIndexerRangeError(options.fromBlock, options.toBlock);
@@ -363,11 +370,15 @@ export async function indexArcBurns(
             },
             record.traceContext ?? indexSpan.context,
             () =>
-              reconcileTransfer(store, {
-                idempotencyKey: record.idempotencyKey,
-                evidence: { burnTxHash: match.transactionHash },
-                source: "indexer:arc-burns",
-              }),
+              reconcileTransfer(
+                store,
+                {
+                  idempotencyKey: record.idempotencyKey,
+                  evidence: { burnTxHash: match.transactionHash },
+                  source: "indexer:arc-burns",
+                },
+                emit,
+              ),
           );
           summary.reconciled.push(outcome);
           matchedTxHashes.add(match.transactionHash.toLowerCase());

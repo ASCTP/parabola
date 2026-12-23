@@ -157,7 +157,43 @@ Every client calls the same server, so lease claims, renewals, and releases shar
 
 ## Delivering transfer events to your own systems
 
-`@asctp/parabola/webhooks` is the outbound counterpart to the operations API. It signs a JSON event with HMAC-SHA256, retries transient failures, and leaves replay protection to the receiver. It does not watch the store for changes. After an execution or reconciliation step, map the stored record with `transferWebhookEvent()` and call `enqueue()`.
+There are three places to observe transfer changes in Parabola. They share the same
+`TransferWebhookEvent` payload shape, but differ in transport, durability, and who the
+consumer is:
+
+| Surface | How it is consumed | Delivery model | Best for |
+| --- | --- | --- | --- |
+| In-process events | `runtime.on()`, `once()`, `off()` | Awaited per transfer; ordered per transfer; no retries after the process exits | An application embedding the runtime that wants to update its own database or UI |
+| Webhooks | `WebhookDispatcher` with signed HTTP requests | At least once over HTTP, with retries, replay protection, and a delivery store | Another service or external system behind an HTTP endpoint |
+| Event stream | `SettlementLogger` records (`JsonLogger`, or your own logger) | Structured log records emitted as work happens; no replay or acknowledgement | Shipping events to a log, metrics, or audit pipeline you already run |
+
+In-process subscriptions are the lightest option when the code that updates your state
+lives in the same process as the runtime:
+
+```typescript
+runtime.on("transfer.minted", async (event) => {
+  await database.markMinted(event.data.idempotencyKey, event.data.mintTxHash);
+});
+runtime.once("transfer.failed", async (event) => {
+  await alerts.notify(event.data);
+});
+```
+
+`on()` and `once()` are typed by event name, so an unknown event name is a compile error.
+Events are emitted by the executor, reconciler, and indexers. Each handler is awaited
+sequentially for one transfer, while handlers for different transfers run in parallel.
+A throwing or slow handler is isolated: it is logged as `transfer.event.handler_failed`
+and passed to the configured `errorReporter` instead of failing the transfer or blocking
+the remaining handlers. Configure `handlerTimeoutMs` on `createSettlementRuntime` to cap
+a slow handler (5000 ms by default). Subscriptions are process-local and disappear on
+restart, so persist anything you need to keep before returning from a handler.
+
+The structured event stream through `SettlementLogger` is the observability counterpart:
+it records runtime, worker, API, and webhook activity as log entries, including
+in-process handler failures, without delivering to an external endpoint. Use it for
+auditing and alerting; use webhooks when a remote system needs its own copy with retries.
+
+`@asctp/parabola/webhooks` is the outbound counterpart to the operations API. It signs a JSON event with HMAC-SHA256, retries transient failures, and leaves replay protection to the receiver. It does not watch the store for changes. After an execution or reconciliation step, map the stored record with `transferWebhookEvent()` and call `enqueue()`, or call `enqueue(event)` from an in-process subscription to forward each event.
 
 ```typescript
 import {

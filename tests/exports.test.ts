@@ -76,6 +76,7 @@ describe("package subpath exports", () => {
   it("exposes the observability surface", () => {
     expect(observability.MemoryMetrics).toBeTypeOf("function");
     expect(observability.MemoryLogger).toBeTypeOf("function");
+    expect(observability.MemoryErrorReporter).toBeTypeOf("function");
     expect(observability.MemoryTracer).toBeTypeOf("function");
     expect(observability.JsonLogger).toBeTypeOf("function");
     expect(observability.OpenTelemetryMetrics).toBeTypeOf("function");

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { TransferEventSink } from "../events.js";
 import type { TransferResult } from "../types.js";
 import type {
   TransferRecord,
@@ -220,6 +221,7 @@ function reconcileRecord(
 export async function reconcileTransfer(
   store: TransferStore,
   options: ReconcileTransferOptions,
+  emit?: TransferEventSink,
 ): Promise<ReconcileTransferOutcome> {
   const idempotencyKey = options.idempotencyKey.trim();
   if (!idempotencyKey) {
@@ -260,6 +262,7 @@ export async function reconcileTransfer(
           { cause: err },
         );
       }
+      await emit?.(record);
     }
 
     return { record, result: resultFromRecord(record), changed };

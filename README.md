@@ -367,6 +367,20 @@ await runtime.syncArcBurns({
 
 `TransferParams` accepts optional `metadata` and `tags` for the durable runtime. Metadata is limited to 32 entries with keys of 1-64 characters from `A-Za-z0-9._-` and values of up to 256 printable ASCII characters. Tags are limited to 32 unique values of 1-64 characters from `A-Za-z0-9._:/-`. Values that look like private keys or secrets (Stellar secret seeds, PEM private key blocks, secret/token assignments, API keys, JWTs) are rejected with `InvalidTransferMetadataError` before the store is touched. Metadata is stored in the transfer store and sent to webhook receivers, never placed on chain. New records carry `schemaVersion: 2`; legacy plain JSON records are upgraded on read by `migrateTransferRecord()`. `store.list({ metadata, tags, search })` filters records, and `GET /transfers` accepts the same filters as `metadata.<key>=<value>`, repeated `tag=<tag>`, and `q=<search>`. The CLI exposes them as `parabola list --metadata key=value --tag label --search text`, and `--json` output includes metadata and tags.
 
+The runtime also emits typed in-process events for each persisted phase change, completion, and failure, with the same `TransferWebhookEvent` payloads as webhooks:
+
+```typescript
+runtime.on("transfer.updated", async (event) => {
+  await savePhase(event.data);
+});
+runtime.once("transfer.minted", async (event) => {
+  await markOrderPaid(event.data.idempotencyKey);
+});
+runtime.off("transfer.minted", handler);
+```
+
+`on()`, `once()`, and `off()` accept only known event names. Events are delivered in order per transfer: each handler is awaited sequentially for one transfer, while different transfers run handlers in parallel. Handler exceptions and timeouts are isolated and reported through `logger` and `errorReporter` (`SettlementLogger` and `ErrorReporter`) instead of failing the transfer; pass `handlerTimeoutMs` to `createSettlementRuntime` to override the 5000 ms default. The executor, reconciler, and indexers all emit these events, so a subscription sees changes whichever runtime call made them.
+
 The file stores coordinate workers on one host. To coordinate several hosts, run one store authority with `createStoreServer()` and point workers at it with the remote stores:
 
 ```typescript

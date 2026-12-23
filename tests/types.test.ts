@@ -1,4 +1,6 @@
 import { describe, it, expect } from "vitest";
+import { MemoryTransferStore } from "../src/execution/memory-store.js";
+import { createSettlementRuntime } from "../src/runtime.js";
 import type {
   ArcSigner,
   CompleteMintParams,
@@ -203,6 +205,24 @@ describe("completeMint direction and signer", () => {
     };
 
     expect(wrong.to).toBe("arc");
+  });
+});
+
+describe("runtime event subscription types", () => {
+  it("accepts known event names and rejects unknown ones", () => {
+    const runtime = createSettlementRuntime(new MemoryTransferStore());
+
+    runtime.on("transfer.minted", (event) => {
+      expect(event.type).toBeTypeOf("string");
+      expect(event.data.idempotencyKey).toBeTypeOf("string");
+    });
+    runtime.once("transfer.updated", () => {});
+    runtime.off("transfer.pending", () => {});
+
+    // @ts-expect-error unknown event names are rejected by the typed emitter
+    runtime.on("transfer.unknown", () => {});
+
+    expect(runtime.on).toBeTypeOf("function");
   });
 });
 

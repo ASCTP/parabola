@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Typed in-process transfer events on `@asctp/parabola/runtime`. `createSettlementRuntime()` exposes `on()`, `once()`, and `off()` (also available through `runtime.events`) for `transfer.updated`, `transfer.minted`, `transfer.pending`, `transfer.recoverable`, and `transfer.failed`, with `TransferWebhookEvent` payloads. Events are emitted by the executor, reconciler, and indexers after persisted changes, delivered in order per transfer with sequential handler awaits per transfer and parallel delivery across transfers, and isolated from handler exceptions and timeouts through `SettlementLogger` and `ErrorReporter`. No new runtime dependency.
 - Security threat model in `docs/THREAT_MODEL.md` covering assets, key handling rules, trust boundaries, and STRIDE threats (`TM-01` through `TM-10`), paired with automated mitigation verification and documentation-integrity tests in `tests/security/threat-model.test.ts`.
 - Keyless Sigstore release artifact signing (`*.tgz.sigstore.json`), npm provenance (`--provenance`), scheduled release verification workflow (`.github/workflows/verify-release.yml`, `scripts/verify-release.mjs`), and verification instructions in `docs/RELEASE_VERIFICATION.md`.
 - Arc EIP-1559 gas fee strategy and stuck transaction replacement helpers (`computeArcGasFees()`, `bumpArcGasFees()`, `submitArcWithReplacement()`, and `ArcFeeCeilingExceededError`).

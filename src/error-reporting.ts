@@ -162,7 +162,7 @@ export function redactSensitiveValue(
 }
 
 /** Returns a deeply scrubbed copy of `ErrorReportContext`. */
-function redactErrorForReport(error: unknown): unknown {
+export function redactErrorForReport(error: unknown): unknown {
   if (typeof error === "string") {
     return redactSensitiveString(error);
   }

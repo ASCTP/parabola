@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { TransferError } from "../errors.js";
+import type { TransferEventSink } from "../events.js";
 import type {
   SettlementKernel,
   TransferProgress,
@@ -190,12 +191,14 @@ function progressWriter(
   record: TransferRecord,
   owner: string,
   leaseMs: number,
+  emit?: TransferEventSink,
 ): NonNullable<TransferRunOptions["onProgress"]> {
   return async (progress) => {
     const renewed = await store.renew(record.idempotencyKey, owner, leaseMs);
     if (!renewed) {
       throw new TransferLeaseLostError(record.idempotencyKey);
     }
+    const previousPhase = record.phase;
     applyProgress(record, progress);
     try {
       await store.put(record);
@@ -206,6 +209,9 @@ function progressWriter(
         undefined,
         { cause: err },
       );
+    }
+    if (record.phase !== previousPhase) {
+      await emit?.(record);
     }
   };
 }
@@ -253,6 +259,7 @@ async function resumeTransfer(
   leaseMs: number,
   tracer: SettlementTracer,
   parentTraceContext?: TraceContext,
+  emit?: TransferEventSink,
 ): Promise<ExecuteTransferOutcome> {
   const destinationSigner = params.options?.destinationSigner;
   if (!destinationSigner) {
@@ -285,7 +292,7 @@ async function resumeTransfer(
       let completed: Awaited<ReturnType<typeof kernel.completeMint>>;
       try {
         completed = await kernel.completeMint(resumeParams, {
-          onProgress: progressWriter(store, record, owner, leaseMs),
+          onProgress: progressWriter(store, record, owner, leaseMs, emit),
           traceContext: spanContext,
           idempotencyKey: record.idempotencyKey,
         });
@@ -309,6 +316,9 @@ async function resumeTransfer(
           note: message,
         });
         await persistFailure(store, record);
+        if (record.phase !== previousPhase) {
+          await emit?.(record);
+        }
         throw err;
       }
 
@@ -356,6 +366,9 @@ async function resumeTransfer(
           { cause: err },
         );
       }
+      if (record.phase !== previousPhase) {
+        await emit?.(record);
+      }
 
       return { record, result };
     },
@@ -371,6 +384,7 @@ async function resolveClaimedRecord(
   leaseMs: number,
   tracer: SettlementTracer,
   parentTraceContext?: TraceContext,
+  emit?: TransferEventSink,
 ): Promise<ExecuteTransferOutcome> {
   assertSameTransfer(record, params);
   const replayed = resultFromRecord(record);
@@ -387,6 +401,7 @@ async function resolveClaimedRecord(
       leaseMs,
       tracer,
       parentTraceContext,
+      emit,
     );
   }
   if (record.phase === "recoverable") {
@@ -403,6 +418,7 @@ export async function executeTransfer(
   store: TransferStore,
   params: TransferParams,
   options: ExecuteTransferOptions,
+  emit?: TransferEventSink,
 ): Promise<ExecuteTransferOutcome> {
   const idempotencyKey = options.idempotencyKey.trim();
   if (!idempotencyKey) {
@@ -454,6 +470,7 @@ export async function executeTransfer(
         leaseMs,
         tracer,
         options.parentTraceContext,
+        emit,
       );
     }
 
@@ -512,6 +529,7 @@ export async function executeTransfer(
             leaseMs,
             tracer,
             options.parentTraceContext,
+            emit,
           );
         }
 
@@ -534,17 +552,18 @@ export async function executeTransfer(
             { cause: err },
           );
         }
+        await emit?.(record);
 
         let result: TransferResult;
         try {
           result = await kernel.transfer(params, {
-            onProgress: progressWriter(store, record, owner, leaseMs),
+            onProgress: progressWriter(store, record, owner, leaseMs, emit),
             traceContext,
             idempotencyKey,
           });
         } catch (err) {
           rethrowProgressError(err, record);
-          const previousPhase = record.phase;
+          const previousPhase = record.phase as TransferPhase;
           const failedAt = Date.now();
           if (err instanceof TransferError) {
             record.phase = "recoverable";
@@ -580,6 +599,9 @@ export async function executeTransfer(
           rootSpan.setAttribute("parabola.phase", record.phase);
           record.updatedAt = failedAt;
           await persistFailure(store, record);
+          if (record.phase !== previousPhase) {
+            await emit?.(record);
+          }
           throw err;
         }
 
@@ -624,6 +646,9 @@ export async function executeTransfer(
             result,
             { cause: err },
           );
+        }
+        if (record.phase !== previousPhase) {
+          await emit?.(record);
         }
 
         return { record, result };
