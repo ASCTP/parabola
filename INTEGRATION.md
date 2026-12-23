@@ -30,6 +30,9 @@ base pattern for this approach.
 - `ArcSigner` just wraps a viem `WalletClient`. Build one from an injected wallet with
   `createWalletClient({ account, chain: arcMainnetChain, transport: custom(window.ethereum) })`
   and you have a valid `ArcSigner` (use `arcTestnetChain` for testnet). Nothing Parabola-specific about it.
+- With wagmi, use `useArcSigner(useWalletClient().data, { network })` from
+  [`@asctp/parabola-react`](packages/react/README.md#wagmi) instead. It switches the wallet to
+  Arc before signing and refuses to sign if the account changes during a transfer.
 - `StellarSigner` accepts a `signTransaction` callback instead of a raw `Keypair` for exactly
   this case. Freighter's own `signTransaction(xdr, opts)` resolves to
   `{ signedTxXdr: string; signerAddress: string; error?: FreighterApiError }` (note it's an

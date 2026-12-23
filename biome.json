@@ -34,7 +34,7 @@
   },
   "overrides": [
     {
-      "includes": ["tests/**"],
+      "includes": ["tests/**", "packages/react/tests/**"],
       "linter": {
         "rules": {
           "suspicious": {

@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `arcSignerFromWagmi()` and `useArcSigner()` in `@asctp/parabola-react`, which build an `ArcSigner` from the wallet client wagmi provides. Before every signature the signer switches the wallet to Arc (adding the chain from the SDK configuration if needed) and re-reads the selected account, and throws a typed `ArcSignerError` when the user declines or the account changed. The wallet transfer demo uses it for the Arc side.
 - Keyless Sigstore release artifact signing (`*.tgz.sigstore.json`), npm provenance (`--provenance`), scheduled release verification workflow (`.github/workflows/verify-release.yml`, `scripts/verify-release.mjs`), and verification instructions in `docs/RELEASE_VERIFICATION.md`.
 - Arc EIP-1559 gas fee strategy and stuck transaction replacement helpers (`computeArcGasFees()`, `bumpArcGasFees()`, `submitArcWithReplacement()`, and `ArcFeeCeilingExceededError`).
 - Soroban submission resilience helpers (`submitSorobanWithResilience()`, `computeStellarFeeWithHeadroom()`, `StellarRestoreError`, `StellarFeeCapExceededError`, `StellarSubmissionFailedError`, and `maxStellarFee` on `TransferOptionsBase`) handling archived entry restoration, resource/inclusion fee headroom, and `txBadSeq` retries.
