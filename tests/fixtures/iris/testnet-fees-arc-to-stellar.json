@@ -1,0 +1,17 @@
+{
+  "endpoint": "burn/USDC/fees/26/27",
+  "network": "testnet",
+  "status": 200,
+  "contentType": "application/json",
+  "recordedAt": "2026-12-16",
+  "body": [
+    {
+      "finalityThreshold": 1000,
+      "minimumFee": 0
+    },
+    {
+      "finalityThreshold": 2000,
+      "minimumFee": 0
+    }
+  ]
+}

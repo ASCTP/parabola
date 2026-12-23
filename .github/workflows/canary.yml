@@ -28,7 +28,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - name: Check public endpoints on both networks
+      - name: Check public endpoints and Iris schema contracts on both networks
         run: pnpm check:endpoints both
       - name: Verify contract addresses are live on-chain
         run: pnpm verify:addresses

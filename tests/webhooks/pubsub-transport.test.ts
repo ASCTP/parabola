@@ -3,7 +3,7 @@ import type {
   WebhookDelivery,
   WebhookEndpoint,
   WebhookEvent,
-  WebhookTransportRequest,
+  WebhookTransportMessage,
 } from "../../src/webhooks/contracts.js";
 import { WebhookDispatcher } from "../../src/webhooks/dispatcher.js";
 import { MemoryWebhookEndpointStore } from "../../src/webhooks/endpoint-memory-store.js";
@@ -50,9 +50,9 @@ function event(overrides: Partial<WebhookEvent> = {}): WebhookEvent {
 }
 
 function request(
-  overrides: Partial<WebhookTransportRequest> = {},
+  overrides: Partial<WebhookTransportMessage> = {},
   ev: WebhookEvent = event(),
-): WebhookTransportRequest {
+): WebhookTransportMessage {
   const body = JSON.stringify(ev);
   const delivery: WebhookDelivery = {
     id: `5:${ev.id}:pubsub_settlements`,
@@ -70,11 +70,10 @@ function request(
   return {
     endpoint: endpoint(),
     delivery,
-    attempt: 1,
     timestamp: TIMESTAMP,
     signature: signWebhookPayload(SECRET, TIMESTAMP, body),
     headers: {},
-    body,
+    payload: body,
     ...overrides,
   };
 }
@@ -120,13 +119,16 @@ describe("Pub/Sub webhook transport", () => {
     });
     const req = request();
 
-    const result = await transport.deliver(req);
+    const result = await transport.send(req);
 
-    expect(result).toEqual({ outcome: "delivered" });
+    expect(result).toEqual({
+      ok: true,
+      metadata: { topic: TOPIC, orderingKey: "order-1" },
+    });
     expect(calls).toHaveLength(1);
     const [{ topic, message }] = calls as [PublishCall];
     expect(topic).toBe(TOPIC);
-    expect(message.data.toString("utf8")).toBe(req.body);
+    expect(message.data.toString("utf8")).toBe(req.payload);
     expect(message.attributes).toEqual({
       "parabola-signature": req.signature,
       "parabola-timestamp": String(TIMESTAMP),
@@ -151,8 +153,8 @@ describe("Pub/Sub webhook transport", () => {
     await new PubSubWebhookTransport({
       publisher,
       keyId: "kid_default",
-    }).deliver(request({ headers: { "x-parabola-key-id": "kid_rotated" } }));
-    await new PubSubWebhookTransport({ publisher }).deliver(request());
+    }).send(request({ keyId: "kid_rotated" }));
+    await new PubSubWebhookTransport({ publisher }).send(request());
 
     expect(calls[0]?.message.attributes["parabola-key-id"]).toBe("kid_rotated");
     expect(calls[1]?.message.attributes).not.toHaveProperty("parabola-key-id");
@@ -162,11 +164,11 @@ describe("Pub/Sub webhook transport", () => {
     const { publisher, calls } = fakePublisher();
     const transport = new PubSubWebhookTransport({ publisher });
 
-    await transport.deliver(request({}, event({ id: "evt_a" })));
-    await transport.deliver(
+    await transport.send(request({}, event({ id: "evt_a" })));
+    await transport.send(
       request({}, event({ id: "evt_b", type: "transfer.updated" })),
     );
-    await transport.deliver(
+    await transport.send(
       request({}, event({ id: "evt_c", data: { idempotencyKey: "order-2" } })),
     );
 
@@ -193,22 +195,23 @@ describe("Pub/Sub webhook transport", () => {
     ["UNAVAILABLE", "string code"],
   ])("reports gRPC code %s as retryable", async (code, message) => {
     const { publisher, resumed } = fakePublisher(grpcError(code, message));
-    const result = await new PubSubWebhookTransport({ publisher }).deliver(
+    const result = await new PubSubWebhookTransport({ publisher }).send(
       request(),
     );
 
-    expect(result.outcome).toBe("retryable_failure");
+    expect(result).toMatchObject({ ok: false, retryable: true });
     expect(result.error).toContain(message);
     expect(resumed).toEqual([[TOPIC, "order-1"]]);
   });
 
-  it("reports quota exhaustion as rate limited", async () => {
+  it("retries quota exhaustion", async () => {
     const { publisher } = fakePublisher(grpcError(8, "quota exceeded"));
-    const result = await new PubSubWebhookTransport({ publisher }).deliver(
+    const result = await new PubSubWebhookTransport({ publisher }).send(
       request(),
     );
     expect(result).toEqual({
-      outcome: "rate_limited",
+      ok: false,
+      retryable: true,
       error: "Pub/Sub 8: quota exceeded",
     });
   });
@@ -220,14 +223,17 @@ describe("Pub/Sub webhook transport", () => {
     ["NOT_FOUND", "string code"],
   ])("reports gRPC code %s as terminal", async (code, message) => {
     const { publisher } = fakePublisher(grpcError(code, message));
-    const result = await new PubSubWebhookTransport({ publisher }).deliver(
+    const result = await new PubSubWebhookTransport({ publisher }).send(
       request(),
     );
-    expect(result.outcome).toBe("terminal_failure");
+    expect(result).toMatchObject({ ok: false, retryable: false });
     expect(result.error).toContain(message);
   });
 
   it("treats errors without a gRPC code as transient", () => {
+    expect(classifyPubSubError(grpcError(8, "quota")).outcome).toBe(
+      "rate_limited",
+    );
     expect(classifyPubSubError(new Error("socket hang up"))).toEqual({
       outcome: "retryable_failure",
       code: undefined,
@@ -245,10 +251,10 @@ describe("Pub/Sub webhook transport", () => {
         throw grpcError(14, "unavailable");
       },
     };
-    const result = await new PubSubWebhookTransport({ publisher }).deliver(
+    const result = await new PubSubWebhookTransport({ publisher }).send(
       request(),
     );
-    expect(result.outcome).toBe("retryable_failure");
+    expect(result).toMatchObject({ ok: false, retryable: true });
   });
 
   it("rejects an invalid publisher and an empty key id", () => {
@@ -267,6 +273,14 @@ describe("Pub/Sub webhook transport", () => {
     ).toThrow(WebhookConfigurationError);
   });
 });
+
+function registry() {
+  return {
+    pubsub: new PubSubWebhookTransport({
+      publisher: fakePublisher().publisher,
+    }),
+  };
+}
 
 describe("Pub/Sub topic validation", () => {
   it.each([
@@ -308,6 +322,7 @@ describe("Pub/Sub topic validation", () => {
   it("validates topic names when endpoints are created", async () => {
     const manager = new WebhookEndpointManager(
       new MemoryWebhookEndpointStore(),
+      { transports: registry() },
     );
 
     await manager.create(endpoint());
@@ -336,8 +351,10 @@ describe("Pub/Sub topic validation", () => {
       assertWebhookEndpoint(endpoint({ transport: undefined, url: TOPIC })),
     ).toThrow("must be a valid URL");
     expect(() =>
-      assertWebhookEndpoint(endpoint({ transport: "smtp" })),
-    ).toThrow('transport "smtp" is not supported');
+      assertWebhookEndpoint(endpoint({ transport: "smtp" }), {
+        transports: registry(),
+      }),
+    ).toThrow("Webhook transport smtp is not registered");
   });
 });
 
@@ -418,8 +435,12 @@ describe("dispatcher with the Pub/Sub transport", () => {
   });
 
   it("fails deliveries for a transport that is not registered", async () => {
+    const endpointStore = new MemoryWebhookEndpointStore();
+    await new WebhookEndpointManager(endpointStore, {
+      transports: registry(),
+    }).create(endpoint());
     const dispatcher = new WebhookDispatcher({
-      endpoints: [endpoint()],
+      endpointStore,
       store: new MemoryWebhookDeliveryStore(),
       now: () => NOW,
     });
@@ -440,7 +461,7 @@ describe("dispatcher with the Pub/Sub transport", () => {
       transports: {
         pubsub: {
           name: "pubsub",
-          deliver: async () => {
+          send: async () => {
             throw new Error("adapter bug");
           },
         },
