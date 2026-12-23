@@ -178,7 +178,12 @@ export async function executePayoutBatch(
   options: ExecuteBatchOptions,
 ): Promise<ExecuteBatchResult> {
   const batch = await requireBatch(store, id);
-  if (batch.state !== "approved" && batch.state !== "executing") {
+  const hasFailedRows = batch.rows.some((row) => row.status === "failed");
+  const resumable =
+    batch.state === "approved" ||
+    batch.state === "executing" ||
+    (batch.state === "complete" && hasFailedRows);
+  if (!resumable) {
     throw new PayoutBatchError(
       "invalid_transition",
       `Batch ${id} is ${batch.state}, not approved`,

@@ -168,10 +168,15 @@ describe("executePayoutBatch", () => {
   it("executes every row with its derived idempotency key", async () => {
     const store = new MemoryPayoutBatchStore();
     await approvedBatch(store);
-    const execute = vi.fn(async () => ({
-      record: {} as never,
-      result: result(),
-    }));
+    const execute = vi.fn(
+      async (
+        _params: TransferParams,
+        _options: { idempotencyKey: string },
+      ) => ({
+        record: {} as never,
+        result: result(),
+      }),
+    );
 
     const outcome = await executePayoutBatch({ execute }, store, "batch-1", {
       paramsFor,
@@ -193,9 +198,11 @@ describe("executePayoutBatch", () => {
     await approvedBatch(store);
 
     const paid = new Set<string>();
+    let crashed = false;
     const execute = vi.fn(
       async (_params: TransferParams, options: { idempotencyKey: string }) => {
-        if (options.idempotencyKey === "payout:batch-1:2") {
+        if (options.idempotencyKey === "payout:batch-1:2" && !crashed) {
+          crashed = true;
           throw new Error("process crashed mid-batch");
         }
         paid.add(options.idempotencyKey);

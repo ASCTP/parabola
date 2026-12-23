@@ -1,5 +1,5 @@
-import type { SettlementKernel } from "@asctp/parabola/kernel";
 import type { TransferParams } from "@asctp/parabola";
+import type { SettlementRuntime } from "@asctp/parabola/runtime";
 import type { PayoutIssue, PayoutRow, PayoutValidationReport } from "./types.js";
 
 export interface SimulatePayoutsOptions {
@@ -13,7 +13,7 @@ export interface SimulatePayoutsOptions {
  * readiness without broadcasting, so problems surface with a row number.
  */
 export async function simulatePayoutRows(
-  kernel: Pick<SettlementKernel, "simulateTransfer">,
+  kernel: Pick<SettlementRuntime, "simulateTransfer">,
   report: PayoutValidationReport,
   options: SimulatePayoutsOptions,
 ): Promise<PayoutValidationReport> {
