@@ -65,6 +65,7 @@ export type {
   ArcReplacementResult,
   SubmitArcWithReplacementParams,
 } from "./chains/arc-gas.js";
+export {
   Eip5792BatchError,
   sendAtomicApproveAndBurnBatch,
   supportsAtomicBatching,
