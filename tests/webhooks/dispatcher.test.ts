@@ -155,6 +155,67 @@ describe("webhook dispatcher enqueue", () => {
     expect(await subject.enqueue(event())).toHaveLength(1);
   });
 
+  it("loads stored endpoints whose transport is not registered and fails only those deliveries", async () => {
+    const endpointStore = new MemoryWebhookEndpointStore();
+    await endpointStore.create(
+      endpoint({
+        id: "queue_orders",
+        url: "queue://orders",
+        transport: "queue",
+      }),
+    );
+    await endpointStore.create(endpoint({ id: "http_hooks" }));
+    const store = new MemoryWebhookDeliveryStore();
+    const { fetch, calls } = fakeFetch(response(200));
+    const subject = new WebhookDispatcher({
+      endpointStore,
+      store,
+      http: fetch,
+      now: () => NOW,
+      baseDelayMs: 100,
+      maxDelayMs: 1_000,
+    });
+
+    const deliveries = await subject.enqueue(event());
+    expect(deliveries.map((delivery) => delivery.endpointId).sort()).toEqual([
+      "http_hooks",
+      "queue_orders",
+    ]);
+
+    const result = await subject.dispatchDue(NOW);
+    expect(result.deliveries).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          endpointId: "queue_orders",
+          status: "failed",
+          error: "Webhook transport queue is not registered",
+        }),
+        expect.objectContaining({
+          endpointId: "http_hooks",
+          status: "delivered",
+        }),
+      ]),
+    );
+    expect(calls).toHaveLength(1);
+  });
+
+  it("rejects stored endpoints with invalid URLs even when the transport is not registered", async () => {
+    const endpointStore = new MemoryWebhookEndpointStore();
+    await endpointStore.create(
+      endpoint({ id: "queue_bad", url: "   ", transport: "queue" }),
+    );
+    const subject = new WebhookDispatcher({
+      endpointStore,
+      store: new MemoryWebhookDeliveryStore(),
+      http: fakeFetch().fetch,
+      now: () => NOW,
+    });
+
+    await expect(subject.enqueue(event())).rejects.toThrow(
+      /url must not be empty/,
+    );
+  });
+
   it("uses endpoint changes at delivery time", async () => {
     const endpointStore = new MemoryWebhookEndpointStore();
     await endpointStore.create(endpoint());
