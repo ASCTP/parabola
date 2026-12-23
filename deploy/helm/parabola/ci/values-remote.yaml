@@ -1,0 +1,29 @@
+image:
+  repository: parabola
+  tag: ci
+  pullPolicy: IfNotPresent
+
+store:
+  file:
+    enabled: false
+  postgres:
+    enabled: false
+  remote:
+    enabled: true
+    url: http://parabola-store.example.svc:8788
+    existingSecret: parabola-remote-store-token
+    tokenKey: token
+
+api:
+  auth:
+    existingSecret: parabola-api-token
+    tokenKey: token
+
+worker:
+  arc:
+    enabled: false
+  stellar:
+    enabled: true
+    startLedger: 500000
+    burns: true
+    mints: false
