@@ -43,8 +43,10 @@ small amounts, and remember that mainnet moves real funds.
 
 - Building an `ArcSigner` from an injected EVM wallet (`src/lib/arcWallet.ts`): just a viem
   `WalletClient`, nothing Parabola-specific.
-- Building a `StellarSigner` from Freighter (`src/lib/stellarWallet.ts`) via the
-  `signTransaction` callback, rather than a raw `Keypair`.
+- Building a `StellarSigner` from Freighter (`src/lib/stellarWallet.ts`) via Parabola's
+  `stellarSignerFromKit()` adapter and the `useStellarSigner` hook
+  (`src/hooks/useStellarSigner.ts`), rather than a raw `Keypair`. `freighterKit` is shaped
+  like a Stellar Wallets Kit instance, so swapping in the real kit requires no other change.
 - The single-call path: both wallets connected, `options.destinationSigner` attached, one
   `transfer()` call goes all the way to `status: "success"`.
 - The two-step path (turn off "Complete the mint automatically"): `transfer()` returns

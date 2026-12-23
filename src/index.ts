@@ -78,6 +78,8 @@ export type {
   SendAtomicBatchParams,
 } from "./chains/arc-batch.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
+export { stellarSignerFromKit } from "./kit-signer.js";
+export type { StellarWalletsKitLike } from "./kit-signer.js";
 export {
   DEFAULT_INCLUSION_FEE_HEADROOM_STROOPS,
   DEFAULT_MAX_STELLAR_FEE_STROOPS,
@@ -95,6 +97,7 @@ export type {
   StellarFeeHeadroomResult,
   SubmitSorobanResilientOptions,
 } from "./chains/stellar-resilience.js";
+
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
 // structurally similar but distinct Keypair types, which the compiler cannot reconcile and
@@ -111,11 +114,16 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  StellarSignerError,
   PARABOLA_ERROR_CODES,
   errorCode,
   isRetryable,
 } from "./errors.js";
-export type { ParabolaErrorMetadata, TransferErrorCode } from "./errors.js";
+export type {
+  ParabolaErrorMetadata,
+  TransferErrorCode,
+  StellarSignerErrorCode,
+} from "./errors.js";
 export { InvalidTransferMetadataError } from "./execution/errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {

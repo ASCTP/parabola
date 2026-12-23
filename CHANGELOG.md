@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `stellarSignerFromKit(kit, address)` builds a `StellarSigner` from a Stellar Wallets Kit instance (or any structurally compatible object), calling the kit with the network passphrase and address on each signature. The returned envelope is verified to be the same transaction hash that was sent and to carry a valid signature from the address for that network; failures throw `StellarSignerError` with a `code` (`USER_REJECTED`, `WALLET_LOCKED`, `UNSUPPORTED_NETWORK`, `NETWORK_MISMATCH`, `MODIFIED_TRANSACTION`, `UNSIGNED_TRANSACTION`, `INVALID_SIGNATURE`, `INVALID_RESPONSE`, `INVALID_ADDRESS`, `SIGNING_FAILED`). No Stellar Wallets Kit package is added as a dependency. The demo's `useStellarSigner` hook wraps it for React.
 - Security threat model in `docs/THREAT_MODEL.md` covering assets, key handling rules, trust boundaries, and STRIDE threats (`TM-01` through `TM-10`), paired with automated mitigation verification and documentation-integrity tests in `tests/security/threat-model.test.ts`.
 - Keyless Sigstore release artifact signing (`*.tgz.sigstore.json`), npm provenance (`--provenance`), scheduled release verification workflow (`.github/workflows/verify-release.yml`, `scripts/verify-release.mjs`), and verification instructions in `docs/RELEASE_VERIFICATION.md`.
 - Arc EIP-1559 gas fee strategy and stuck transaction replacement helpers (`computeArcGasFees()`, `bumpArcGasFees()`, `submitArcWithReplacement()`, and `ArcFeeCeilingExceededError`).

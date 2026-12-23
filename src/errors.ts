@@ -82,6 +82,34 @@ export class IrisRequestError extends Error {
  * Stellar) throw this instead of a bare Error so callers with a hash can act on it,
  * rather than the hash being silently discarded along with the thrown error.
  */
+export type StellarSignerErrorCode =
+  | "INVALID_ADDRESS"
+  | "USER_REJECTED"
+  | "WALLET_LOCKED"
+  | "UNSUPPORTED_NETWORK"
+  | "NETWORK_MISMATCH"
+  | "MODIFIED_TRANSACTION"
+  | "UNSIGNED_TRANSACTION"
+  | "INVALID_SIGNATURE"
+  | "INVALID_RESPONSE"
+  | "SIGNING_FAILED";
+
+/**
+ * Thrown by a Stellar signer adapter, such as the Stellar Wallets Kit adapter from
+ * stellarSignerFromKit(), when the wallet refuses to sign, is locked or on the wrong
+ * network, or returns an envelope that is not a signed copy of the transaction that was
+ * sent. Callers branch on `code` instead of matching wallet-specific message text.
+ */
+export class StellarSignerError extends Error {
+  readonly code: StellarSignerErrorCode;
+
+  constructor(message: string, code: StellarSignerErrorCode, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "StellarSignerError";
+    this.code = code;
+  }
+}
+
 export class SubmissionTimeoutError extends Error {
   readonly code = "SUBMISSION_TIMEOUT" as const;
   readonly retryable = true as const;
