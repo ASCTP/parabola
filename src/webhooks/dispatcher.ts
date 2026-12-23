@@ -261,6 +261,18 @@ export function webhookDeliveryId(eventId: string, endpointId: string): string {
   return `${eventId.length}:${eventId}:${endpointId}`;
 }
 
+function transferKeyFromEvent(event: WebhookEvent): string | undefined {
+  const data = event.data as Record<string, unknown> | undefined;
+  if (
+    data &&
+    typeof data.idempotencyKey === "string" &&
+    data.idempotencyKey.length > 0
+  ) {
+    return data.idempotencyKey;
+  }
+  return undefined;
+}
+
 export class WebhookDispatcher {
   private readonly endpoints: Map<string, WebhookEndpoint> | undefined;
   private readonly endpointStore: WebhookEndpointStore | undefined;
@@ -412,11 +424,16 @@ export class WebhookDispatcher {
     this.metrics?.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: delivery.endpointId,
     });
+    const transferKey = transferKeyFromEvent(delivery.event);
     this.logger?.log({
+      time: new Date(now).toISOString(),
       level: "info",
+      component: "dispatcher",
       event: "webhook.delivery.replayed",
-      timestamp: now,
-      fields: {
+      message: `Replayed webhook delivery ${delivery.id}`,
+      transferKey,
+      traceId: transferKey ? transferTraceId(transferKey) : undefined,
+      context: {
         deliveryId: delivery.id,
         eventId: delivery.eventId,
         endpointId: delivery.endpointId,
@@ -502,11 +519,16 @@ export class WebhookDispatcher {
         event_type: event.type,
         endpoint_id: endpoint.id,
       });
+      const transferKey = transferKeyFromEvent(event);
       this.logger?.log({
+        time: new Date(now).toISOString(),
         level: "info",
+        component: "dispatcher",
         event: "webhook.delivery.enqueued",
-        timestamp: now,
-        fields: {
+        message: `Enqueued webhook delivery ${delivery.id}`,
+        transferKey,
+        traceId: transferKey ? transferTraceId(transferKey) : undefined,
+        context: {
           deliveryId: delivery.id,
           eventId: delivery.eventId,
           eventType: event.type,
@@ -994,11 +1016,15 @@ export class WebhookDispatcher {
       outcome,
     });
     this.logger?.log({
+      time: new Date(delivery.updatedAt).toISOString(),
       level:
         outcome === "failed" ? "error" : outcome === "retry" ? "warn" : "info",
+      component: "dispatcher",
       event: `webhook.delivery.${outcome}`,
-      timestamp: delivery.updatedAt,
-      fields: {
+      message: `Webhook delivery ${delivery.id} ${outcome}`,
+      transferKey,
+      traceId: transferKey ? transferTraceId(transferKey) : undefined,
+      context: {
         deliveryId: delivery.id,
         eventId: delivery.eventId,
         endpointId: delivery.endpointId,

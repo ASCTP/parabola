@@ -764,6 +764,40 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
           status: String(status),
         },
       );
+      if (error !== undefined) {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : "warn",
+          component: "store-server",
+          event: "store.request.failed",
+          message: `${method} ${route} failed with ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
+      } else {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+          component: "store-server",
+          event: "store.request.completed",
+          message: `${method} ${route} ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+          },
+        });
+      }
       options.onRequest?.({ method, route, status, durationMs });
     };
 
