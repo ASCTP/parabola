@@ -69,6 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Transfer webhook payloads (documented payload change): `event.data` now includes `schemaVersion`, `metadata`, and `tags` when present. Receivers with strict payload validation must allow these additive fields.
 - Development tooling is updated to patched versions. Vitest and its coverage plugin move to 4.1.12, vite in the demo app and website moves to 6.4.6, tsup builds with esbuild 0.28.2 through a scoped override, and the lockfile resolves patched releases of follow-redirects, smol-toml, postcss, and source-map-js. This clears every open Dependabot alert and does not change the published package.
 
+### Fixed
+
+- `executeTransfer()` no longer reports a transfer as in progress forever when its previous owner crashed after creating the record but before starting the burn. A `planned` record is written before any side effect, so once its lease is free the transfer starts from the beginning under the same idempotency key. A crash and resume matrix in `tests/execution/crash-matrix.test.ts` now kills the executor before and after every side effect, in both directions and at both speeds, and asserts at most one burn and one mint.
+
 ## [0.5.0] - 2026-11-24
 
 ### Changed

@@ -444,7 +444,14 @@ export async function executeTransfer(
   }
 
   try {
-    if (claim.record) {
+    // A planned record is written before any side effect, so holding its lease
+    // means the previous owner died before it reached the burn. It is safe to
+    // start the transfer from the beginning.
+    const planned =
+      claim.record?.phase === "planned" ? claim.record : undefined;
+    if (planned) {
+      assertSameTransfer(planned, params);
+    } else if (claim.record) {
       return await resolveClaimedRecord(
         kernel,
         store,
@@ -469,12 +476,12 @@ export async function executeTransfer(
         "parabola.network": network,
         "parabola.idempotency_key": idempotencyKey,
       },
-      options.parentTraceContext,
+      planned?.traceContext ?? options.parentTraceContext,
       async (rootSpan) => {
         const traceContext = isValidTraceContext(rootSpan.context)
           ? rootSpan.context
-          : undefined;
-        const record: TransferRecord = {
+          : planned?.traceContext;
+        const record: TransferRecord = planned ?? {
           schemaVersion: TRANSFER_RECORD_SCHEMA_VERSION,
           idempotencyKey,
           phase: "planned",
@@ -490,13 +497,19 @@ export async function executeTransfer(
           createdAt: now,
           updatedAt: now,
         };
-        appendTimelineEntry(record, {
-          to: "planned",
-          timestamp: now,
-          source: "executor",
-        });
+        if (planned) {
+          if (!record.traceContext && traceContext) {
+            record.traceContext = traceContext;
+          }
+        } else {
+          appendTimelineEntry(record, {
+            to: "planned",
+            timestamp: now,
+            source: "executor",
+          });
+        }
 
-        if (!(await store.create(record))) {
+        if (!planned && !(await store.create(record))) {
           const raced = await store.get(idempotencyKey);
           if (!raced) {
             throw new Error(
