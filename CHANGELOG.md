@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- EIP-5792 atomic approve+burn batching helpers for Arc smart-account signers (`supportsAtomicBatching()`, `sendAtomicApproveAndBurnBatch()`, `Eip5792BatchError`, and `batching?: "auto" | "off"` on `TransferOptionsBase`).
 - Documentation TypeScript code-sample typechecker (`scripts/check-doc-samples.mjs`, `pnpm check:docs`) supporting `ignore` / `partial` fence annotations and reporting exact `file:line` compiler diagnostics.
 - Solana mainnet and devnet coverage in `scripts/verify-contract-addresses.mjs`, `scripts/check-endpoints.mjs`, and `.github/workflows/canary.yml` (with optional `SOLANA_PRIVATE_KEY` secret).
 - Machine-readable error codes (`PARABOLA_ERROR_CODES`), `retryable` flags across core SDK errors, and `errorCode()` / `isRetryable()` helpers exported from `@asctp/parabola`.
