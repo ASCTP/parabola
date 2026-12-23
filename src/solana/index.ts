@@ -184,3 +184,14 @@ export const solanaChainAdapter: SolanaChainAdapter = {
     assertValidSolanaAddress(request.recipient);
   },
 };
+
+export {
+  SOLANA_EVENT_ACCOUNT_WINDOW_SECONDS,
+  SOLANA_MESSAGE_TRANSMITTER_STATE,
+  createReclaimEventAccountInstruction,
+  decodeSolanaEventAccount,
+  solanaReclaimStatus,
+  type SolanaEventAccount,
+  type SolanaInstruction,
+  type SolanaReclaimStatus,
+} from "./reclaim-event-account.js";
