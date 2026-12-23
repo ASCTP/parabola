@@ -13,6 +13,8 @@ import {
   ARC_MAINNET,
   STELLAR_TESTNET,
   STELLAR_MAINNET,
+  assertIrisErrorResponse,
+  assertIrisFeesResponse,
 } from "../dist/index.js";
 
 // CCTP domain ids for the corridor, per Circle's CCTP documentation.
@@ -107,13 +109,11 @@ function checksFor(network) {
     ],
     [`${network} Horizon loads`, () => request(stellar.horizonUrl)],
     [
-      `${network} Iris fee endpoint returns both finality tiers`,
+      `${network} Iris fee endpoint (Arc -> Stellar) matches schema and returns both finality tiers`,
       async () => {
         const url = `${IRIS[network]}burn/USDC/fees/${ARC_DOMAIN}/${STELLAR_DOMAIN}`;
-        const tiers = await (await request(url)).json();
-        const thresholds = Array.isArray(tiers)
-          ? tiers.map((tier) => tier.finalityThreshold)
-          : [];
+        const tiers = assertIrisFeesResponse(await (await request(url)).json());
+        const thresholds = tiers.map((tier) => tier.finalityThreshold);
         for (const expected of [1000, 2000]) {
           if (!thresholds.includes(expected)) {
             throw new Error(`missing finality threshold ${expected}`);
@@ -138,6 +138,32 @@ function checksFor(network) {
         if (!Array.isArray(body) || body.length === 0) {
           throw new Error("empty fee schedule");
         }
+      },
+    ],
+    [
+      `${network} Iris fee endpoint (Stellar -> Arc) matches schema and returns both finality tiers`,
+      async () => {
+        const url = `${IRIS[network]}burn/USDC/fees/${STELLAR_DOMAIN}/${ARC_DOMAIN}`;
+        const tiers = assertIrisFeesResponse(await (await request(url)).json());
+        const thresholds = tiers.map((tier) => tier.finalityThreshold);
+        for (const expected of [1000, 2000]) {
+          if (!thresholds.includes(expected)) {
+            throw new Error(`missing finality threshold ${expected}`);
+          }
+        }
+      },
+    ],
+    [
+      `${network} Iris messages endpoint 404 response matches error schema`,
+      async () => {
+        const url = `${IRIS[network]}messages/${ARC_DOMAIN}?transactionHash=0x0000000000000000000000000000000000000000000000000000000000000000`;
+        const response = await fetch(url, {
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        if (response.status !== 404) {
+          throw new Error(`expected HTTP 404, got HTTP ${response.status}`);
+        }
+        assertIrisErrorResponse(await response.json());
       },
     ],
   ];
