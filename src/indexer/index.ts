@@ -112,6 +112,7 @@ export {
   type BackfillWindowCounts,
 } from "./backfill.js";
   DEFAULT_INDEXER_THRESHOLDS,
+export {
   defaultIndexerStreamName,
   getIndexerStatus,
   recordIndexerSyncMetrics,
