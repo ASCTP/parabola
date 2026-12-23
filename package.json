@@ -92,6 +92,8 @@
     "format:check": "biome format",
     "verify:addresses": "node scripts/verify-contract-addresses.mjs",
     "check:endpoints": "node scripts/check-endpoints.mjs",
+    "sbom": "node scripts/generate-sbom.mjs",
+    "sbom:check": "node scripts/generate-sbom.mjs --check",
     "check:docs": "node scripts/check-doc-samples.mjs",
     "record:iris": "node scripts/record-iris-fixtures.mjs",
     "check:deps": "node scripts/check-dependency-policy.mjs",
