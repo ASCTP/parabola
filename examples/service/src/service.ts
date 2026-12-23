@@ -126,17 +126,7 @@ export function createService(options: ServiceOptions): Service {
     },
     intervalMs: options.worker?.intervalMs ?? 15_000,
     metrics,
-    onError(error, task) {
-      logger.log({
-        level: "error",
-        event: "indexer.task.failed",
-        timestamp: Date.now(),
-        fields: {
-          task,
-          error: error instanceof Error ? error.message : String(error),
-        },
-      });
-    },
+    logger,
   });
 
   const api = createServiceApi({
@@ -173,9 +163,10 @@ export function createService(options: ServiceOptions): Service {
         workerRun = worker.start().catch((error: unknown) => {
           logger.log({
             level: "error",
+            component: "service",
             event: "indexer.worker.failed",
-            timestamp: Date.now(),
-            fields: {
+            message: "Indexer worker stopped",
+            context: {
               error: error instanceof Error ? error.message : String(error),
             },
           });

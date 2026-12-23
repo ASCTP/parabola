@@ -16,6 +16,7 @@ import {
   TransferEvidenceError,
   TransferLeaseLostError,
   TransferNotFoundError,
+  transferLogFields,
   type TransferRecord,
   type TransferStore,
 } from "@asctp/parabola/execution";
@@ -470,12 +471,13 @@ async function handle(
         });
         options.logger?.log({
           level: "error",
+          component: "service",
           event: "transfer.failed",
-          timestamp: Date.now(),
-          fields: {
-            idempotencyKey: input.idempotencyKey,
-            burnTxHash: error.burnTxHash,
-          },
+          message: "Transfer failed after the burn",
+          ...transferLogFields(
+            record ?? { idempotencyKey: input.idempotencyKey },
+          ),
+          context: { burnTxHash: error.burnTxHash },
         });
         return;
       }

@@ -38,6 +38,11 @@ import {
   requireObject,
   sendJson,
 } from "./http-json.js";
+import {
+  logRequest,
+  type TransferReference,
+  transferReference,
+} from "./correlation.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   InboxEventNotFoundError,
@@ -140,6 +145,8 @@ interface StoreHandlerContext {
   params: Record<string, string>;
   maxBodyBytes: number;
   broadcaster?: StoreEventBroadcaster;
+  /** Names the transfer a request is about, for its log. */
+  onTransfer?: (transfer: TransferReference) => void;
 }
 
 type StoreRouteHandler = (context: StoreHandlerContext) => Promise<void>;
@@ -430,19 +437,22 @@ export const STORE_HANDLERS: Readonly<
     options,
     maxBodyBytes,
     broadcaster,
+    onTransfer,
   }) {
     const record = parseValidatedTransferRecord(
       await readJson(request, maxBodyBytes),
     );
+    onTransfer?.(record);
     const created = await options.transferStore.create(record);
     if (created) {
       broadcaster?.notifyFallback({ record, previousPhase: undefined });
     }
     sendJson(response, 200, { created });
   },
-  async storeGetTransfer({ response, options, params }) {
+  async storeGetTransfer({ response, options, params, onTransfer }) {
     const idempotencyKey = params.idempotencyKey as string;
     const record = await options.transferStore.get(idempotencyKey);
+    onTransfer?.(record ?? { idempotencyKey });
     if (!record) {
       throw new TransferNotFoundError(idempotencyKey);
     }
@@ -455,6 +465,7 @@ export const STORE_HANDLERS: Readonly<
     params,
     maxBodyBytes,
     broadcaster,
+    onTransfer,
   }) {
     const idempotencyKey = params.idempotencyKey as string;
     const record = parseValidatedTransferRecord(
@@ -466,6 +477,7 @@ export const STORE_HANDLERS: Readonly<
         "idempotencyKey must match the request path",
       );
     }
+    onTransfer?.(record);
     const previous =
       broadcaster &&
       !broadcaster.hasNativeSubscribe &&
@@ -479,8 +491,14 @@ export const STORE_HANDLERS: Readonly<
     });
     sendNoContent(response);
   },
-  async storeDeleteTransfer({ response, options, params }) {
-    await options.transferStore.delete(params.idempotencyKey as string);
+  async storeDeleteTransfer({ response, options, params, onTransfer }) {
+    const idempotencyKey = params.idempotencyKey as string;
+    if (options.logger) {
+      onTransfer?.(
+        await transferReference(options.transferStore, idempotencyKey),
+      );
+    }
+    await options.transferStore.delete(idempotencyKey);
     sendNoContent(response);
   },
   async storeClaimTransferLease({
@@ -489,6 +507,7 @@ export const STORE_HANDLERS: Readonly<
     options,
     params,
     maxBodyBytes,
+    onTransfer,
   }) {
     const lease = leaseRequestSchema.parse(
       await readJson(request, maxBodyBytes),
@@ -498,6 +517,9 @@ export const STORE_HANDLERS: Readonly<
       lease.owner,
       lease.leaseMs,
     );
+    if (claim.record) {
+      onTransfer?.(claim.record);
+    }
     sendJson(response, 200, claim);
   },
   async storeRenewTransferLease({
@@ -672,6 +694,7 @@ async function handle(
   broadcaster: StoreEventBroadcaster,
   readiness: ReadinessProbeRunner,
   authGuard: BearerAuthGuard | undefined,
+  onTransfer: (transfer: TransferReference) => void,
 ): Promise<void> {
   const url = requestUrl(request);
   const method = request.method ?? "GET";
@@ -685,6 +708,7 @@ async function handle(
     url,
     maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
     broadcaster,
+    onTransfer,
   };
 
   if (matched.status === "matched") {
@@ -719,7 +743,12 @@ export { STORE_ROUTES };
 export function createStoreServer(options: StoreServerOptions): StoreServer {
   const authGuard =
     options.token !== undefined
-      ? new BearerAuthGuard(options.token, options.auth, options.logger)
+      ? new BearerAuthGuard(
+          options.token,
+          options.auth,
+          options.logger,
+          "store-server",
+        )
       : undefined;
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
@@ -747,7 +776,8 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
     const method = request.method ?? "GET";
     const route = metricRouteFor(STORE_ROUTE_TABLE, requestPath(request));
 
-    const observe = () => {
+    let transfer: TransferReference | undefined;
+    const observe = (error?: unknown, traceId?: string) => {
       const status = response.statusCode;
       const durationMs = Date.now() - startedAt;
       options.metrics?.counter("parabola_store_requests_total", 1, {
@@ -764,6 +794,17 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
           status: String(status),
         },
       );
+      logRequest(options.logger, {
+        component: "store-server",
+        event: "store.request.completed",
+        method,
+        route,
+        status,
+        durationMs,
+        transfer,
+        traceId,
+        error,
+      });
       options.onRequest?.({ method, route, status, durationMs });
     };
 
@@ -774,6 +815,9 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       broadcaster,
       readiness,
       authGuard,
+      (touched) => {
+        transfer = touched;
+      },
     ).then(observe, (error) => {
       const traceHeader =
         request.headers["x-trace-id"] ?? request.headers["x-request-id"];
@@ -786,13 +830,13 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       });
       if (response.headersSent) {
         response.destroy();
-        observe();
+        observe(error, traceId);
         return;
       }
       sendJson(response, statusFor(error), {
         error: messageFor(error),
       });
-      observe();
+      observe(error, traceId);
     });
   });
 

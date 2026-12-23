@@ -5,12 +5,18 @@ export {
   REDACTED_VALUE,
   redactSensitiveString,
   redactSensitiveValue,
+  registerSecret,
   reportUnexpectedError,
   scrubErrorContext,
   type CapturedErrorEvent,
   type ErrorReportContext,
   type ErrorReporter,
+  type RedactionOptions,
 } from "./error-reporting.js";
+export { PARABOLA_LOG_EVENTS, type SettlementLogEvent } from "./logging.js";
+
+import type { RedactionOptions } from "./error-reporting.js";
+import { redactLogEntry, toLogRecord } from "./logging.js";
 
 export type MetricKind = "counter" | "gauge" | "histogram";
 
@@ -571,50 +577,71 @@ export function createOpenTelemetryMetrics(
 
 export type SettlementLogLevel = "debug" | "info" | "warn" | "error";
 
-export interface SettlementLogRecord {
+/** One log event, in the schema every component emits. */
+export interface SettlementLogEntry {
+  /** Milliseconds since the epoch. Defaults to now. */
+  time?: number;
   level: SettlementLogLevel;
+  /** The part of the system that logged, such as `api` or `webhook-dispatcher`. */
+  component: string;
+  /** Stable name to filter on. `PARABOLA_LOG_EVENTS` lists the ones Parabola emits. */
   event: string;
+  message: string;
+  /** Idempotency key of the transfer the event is about. */
+  transferKey?: string;
+  /** Correlation id shared by every log about the same transfer. */
+  traceId?: string;
+  /** Everything specific to the event. */
+  context?: Record<string, unknown>;
+}
+
+/** What a logger receives: an entry with its time set, readable by the pre-schema names too. */
+export interface SettlementLogRecord extends SettlementLogEntry {
+  time: number;
+  /** @deprecated Read `time`. */
   timestamp: number;
+  /** @deprecated Read `context`. */
   fields?: Record<string, unknown>;
 }
 
+/** @deprecated The shape before the schema. Loggers still accept it. Pass a `SettlementLogEntry`. */
+export type LegacySettlementLogRecord = Pick<
+  SettlementLogRecord,
+  "level" | "event" | "timestamp" | "fields"
+>;
+
 export interface SettlementLogger {
-  log(record: SettlementLogRecord): void;
+  log(record: SettlementLogEntry | LegacySettlementLogRecord): void;
 }
 
 export type LogSink = (line: string) => void;
 
-function jsonReplacer(_key: string, value: unknown): unknown {
-  return typeof value === "bigint" ? value.toString() : value;
-}
-
+/** Writes one JSON object per event. Secrets are always masked. `redaction` adds patterns. */
 export class JsonLogger implements SettlementLogger {
   constructor(
     private readonly sink: LogSink = (line) => {
       process.stdout.write(`${line}\n`);
     },
+    private readonly redaction?: RedactionOptions,
   ) {}
 
-  log(record: SettlementLogRecord): void {
-    this.sink(JSON.stringify(record, jsonReplacer));
+  log(record: SettlementLogEntry | LegacySettlementLogRecord): void {
+    this.sink(JSON.stringify(redactLogEntry(record, this.redaction)));
   }
 }
 
+/** Keeps what `JsonLogger` would write, so a test asserts on the redacted record. */
 export class MemoryLogger implements SettlementLogger {
   private readonly records: SettlementLogRecord[] = [];
 
-  log(record: SettlementLogRecord): void {
-    this.records.push({
-      ...record,
-      fields: record.fields ? { ...record.fields } : undefined,
-    });
+  constructor(private readonly redaction?: RedactionOptions) {}
+
+  log(record: SettlementLogEntry | LegacySettlementLogRecord): void {
+    this.records.push(toLogRecord(record, this.redaction));
   }
 
   snapshot(): SettlementLogRecord[] {
-    return this.records.map((record) => ({
-      ...record,
-      fields: record.fields ? { ...record.fields } : undefined,
-    }));
+    return structuredClone(this.records);
   }
 
   reset(): void {

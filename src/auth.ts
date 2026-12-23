@@ -1,5 +1,7 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { registerSecret } from "./error-reporting.js";
+import { emitLog } from "./logging.js";
 import type { SettlementLogger } from "./observability.js";
 
 export const DEFAULT_MIN_TOKEN_LENGTH = 32;
@@ -151,12 +153,13 @@ export class BearerAuthGuard {
   /**
    * Accepts one bearer token or a list of tokens. Every configured token must
    * meet the minimum length policy. A request matches when it presents any of
-   * the configured tokens.
+   * the configured tokens. `component` names the server in the guard's logs.
    */
   constructor(
     tokens: string | readonly string[],
     options: AuthOptions = {},
     logger?: SettlementLogger,
+    private readonly component = "auth",
   ) {
     const minTokenLength = options.minTokenLength ?? DEFAULT_MIN_TOKEN_LENGTH;
     const unique = [...new Set(typeof tokens === "string" ? [tokens] : tokens)];
@@ -167,6 +170,7 @@ export class BearerAuthGuard {
       validateAuthToken(token, minTokenLength);
     }
 
+    registerSecret(unique);
     this.expectedTokens = unique;
     this.maxFailedAttempts =
       options.maxFailedAttempts ?? DEFAULT_AUTH_MAX_FAILED_ATTEMPTS;
@@ -206,11 +210,13 @@ export class BearerAuthGuard {
         1,
         Math.ceil((existing.blockedUntil - timestamp) / 1000),
       );
-      this.logger?.log({
+      emitLog(this.logger, {
+        time: timestamp,
         level: "warn",
+        component: this.component,
         event: "auth.blocked",
-        timestamp,
-        fields: {
+        message: "Request refused from a blocked address",
+        context: {
           address,
           failures: existing.failures,
           retryAfterSeconds,
@@ -251,11 +257,13 @@ export class BearerAuthGuard {
       blockedUntil,
     });
 
-    this.logger?.log({
+    emitLog(this.logger, {
+      time: timestamp,
       level: "warn",
+      component: this.component,
       event: "auth.failed",
-      timestamp,
-      fields: {
+      message: "Authentication failed",
+      context: {
         address,
         failures,
         blocked,

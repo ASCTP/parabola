@@ -1,3 +1,5 @@
+import { registerSecret } from "@asctp/parabola/observability";
+
 export interface SecretProvider {
   get(name: string): Promise<string | undefined>;
 }
@@ -23,5 +25,6 @@ export async function requireSecret(
   if (value === undefined) {
     throw new Error(`Missing required secret ${name}`);
   }
+  registerSecret(value);
   return value;
 }

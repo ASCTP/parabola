@@ -1,4 +1,5 @@
 import { randomBytes } from "node:crypto";
+import { registerSecret } from "../error-reporting.js";
 import type { WebhookEndpoint, WebhookSecret } from "./contracts.js";
 import { WebhookConfigurationError } from "./errors.js";
 
@@ -31,6 +32,15 @@ export function webhookEndpointSecrets(
       state: "active",
     },
   ];
+}
+
+/** Masks every secret of these endpoints in whatever this process logs. */
+export function registerWebhookSecrets(
+  endpoints: readonly WebhookEndpoint[],
+): void {
+  registerSecret(
+    endpoints.flatMap(webhookEndpointSecrets).map((secret) => secret.value),
+  );
 }
 
 /** Whether a retiring secret's overlap has ended at `now`. An active secret never expires. */

@@ -46,6 +46,12 @@ export {
   type OpenApiRouteSpec,
 } from "./api-explorer.js";
 import {
+  logReconciled,
+  logRequest,
+  type TransferReference,
+  transferReference,
+} from "./correlation.js";
+import {
   attachInboxEvent,
   serializeInboxEvent,
   type EventInboxStore,
@@ -197,6 +203,18 @@ interface ApiHandlerContext {
   tokenBucket?: string;
   eventHub?: TransferEventHub;
   openApiDocument?: OpenApiDocument;
+  /** Names the transfer a request is about, for its log. */
+  onTransfer?: (transfer: TransferReference) => void;
+}
+
+/** Reads the record first, so the log carries the transfer's own trace even if the change fails. */
+async function noteTransfer(
+  { options, onTransfer }: Pick<ApiHandlerContext, "options" | "onTransfer">,
+  idempotencyKey: string,
+): Promise<void> {
+  if (options.logger) {
+    onTransfer?.(await transferReference(options.store, idempotencyKey));
+  }
 }
 
 async function authorizeRequest(
@@ -412,9 +430,10 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       transfers: await options.store.list(parsed.list),
     });
   },
-  async getTransfer({ response, options, params }) {
+  async getTransfer({ response, options, params, onTransfer }) {
     const idempotencyKey = params.idempotencyKey as string;
     const record = await options.store.get(idempotencyKey);
+    onTransfer?.(record ?? { idempotencyKey });
     if (!record) {
       throw new TransferNotFoundError(idempotencyKey);
     }
@@ -433,11 +452,14 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
   async reconcileTransfer({
     request,
     response,
+    options,
     runtime,
     params,
     maxBodyBytes,
+    onTransfer,
   }) {
     const idempotencyKey = params.idempotencyKey as string;
+    await noteTransfer({ options, onTransfer }, idempotencyKey);
     const evidence = reconcileRequestSchema.parse(
       await readJson(request, maxBodyBytes),
     );
@@ -462,6 +484,7 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       kind === "burns"
         ? await runtime.indexArcBurns(indexOptions)
         : await runtime.indexArcMints(indexOptions);
+    logReconciled(options.logger, "api", { kind }, summary.reconciled);
     sendJson(response, 200, { summary });
   },
   async indexStellarRange({
@@ -482,6 +505,7 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       kind === "burns"
         ? await runtime.indexStellarBurns(indexOptions)
         : await runtime.indexStellarMints(indexOptions);
+    logReconciled(options.logger, "api", { kind }, summary.reconciled);
     sendJson(response, 200, { summary });
   },
   async syncArcCursor({
@@ -503,6 +527,7 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       kind === "burns"
         ? await runtime.syncArcBurns(syncOptions)
         : await runtime.syncArcMints(syncOptions);
+    logReconciled(options.logger, "api", { kind }, result.summary.reconciled);
     sendJson(response, 200, { result });
   },
   async syncStellarCursor({
@@ -524,6 +549,7 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       kind === "burns"
         ? await runtime.syncStellarBurns(syncOptions)
         : await runtime.syncStellarMints(syncOptions);
+    logReconciled(options.logger, "api", { kind }, result.summary.reconciled);
     sendJson(response, 200, { result });
   },
   async getApiLiveness({ response }) {
@@ -594,6 +620,7 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
     authGuard,
     params,
     maxBodyBytes,
+    onTransfer,
   }) {
     const inboxStore = requireInboxStore(options);
     if (authGuard === undefined) {
@@ -604,6 +631,7 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
     }
     const body = requireObject(await readJson(request, maxBodyBytes));
     const idempotencyKey = requiredString(body, "idempotencyKey");
+    await noteTransfer({ options, onTransfer }, idempotencyKey);
     const attached = await attachInboxEvent({
       store: options.store,
       inboxStore,
@@ -626,6 +654,7 @@ async function handle(
   authGuard: BearerAuthGuard | undefined,
   eventHub: TransferEventHub,
   openApiDocument: OpenApiDocument,
+  onTransfer: (transfer: TransferReference) => void,
 ): Promise<void> {
   const url = new URL(
     request.url ?? "/",
@@ -643,6 +672,7 @@ async function handle(
     url,
     eventHub,
     openApiDocument,
+    onTransfer,
     maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
   };
 
@@ -768,7 +798,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
   const allowedTokens = resolveAllowedTokens(options);
   const authGuard =
     allowedTokens.length > 0
-      ? new BearerAuthGuard(allowedTokens, options.auth, options.logger)
+      ? new BearerAuthGuard(allowedTokens, options.auth, options.logger, "api")
       : undefined;
   const eventHub = new TransferEventHub(
     options.store,
@@ -798,7 +828,8 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     const method = request.method ?? "GET";
     const route = metricRouteFor(API_ROUTE_TABLE, requestPath(request));
 
-    const observe = () => {
+    let transfer: TransferReference | undefined;
+    const observe = (error?: unknown, traceId?: string) => {
       const status = response.statusCode;
       const durationMs = Date.now() - startedAt;
       options.metrics?.counter("parabola_api_requests_total", 1, {
@@ -815,6 +846,17 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           status: String(status),
         },
       );
+      logRequest(options.logger, {
+        component: "api",
+        event: "api.request.completed",
+        method,
+        route,
+        status,
+        durationMs,
+        transfer,
+        traceId,
+        error,
+      });
       options.onRequest?.({ method, route, status, durationMs });
     };
 
@@ -827,6 +869,9 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       authGuard,
       eventHub,
       openApiDocument,
+      (touched) => {
+        transfer = touched;
+      },
     ).then(observe, (error) => {
       const traceHeader =
         request.headers["x-trace-id"] ?? request.headers["x-request-id"];
@@ -839,7 +884,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       });
       if (response.headersSent) {
         response.destroy();
-        observe();
+        observe(error, traceId);
         return;
       }
       const body =
@@ -847,7 +892,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           ? { error: messageFor(error), differences: error.differences }
           : { error: messageFor(error) };
       sendJson(response, statusFor(error), body);
-      observe();
+      observe(error, traceId);
     });
   });
 

@@ -1,7 +1,9 @@
 import { encodeEventTopics, webSocket, type Hex } from "viem";
 import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { arcConfig } from "../constants.js";
+import { logReconciled } from "../correlation.js";
 import type { TransferStore } from "../execution/contracts.js";
+import { emitLog } from "../logging.js";
 import type { SettlementLogger, SettlementMetrics } from "../observability.js";
 import type { Network } from "../types.js";
 import {
@@ -502,11 +504,12 @@ function watchArcStream<TLog extends DecodedArcLog>(
         { stream, state: candidate },
       );
     }
-    options.logger?.log({
+    emitLog(options.logger, {
       level: "info",
+      component: "indexer",
       event: "indexer.stream.state",
-      timestamp: Date.now(),
-      fields: { stream, mode, state: next },
+      message: `Stream ${stream} is ${next}`,
+      context: { stream, mode, state: next },
     });
     options.onStateChange?.(next);
   };
@@ -636,6 +639,7 @@ function watchArcStream<TLog extends DecodedArcLog>(
       rpcUrl: options.rpcUrl,
       logReader,
     });
+    logReconciled(options.logger, "indexer", { stream }, summary.reconciled);
 
     if (summary.busy.length > 0 || summary.ambiguous.length > 0) {
       markBlocked(fromBlock);
@@ -709,6 +713,7 @@ function watchArcStream<TLog extends DecodedArcLog>(
       options.onError?.(error);
       return;
     }
+    logReconciled(options.logger, "indexer", { stream }, summary.reconciled);
 
     if (summary.busy.length > 0 || summary.ambiguous.length > 0) {
       markBlocked(decoded.blockNumber);

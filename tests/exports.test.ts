@@ -78,6 +78,8 @@ describe("package subpath exports", () => {
     expect(observability.MemoryLogger).toBeTypeOf("function");
     expect(observability.MemoryTracer).toBeTypeOf("function");
     expect(observability.JsonLogger).toBeTypeOf("function");
+    expect(observability.registerSecret).toBeTypeOf("function");
+    expect(observability.PARABOLA_LOG_EVENTS).toBeDefined();
     expect(observability.OpenTelemetryMetrics).toBeTypeOf("function");
     expect(observability.createOpenTelemetryMetrics).toBeTypeOf("function");
     expect(observability.PrometheusMetrics).toBeTypeOf("function");

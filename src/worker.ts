@@ -1,4 +1,5 @@
 import { arcConfig } from "./constants.js";
+import { logReconciled } from "./correlation.js";
 import {
   reportUnexpectedError,
   type ErrorReporter,
@@ -12,8 +13,10 @@ import type {
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import type { EventInboxStore } from "./indexer/inbox.js";
 import type { StellarSyncResult } from "./indexer/stellar-sync.js";
+import { emitLog } from "./logging.js";
 import {
   runInSpan,
+  type SettlementLogger,
   type SettlementMetrics,
   type SettlementTracer,
   type TraceContext,
@@ -112,6 +115,8 @@ export interface IndexerWorkerOptions {
   intervalMs?: number;
   signal?: AbortSignal;
   metrics?: SettlementMetrics;
+  /** Receives task failures, reconciled transfers, and Arc stream state changes. */
+  logger?: SettlementLogger;
   supervision?: StreamSupervisorOptions;
   /** Optional deterministic random source in [0, 1) for jitter testing. */
   random?: () => number;
@@ -231,6 +236,25 @@ function canStreamArc(stream: ArcWorkerStreamOptions): boolean {
   return (stream.wsUrl ?? arcConfig(stream.network).wsUrl).trim() !== "";
 }
 
+function logTaskFailure(
+  options: IndexerWorkerOptions,
+  task: IndexerTaskName,
+  error: unknown,
+  context: Record<string, unknown> = {},
+): void {
+  emitLog(options.logger, {
+    level: "error",
+    component: "worker",
+    event: "indexer.task.failed",
+    message: `Indexer task ${task} failed`,
+    context: {
+      task,
+      ...context,
+      error: error instanceof Error ? error.message : String(error),
+    },
+  });
+}
+
 function buildWatchOptions(
   stream: ArcWorkerStreamOptions,
   options: IndexerWorkerOptions,
@@ -248,11 +272,15 @@ function buildWatchOptions(
     cursorStore: options.cursorStore,
     signal,
     metrics: options.metrics,
+    logger: options.logger,
     transport: stream.transport,
     reconnectBaseDelayMs: stream.reconnectBaseDelayMs,
     reconnectMaxDelayMs: stream.reconnectMaxDelayMs,
     pollIntervalMs: intervalMs,
-    onError: (error) => options.onError?.(error, taskName),
+    onError: (error) => {
+      logTaskFailure(options, taskName, error);
+      options.onError?.(error, taskName);
+    },
   };
 }
 
@@ -625,6 +653,12 @@ export function createIndexerWorker(
                 { task: task.name },
               );
               recordSupervisorMetrics(state);
+              logReconciled(
+                options.logger,
+                "worker",
+                { task: task.name },
+                result.summary.reconciled,
+              );
               return { task: task.name, ok: true, result };
             } catch (error) {
               const failedAt = now();
@@ -672,6 +706,10 @@ export function createIndexerWorker(
               reportUnexpectedError(options.errorReporter, error, {
                 component: "worker",
                 phase: task.name,
+              });
+              logTaskFailure(options, task.name, error, {
+                consecutiveFailures: state.consecutiveFailures,
+                retryInMs: state.backoffMs,
               });
               options.onError?.(error, task.name);
               return { task: task.name, ok: false, error };
