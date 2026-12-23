@@ -1,0 +1,25 @@
+{
+  "name": "create-parabola-app",
+  "version": "0.1.0",
+  "description": "Scaffold a working Parabola project from a template",
+  "type": "module",
+  "bin": {
+    "create-parabola-app": "./dist/cli-entry.js"
+  },
+  "files": [
+    "dist"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "build": "tsup src/cli-entry.ts src/index.ts --format esm --dts --clean --target node20",
+    "typecheck": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {},
+  "devDependencies": {
+    "@types/node": "^26.1.1",
+    "tsup": "^8.3.0",
+    "typescript": "^5.6.0"
+  }
+}

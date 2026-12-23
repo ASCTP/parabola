@@ -1,0 +1,22 @@
+{
+  "name": "@asctp/parabola-example-service",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Reference production service combining the Parabola runtime, indexer worker, HTTP API, webhooks, and PostgreSQL stores.",
+  "type": "module",
+  "scripts": {
+    "build": "tsup",
+    "typecheck": "tsc --noEmit",
+    "start": "tsup && node dist/main.js serve",
+    "demo": "tsup && node dist/main.js demo"
+  },
+  "dependencies": {
+    "@asctp/parabola": "workspace:*",
+    "@stellar/stellar-sdk": "^17.4.0",
+    "viem": "^2.21.0"
+  },
+  "devDependencies": {
+    "tsup": "^8.3.0",
+    "typescript": "^5.6.0"
+  }
+}

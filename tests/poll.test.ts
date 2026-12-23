@@ -1,22 +1,62 @@
-import { describe, it, expect, vi, afterEach } from "vitest";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { AttestationNotReadyError, IrisRequestError } from "../src/errors.js";
 import {
   fetchFastTransferFeeBps,
+  getAttestation,
   pollForAttestation,
 } from "../src/iris/poll.js";
-import { AttestationNotReadyError, IrisRequestError } from "../src/errors.js";
+import type {
+  IrisFeesResponse,
+  IrisMessagesResponse,
+} from "../src/iris/types.js";
 
-const COMPLETE_BODY = {
-  messages: [{ status: "complete", attestation: "0xabc", message: "0xdef" }],
-};
+const FIXTURES_DIR = join(
+  dirname(fileURLToPath(import.meta.url)),
+  "fixtures",
+  "iris",
+);
 
-const PENDING_BODY = {
-  messages: [
-    { status: "pending_confirmations", attestation: null, message: null },
-  ],
-};
+interface RecordedFixture<T> {
+  endpoint: string;
+  network: string;
+  status: number;
+  contentType: string;
+  recordedAt: string;
+  body: T;
+}
 
-function okResponse(body: unknown) {
-  return { ok: true, status: 200, json: async () => body };
+function loadFixture<T>(filename: string): RecordedFixture<T> {
+  return JSON.parse(
+    readFileSync(join(FIXTURES_DIR, filename), "utf8"),
+  ) as RecordedFixture<T>;
+}
+
+const COMPLETE_FIXTURE = loadFixture<IrisMessagesResponse>(
+  "testnet-messages-complete.json",
+);
+const PENDING_FIXTURE = loadFixture<IrisMessagesResponse>(
+  "testnet-messages-pending.json",
+);
+const NOT_FOUND_FIXTURE = loadFixture<{ error: string }>(
+  "testnet-messages-not-found.json",
+);
+const ERROR_503_FIXTURE = loadFixture<{ error: string }>(
+  "testnet-messages-error-503.json",
+);
+const TESTNET_FEES_FIXTURE = loadFixture<IrisFeesResponse>(
+  "testnet-fees-arc-to-stellar.json",
+);
+
+function fixtureResponse<T>(fixture: RecordedFixture<T>) {
+  return {
+    ok: fixture.status >= 200 && fixture.status < 300,
+    status: fixture.status,
+    statusText: `HTTP ${fixture.status}`,
+    json: async () => fixture.body,
+  };
 }
 
 function errorResponse(status: number) {
@@ -47,13 +87,22 @@ describe("fetchFastTransferFeeBps", () => {
     global.fetch = originalFetch;
   });
 
-  it("parses Iris's real response shape: a bare array, not { data: [...] }", async () => {
-    // Verified directly against https://iris-api-sandbox.circle.com/v2/burn/USDC/fees/26/27,
-    // which returns [{"finalityThreshold":1000,"minimumFee":0},...] with no wrapper object.
-    // The code used to assume `{ data: [...] }` and threw "body.data is undefined" on every
-    // real fast-transfer fee lookup; this guards against that shape assumption regressing.
+  it("parses Iris's recorded bare-array response shape", async () => {
+    global.fetch = vi
+      .fn()
+      .mockResolvedValue(
+        fixtureResponse(TESTNET_FEES_FIXTURE),
+      ) as unknown as typeof fetch;
+
+    const feeBps = await fetchFastTransferFeeBps(26, 27, true);
+
+    expect(feeBps).toBe(0);
+  });
+
+  it("returns the fast-tier minimumFee when non-zero", async () => {
     global.fetch = vi.fn().mockResolvedValue({
       ok: true,
+      status: 200,
       json: async () => [
         { finalityThreshold: 2000, minimumFee: 5 },
         { finalityThreshold: 1000, minimumFee: 2 },
@@ -68,6 +117,7 @@ describe("fetchFastTransferFeeBps", () => {
   it("returns 0 when no entry at or under the fast finality threshold exists", async () => {
     global.fetch = vi.fn().mockResolvedValue({
       ok: true,
+      status: 200,
       json: async () => [{ finalityThreshold: 2000, minimumFee: 5 }],
     }) as unknown as typeof fetch;
 
@@ -89,6 +139,38 @@ describe("fetchFastTransferFeeBps", () => {
   });
 });
 
+describe("getAttestation", () => {
+  const originalFetch = global.fetch;
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+  });
+
+  it("returns the recorded complete message", async () => {
+    scriptFetch([fixtureResponse(COMPLETE_FIXTURE)]);
+
+    const message = await getAttestation(POLL);
+    expect(message.status).toBe("complete");
+    expect(message.attestation).toBe(
+      COMPLETE_FIXTURE.body.messages[0]?.attestation,
+    );
+  });
+
+  it("throws AttestationNotReadyError on recorded 404 fixture", async () => {
+    scriptFetch([fixtureResponse(NOT_FOUND_FIXTURE)]);
+
+    await expect(getAttestation(POLL)).rejects.toBeInstanceOf(
+      AttestationNotReadyError,
+    );
+  });
+
+  it("throws IrisRequestError on recorded 503 fixture", async () => {
+    scriptFetch([fixtureResponse(ERROR_503_FIXTURE)]);
+
+    await expect(getAttestation(POLL)).rejects.toBeInstanceOf(IrisRequestError);
+  });
+});
+
 describe("pollForAttestation", () => {
   const originalFetch = global.fetch;
 
@@ -96,13 +178,11 @@ describe("pollForAttestation", () => {
     global.fetch = originalFetch;
   });
 
-  it("keeps polling through the 404 Iris returns before it has indexed a burn", async () => {
-    // A 404 here is the normal state for the first polls of any transfer. Treating it as an
-    // error would fail transfers that are working exactly as intended.
+  it("keeps polling through the recorded 404 Iris returns before it has indexed a burn", async () => {
     const calls = scriptFetch([
-      errorResponse(404),
-      errorResponse(404),
-      okResponse(COMPLETE_BODY),
+      fixtureResponse(NOT_FOUND_FIXTURE),
+      fixtureResponse(NOT_FOUND_FIXTURE),
+      fixtureResponse(COMPLETE_FIXTURE),
     ]);
 
     const message = await pollForAttestation({
@@ -111,12 +191,14 @@ describe("pollForAttestation", () => {
       pollTimeout: 1000,
     });
 
-    expect(message.attestation).toBe("0xabc");
+    expect(message.attestation).toBe(
+      COMPLETE_FIXTURE.body.messages[0]?.attestation,
+    );
     expect(calls.count).toBe(3);
   });
 
-  it("throws AttestationNotReadyError when the deadline passes without an attestation", async () => {
-    scriptFetch([okResponse(PENDING_BODY)]);
+  it("throws AttestationNotReadyError when the deadline passes with recorded pending fixture", async () => {
+    scriptFetch([fixtureResponse(PENDING_FIXTURE)]);
 
     const err = await pollForAttestation({
       ...POLL,
@@ -128,8 +210,8 @@ describe("pollForAttestation", () => {
     expect((err as AttestationNotReadyError).burnTxHash).toBe("0xburn");
   });
 
-  it("surfaces a persistent 5xx as IrisRequestError instead of absorbing it into the timeout", async () => {
-    scriptFetch([errorResponse(503)]);
+  it("surfaces a persistent recorded 503 as IrisRequestError instead of absorbing it into the timeout", async () => {
+    scriptFetch([fixtureResponse(ERROR_503_FIXTURE)]);
 
     const err = await pollForAttestation({
       ...POLL,
@@ -157,7 +239,7 @@ describe("pollForAttestation", () => {
   });
 
   it("rides out an isolated failure and still resolves", async () => {
-    scriptFetch([errorResponse(500), okResponse(COMPLETE_BODY)]);
+    scriptFetch([errorResponse(500), fixtureResponse(COMPLETE_FIXTURE)]);
 
     const message = await pollForAttestation({
       ...POLL,
@@ -165,23 +247,23 @@ describe("pollForAttestation", () => {
       pollTimeout: 1000,
     });
 
-    expect(message.attestation).toBe("0xabc");
+    expect(message.attestation).toBe(
+      COMPLETE_FIXTURE.body.messages[0]?.attestation,
+    );
   });
 
   it("counts only consecutive failures, so an interspersed success resets the tally", async () => {
-    // Four failures, a healthy pending poll, then four more failures, then the attestation.
-    // A cumulative counter would abort on the fifth failure and never reach the result.
     scriptFetch([
       errorResponse(500),
       errorResponse(500),
       errorResponse(500),
       errorResponse(500),
-      okResponse(PENDING_BODY),
+      fixtureResponse(PENDING_FIXTURE),
       errorResponse(500),
       errorResponse(500),
       errorResponse(500),
       errorResponse(500),
-      okResponse(COMPLETE_BODY),
+      fixtureResponse(COMPLETE_FIXTURE),
     ]);
 
     const message = await pollForAttestation({
@@ -190,6 +272,8 @@ describe("pollForAttestation", () => {
       pollTimeout: 5000,
     });
 
-    expect(message.attestation).toBe("0xabc");
+    expect(message.attestation).toBe(
+      COMPLETE_FIXTURE.body.messages[0]?.attestation,
+    );
   });
 });
