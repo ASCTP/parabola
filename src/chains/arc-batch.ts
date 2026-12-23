@@ -125,7 +125,8 @@ export async function sendAtomicApproveAndBurnBatch(
   const pollIntervalMs = params.pollIntervalMs ?? 1_000;
   const pollTimeoutMs = params.pollTimeoutMs ?? 120_000;
   const sleepFn =
-    params.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
+    params.sleep ??
+    ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const deadline = Date.now() + pollTimeoutMs;
 
   while (Date.now() < deadline) {
