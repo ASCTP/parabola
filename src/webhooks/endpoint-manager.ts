@@ -156,10 +156,18 @@ export class WebhookEndpointManager {
     return changed;
   }
 
-  async remove(id: string): Promise<void> {
+  async remove(id: string, actor?: string): Promise<void> {
     if (!(await this.store.get(id))) {
       throw new WebhookEndpointNotFoundError(id);
     }
     await this.store.delete(id);
+    if (this.auditLog) {
+      await this.auditLog.append({
+        action: "webhook.endpoint.remove",
+        actor: actor ?? this.actor ?? defaultCliActor(),
+        target: id,
+        outcome: "ok",
+      });
+    }
   }
 }

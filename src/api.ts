@@ -705,6 +705,33 @@ async function handle(
     return;
   }
 
+  if (path === "/audit/verify") {
+    if (!options.auditLog) {
+      sendJson(response, 501, { error: "Audit log is not configured" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    sendJson(response, 200, await options.auditLog.verify());
+    return;
+  }
+
+  if (path === "/audit") {
+    if (!options.auditLog) {
+      sendJson(response, 501, { error: "Audit log is not configured" });
+      return;
+    }
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const { filter, page } = parseAuditQuery(url);
+    sendJson(response, 200, await options.auditLog.list(filter, page));
+    return;
+  }
+
   sendJson(response, 404, { error: "Not found" });
 }
 
@@ -764,6 +791,26 @@ export {
   type StoreServerOptions,
 } from "./store-server.js";
 
+function transferKeyFromPath(path: string): string | undefined {
+  const match = /^\/transfers\/([^/]+)$/.exec(path);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function headerTraceId(request: IncomingMessage): string | undefined {
+  const raw = request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return raw.trim();
+  }
+  return undefined;
+}
+
 export function createApiServer(options: ApiServerOptions): ApiServer {
   const allowedTokens = resolveAllowedTokens(options);
   const authGuard =
@@ -798,7 +845,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     const method = request.method ?? "GET";
     const route = metricRouteFor(API_ROUTE_TABLE, requestPath(request));
 
-    const observe = () => {
+    const observe = (error?: unknown) => {
       const status = response.statusCode;
       const durationMs = Date.now() - startedAt;
       options.metrics?.counter("parabola_api_requests_total", 1, {
@@ -815,6 +862,40 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           status: String(status),
         },
       );
+      if (error !== undefined) {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : "warn",
+          component: "api",
+          event: "api.request.failed",
+          message: `${method} ${route} failed with ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
+      } else {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+          component: "api",
+          event: "api.request.completed",
+          message: `${method} ${route} ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+          },
+        });
+      }
       options.onRequest?.({ method, route, status, durationMs });
     };
 

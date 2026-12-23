@@ -1566,6 +1566,97 @@ async function openapiCommand(
   return CLI_EXIT_CODES.OK;
 }
 
+async function auditListCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<number> {
+  assertKnownFlags(parsed, [
+    "audit-dir",
+    "action",
+    "actor",
+    "target",
+    "outcome",
+    "limit",
+    "offset",
+    "json",
+  ]);
+  const outcomeRaw = stringFlag(parsed, "outcome");
+  if (
+    outcomeRaw !== undefined &&
+    outcomeRaw !== "ok" &&
+    outcomeRaw !== "error"
+  ) {
+    throw new Error("--outcome must be ok or error");
+  }
+  const auditLog = new FileAuditLog(
+    stringFlag(parsed, "audit-dir", DEFAULT_AUDIT_DIR) as string,
+  );
+  const result = await auditLog.list(
+    {
+      action: stringFlag(parsed, "action"),
+      actor: stringFlag(parsed, "actor"),
+      target: stringFlag(parsed, "target"),
+      outcome: outcomeRaw as AuditOutcome | undefined,
+    },
+    {
+      limit: integerFlag(parsed, "limit"),
+      offset: integerFlag(parsed, "offset"),
+    },
+  );
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(result));
+    return 0;
+  }
+  if (result.entries.length === 0) {
+    write(io, "No audit entries.");
+    return 0;
+  }
+  write(io, "SEQ\tTIME\tACTOR\tACTION\tTARGET\tOUTCOME");
+  for (const entry of result.entries) {
+    write(
+      io,
+      [
+        String(entry.sequence),
+        new Date(entry.timestamp).toISOString(),
+        entry.actor,
+        entry.action,
+        entry.target ?? "-",
+        entry.outcome,
+      ].join("\t"),
+    );
+  }
+  return 0;
+}
+
+async function auditVerifyCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<number> {
+  assertKnownFlags(parsed, ["audit-dir", "json"]);
+  const auditLog = new FileAuditLog(
+    stringFlag(parsed, "audit-dir", DEFAULT_AUDIT_DIR) as string,
+  );
+  const result = await auditLog.verify();
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(result));
+    return result.valid ? 0 : 1;
+  }
+  if (result.valid) {
+    write(
+      io,
+      `Audit log valid (${result.count} entries, last hash ${result.lastHash}).`,
+    );
+    return 0;
+  }
+  writeError(
+    io,
+    `Audit log invalid at sequence ${result.sequence} (index ${result.index}): ${result.reason}`,
+  );
+  return 1;
+}
+
 async function runUntilSignal(
   server: {
     listen(): Promise<{ url: string }>;
@@ -1653,6 +1744,25 @@ async function runCli(
       }
       return await webhooksCommand(subcommand, parsed, io);
     }
+    if (command === "audit") {
+      const [subcommand, ...subRest] = rest;
+      const subParsed = parseArgs(subRest);
+      if (subParsed.positionals.length > 0) {
+        throw new Error(`Unexpected argument: ${subParsed.positionals[0]}`);
+      }
+      if (subcommand === "list") {
+        return await auditListCommand(subParsed, io);
+      }
+      if (subcommand === "verify") {
+        return await auditVerifyCommand(subParsed, io);
+      }
+      throw new Error(
+        subcommand
+          ? `Unknown audit subcommand: ${subcommand}`
+          : "Missing audit subcommand (list or verify)",
+      );
+    }
+
     if (parsed.positionals.length > 0) {
       throw new CliUsageError(`Unexpected argument: ${parsed.positionals[0]}`, {
         argument: parsed.positionals[0],

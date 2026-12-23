@@ -29,6 +29,8 @@ export interface ReconcileTransferOptions {
   source?: TransferTimelineSource;
   owner?: string;
   leaseMs?: number;
+  auditLog?: AuditLog;
+  actor?: string;
 }
 
 export interface ReconcileTransferOutcome {
@@ -262,7 +264,27 @@ export async function reconcileTransfer(
       }
     }
 
-    return { record, result: resultFromRecord(record), changed };
+    const outcome: ReconcileTransferOutcome = {
+      record,
+      result: resultFromRecord(record),
+      changed,
+    };
+    if (options.auditLog) {
+      await options.auditLog.append({
+        action: "transfer.reconcile",
+        actor: options.actor ?? defaultCliActor(),
+        target: idempotencyKey,
+        outcome: "ok",
+        details: {
+          changed,
+          phase: record.phase,
+          burnTxHash: evidence.burnTxHash,
+          attestationHash: evidence.attestationHash,
+          mintTxHash: evidence.mintTxHash,
+        },
+      });
+    }
+    return outcome;
   } finally {
     await store.release(idempotencyKey, owner).catch(() => undefined);
   }
