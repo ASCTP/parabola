@@ -1,4 +1,10 @@
-import { createPublicClient, http, type Hex } from "viem";
+import {
+  createPublicClient,
+  decodeEventLog,
+  encodeEventTopics,
+  http,
+  type Hex,
+} from "viem";
 import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { STELLAR_DOMAIN, arcConfig, stellarConfig } from "../constants.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
@@ -7,16 +13,23 @@ import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
 } from "../execution/reconciler.js";
+import { runInSpan } from "../observability.js";
+import type { Network } from "../types.js";
 import { toRawAmount } from "../utils/amount.js";
 import {
   evmAddressToBytes32,
   stellarAddressToBytes32,
 } from "../utils/encoding.js";
 import { decodeCctpBurnBody } from "../utils/message.js";
-import type { ArcMintIndexOptions, IndexerSummary } from "./contracts.js";
+import type {
+  ArcMintIndexOptions,
+  ArcRawLog,
+  IndexerSummary,
+} from "./contracts.js";
 import { InvalidIndexerRangeError } from "./errors.js";
+import { recordInboxOutcomes } from "./inbox.js";
 
-const messageReceivedEvent = {
+export const messageReceivedEvent = {
   type: "event",
   name: "MessageReceived",
   inputs: [
@@ -29,7 +42,7 @@ const messageReceivedEvent = {
   ],
 } as const;
 
-interface MessageReceivedArgs {
+export interface MessageReceivedArgs {
   caller: Hex;
   sourceDomain: number;
   nonce: Hex;
@@ -38,9 +51,44 @@ interface MessageReceivedArgs {
   messageBody: Hex;
 }
 
-interface ArcMintLog {
+export interface ArcMintLog {
   transactionHash: Hex;
+  blockNumber: bigint;
+  blockHash?: Hex;
+  logIndex?: number;
   args: MessageReceivedArgs;
+}
+
+export function decodeArcMintLog(raw: ArcRawLog): ArcMintLog | undefined {
+  if (
+    raw.removed ||
+    !raw.transactionHash ||
+    raw.blockNumber == null ||
+    raw.topics.length === 0
+  ) {
+    return undefined;
+  }
+
+  try {
+    const decoded = decodeEventLog({
+      abi: [messageReceivedEvent],
+      data: raw.data,
+      topics: raw.topics as [Hex, ...Hex[]],
+      strict: true,
+    });
+    if (decoded.eventName !== "MessageReceived") {
+      return undefined;
+    }
+    return {
+      transactionHash: raw.transactionHash,
+      blockNumber: raw.blockNumber,
+      blockHash: raw.blockHash ?? undefined,
+      logIndex: raw.logIndex ?? undefined,
+      args: decoded.args as MessageReceivedArgs,
+    };
+  } catch {
+    return undefined;
+  }
 }
 
 interface ExpectedMint {
@@ -108,6 +156,23 @@ async function readArcMints(
   options: ArcMintIndexOptions,
 ): Promise<ArcMintLog[]> {
   const arc = arcConfig(options.network);
+  if (options.logReader) {
+    const topics = encodeEventTopics({
+      abi: [messageReceivedEvent],
+      eventName: "MessageReceived",
+    });
+    const rawLogs = await options.logReader.getLogs({
+      address: arc.messageTransmitterV2 as Hex,
+      topics,
+      fromBlock: options.fromBlock,
+      toBlock: options.toBlock,
+    });
+    return rawLogs.flatMap((raw) => {
+      const decoded = decodeArcMintLog(raw);
+      return decoded ? [decoded] : [];
+    });
+  }
+
   const chain =
     options.network === "mainnet" ? arcMainnetChain : arcTestnetChain;
   const client = createPublicClient({
@@ -123,6 +188,8 @@ async function readArcMints(
   })) as Array<{
     transactionHash?: Hex | null;
     blockNumber?: bigint | null;
+    blockHash?: Hex | null;
+    logIndex?: number | null;
     args?: MessageReceivedArgs;
   }>;
 
@@ -133,10 +200,69 @@ async function readArcMints(
     return [
       {
         transactionHash: log.transactionHash,
+        blockNumber: log.blockNumber,
+        blockHash: log.blockHash ?? undefined,
+        logIndex: log.logIndex ?? undefined,
         args: log.args,
       },
     ];
   });
+}
+
+export async function reconcileArcMintLog(
+  store: TransferStore,
+  network: Network,
+  log: ArcMintLog,
+): Promise<IndexerSummary> {
+  const summary: IndexerSummary = {
+    reconciled: [],
+    unmatched: [],
+    ambiguous: [],
+    skipped: [],
+    busy: [],
+  };
+
+  const candidates = (await store.list()).filter((record) =>
+    isArcMintCandidate(record, network),
+  );
+  if (candidates.length === 0) {
+    return summary;
+  }
+
+  const matches: TransferRecord[] = [];
+  for (const record of candidates) {
+    const expected = expectedMint(record);
+    if (matchesMint(expected, log.args)) {
+      matches.push(record);
+    }
+  }
+
+  if (matches.length === 0) {
+    return summary;
+  }
+  if (matches.length > 1) {
+    for (const record of matches) {
+      summary.ambiguous.push(record.idempotencyKey);
+    }
+    return summary;
+  }
+
+  const record = matches[0] as TransferRecord;
+  try {
+    const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
+      idempotencyKey: record.idempotencyKey,
+      evidence: { mintTxHash: log.transactionHash },
+    });
+    summary.reconciled.push(outcome);
+  } catch (err) {
+    if (err instanceof TransferConflictError && err.reason === "in_progress") {
+      summary.busy.push(record.idempotencyKey);
+      return summary;
+    }
+    throw err;
+  }
+
+  return summary;
 }
 
 export async function indexArcMints(
@@ -155,49 +281,129 @@ export async function indexArcMints(
     busy: [],
   };
 
-  const candidates = (await store.list()).filter((record) =>
-    isArcMintCandidate(record, options.network),
-  );
-  if (candidates.length === 0) {
-    return summary;
-  }
-
-  const logs = await readArcMints(options);
-  for (const record of candidates) {
-    const expected = expectedMint(record);
-    const matches = logs.filter((log) => matchesMint(expected, log.args));
-    if (matches.length === 0) {
-      summary.unmatched.push(record.idempotencyKey);
-      continue;
-    }
-    if (matches.length > 1) {
-      summary.ambiguous.push(record.idempotencyKey);
-      continue;
-    }
-
-    const match = matches[0];
-    if (!match) {
-      summary.unmatched.push(record.idempotencyKey);
-      continue;
-    }
-
-    try {
-      const outcome: ReconcileTransferOutcome = await reconcileTransfer(store, {
-        idempotencyKey: record.idempotencyKey,
-        evidence: { mintTxHash: match.transactionHash },
-      });
-      summary.reconciled.push(outcome);
-    } catch (err) {
-      if (
-        err instanceof TransferConflictError &&
-        err.reason === "in_progress"
-      ) {
-        summary.busy.push(record.idempotencyKey);
-        continue;
+  return runInSpan(
+    options.tracer,
+    "parabola.indexer.arc_mints",
+    {
+      "parabola.chain": "arc",
+      "parabola.network": options.network,
+      "parabola.indexer.operation": "mints",
+    },
+    options.parentTraceContext,
+    async (indexSpan) => {
+      const allRecords = await store.list();
+      const candidates = allRecords.filter((record) =>
+        isArcMintCandidate(record, options.network),
+      );
+      if (candidates.length === 0 && !options.inboxStore) {
+        return summary;
       }
-      throw err;
-    }
-  }
 
-  return summary;
+      const logs = await runInSpan(
+        options.tracer,
+        "parabola.chain.read",
+        {
+          "parabola.chain": "arc",
+          "parabola.network": options.network,
+          "parabola.chain.operation": "get_logs",
+        },
+        indexSpan.context,
+        () => readArcMints(options),
+      );
+      const matchedTxHashes = new Set<string>();
+      const ambiguousTxHashes = new Set<string>();
+      const knownTxHashes = new Set<string>(
+        allRecords
+          .filter(
+            (record) =>
+              record.from === "stellar" &&
+              record.to === "arc" &&
+              record.network === options.network &&
+              record.mintTxHash !== undefined,
+          )
+          .map((record) => (record.mintTxHash as string).toLowerCase()),
+      );
+
+      for (const record of candidates) {
+        const expected = expectedMint(record);
+        const matches = logs.filter((log) => matchesMint(expected, log.args));
+        if (matches.length === 0) {
+          summary.unmatched.push(record.idempotencyKey);
+          continue;
+        }
+        if (matches.length > 1) {
+          summary.ambiguous.push(record.idempotencyKey);
+          for (const match of matches) {
+            ambiguousTxHashes.add(match.transactionHash.toLowerCase());
+          }
+          continue;
+        }
+
+        const match = matches[0];
+        if (!match) {
+          summary.unmatched.push(record.idempotencyKey);
+          continue;
+        }
+
+        try {
+          const outcome: ReconcileTransferOutcome = await runInSpan(
+            options.tracer,
+            "parabola.indexer.reconcile",
+            {
+              "parabola.route": `${record.from}->${record.to}`,
+              "parabola.network": record.network,
+              "parabola.idempotency_key": record.idempotencyKey,
+              ...(record.burnTxHash
+                ? { "parabola.tx.burn": record.burnTxHash }
+                : {}),
+              "parabola.tx.mint": match.transactionHash,
+            },
+            record.traceContext ?? indexSpan.context,
+            () =>
+              reconcileTransfer(store, {
+                idempotencyKey: record.idempotencyKey,
+                evidence: { mintTxHash: match.transactionHash },
+                source: "indexer:arc-mints",
+              }),
+          );
+          summary.reconciled.push(outcome);
+          matchedTxHashes.add(match.transactionHash.toLowerCase());
+        } catch (err) {
+          if (
+            err instanceof TransferConflictError &&
+            err.reason === "in_progress"
+          ) {
+            summary.busy.push(record.idempotencyKey);
+            matchedTxHashes.add(match.transactionHash.toLowerCase());
+            continue;
+          }
+          throw err;
+        }
+      }
+
+      if (options.inboxStore) {
+        await recordInboxOutcomes({
+          inboxStore: options.inboxStore,
+          onInboxEvent: options.onInboxEvent,
+          chain: "arc",
+          kind: "mint",
+          network: options.network,
+          observed: logs.map((log) => ({
+            transactionHash: log.transactionHash,
+            position: log.blockNumber,
+            event: {
+              chain: "arc",
+              kind: "mint",
+              ...log.args,
+            },
+          })),
+          matchedTxHashes,
+          ambiguousTxHashes,
+          knownTxHashes,
+        });
+      }
+
+      return summary;
+    },
+  );
 }
