@@ -20,6 +20,12 @@ import {
 // CCTP domain ids for the corridor, per Circle's CCTP documentation.
 const ARC_DOMAIN = 26;
 const STELLAR_DOMAIN = 27;
+const SOLANA_DOMAIN = 5;
+
+const SOLANA_RPC = {
+  testnet: "https://api.devnet.solana.com",
+  mainnet: "https://api.mainnet-beta.solana.com",
+};
 
 const IRIS = {
   testnet: "https://iris-api-sandbox.circle.com/v2/",
@@ -112,6 +118,25 @@ function checksFor(network) {
           if (!thresholds.includes(expected)) {
             throw new Error(`missing finality threshold ${expected}`);
           }
+        }
+      },
+    ],
+    [
+      `${network} Solana RPC getHealth`,
+      async () => {
+        const health = await jsonRpc(SOLANA_RPC[network], "getHealth");
+        if (health !== "ok") throw new Error(`got ${String(health)}`);
+      },
+    ],
+    [
+      `${network} Iris fee endpoint for Solana -> Arc`,
+      async () => {
+        const res = await request(
+          `${IRIS[network]}burn/USDC/fees/${SOLANA_DOMAIN}/${ARC_DOMAIN}`,
+        );
+        const body = await res.json();
+        if (!Array.isArray(body) || body.length === 0) {
+          throw new Error("empty fee schedule");
         }
       },
     ],
