@@ -16,6 +16,7 @@ import {
   formatCliError,
   formatOutput,
 } from "./cli-format.js";
+import { formatDoctorTable, runDoctor } from "./doctor.js";
 import type { TransferStore } from "./execution/contracts.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { RemoteTransferStore } from "./execution/remote-store.js";
@@ -56,6 +57,7 @@ import type {
   SimulateTransferReport,
   TransferSpeed,
 } from "./types.js";
+import { toRawAmount } from "./utils/amount.js";
 import {
   type ArcWorkerStreamOptions,
   createIndexerWorker,
@@ -89,6 +91,10 @@ const DEFAULT_WEBHOOK_DIR = ".parabola/webhooks/deliveries";
 const DEFAULT_ARC_CONFIRMATIONS = 12;
 const DEFAULT_INTERVAL_MS = 15_000;
 const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
+const DEFAULT_DOCTOR_TIMEOUT_MS = 5_000;
+const DEFAULT_MIN_USDC = "1";
+// The 1.5 XLM reserve of an account with a USDC trustline, plus fees for an approval and a burn.
+const DEFAULT_MIN_XLM = "2";
 
 const USAGE = `Usage: parabola <command> [options]
 
@@ -98,6 +104,7 @@ Commands:
   resolve    Read what a burn has already committed to
   inbox      Inspect and attach unmatched or ambiguous indexed events
   simulate   Run pre-flight checks for a transfer without signing
+  doctor     Check the configuration, stores, endpoints, ports, and signers
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
@@ -158,6 +165,23 @@ simulate:
   --max-wait <seconds>    Max fast wait seconds before falling back to standard
   --arc-rpc-url <url>     Override Arc RPC URL
   --stellar-rpc-url <url> Override Stellar Soroban RPC URL
+
+doctor:
+  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
+  --inbox-dir <path>      Inbox store directory (default: ${DEFAULT_INBOX_DIR})
+  --webhook-dir <path>    Webhook delivery store directory (optional)
+  --arc-rpc-url <url>     Arc RPC URL, or set ARC_RPC_URL
+  --arc-ws-url <url>      Arc WebSocket endpoint (checked only when given)
+  --stellar-rpc-url <url> Stellar Soroban RPC URL, or set STELLAR_RPC_URL
+  --api-token <value>     Token for serve, or set PARABOLA_API_TOKEN
+  --host <name>           Bind address for both servers (default: 127.0.0.1)
+  --api-port <n>          Port for serve (default: 8787)
+  --store-port <n>        Port for store (default: 8788, skipped with a remote store)
+  --min-usdc <amount>     Minimum USDC per signer (default: ${DEFAULT_MIN_USDC})
+  --min-xlm <amount>      Minimum XLM for the Stellar signer (default: ${DEFAULT_MIN_XLM})
+  --timeout <ms>          Timeout per check (default: ${DEFAULT_DOCTOR_TIMEOUT_MS})
+  Signers are checked when ARC_PRIVATE_KEY or STELLAR_SECRET_KEY is set.
+  Exits 0 when no check fails (warnings included) and 1 when any check fails.
 
 sync:
   --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
@@ -926,6 +950,97 @@ async function simulateCommand(
   return report.ok ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.ERROR;
 }
 
+function minimumFlag(
+  parsed: ParsedArgs,
+  name: string,
+  fallback: string,
+  chain: ChainId,
+): string {
+  const value = stringFlag(parsed, name, fallback) as string;
+  try {
+    toRawAmount(value, chain);
+    return value;
+  } catch {
+    throw new CliUsageError(`--${name} must be a decimal amount`, {
+      option: name,
+      value,
+    });
+  }
+}
+
+async function doctorCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [
+    ...STORE_OPTIONS,
+    "cursor-dir",
+    "inbox-dir",
+    "webhook-dir",
+    "network",
+    "arc-rpc-url",
+    "arc-ws-url",
+    "stellar-rpc-url",
+    "api-token",
+    "host",
+    "api-port",
+    "store-port",
+    "min-usdc",
+    "min-xlm",
+    "timeout",
+    "output",
+    "json",
+  ]);
+  const { env } = process;
+  const timeoutMs = integerFlag(
+    parsed,
+    "timeout",
+    DEFAULT_DOCTOR_TIMEOUT_MS,
+  ) as number;
+  if (timeoutMs === 0) {
+    throw new CliUsageError("--timeout must be a positive integer", {
+      option: "timeout",
+      value: timeoutMs,
+    });
+  }
+  const storeUrl = stringFlag(parsed, "store-url", env.PARABOLA_STORE_URL);
+  const report = await runDoctor({
+    network: networkFlag(parsed),
+    storeDir: stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    cursorDir: stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
+    inboxDir: stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
+    webhookDir: stringFlag(parsed, "webhook-dir"),
+    storeUrl,
+    storeToken: stringFlag(parsed, "store-token", env.PARABOLA_STORE_TOKEN),
+    apiToken: stringFlag(parsed, "api-token", env.PARABOLA_API_TOKEN),
+    arcRpcUrl: stringFlag(parsed, "arc-rpc-url", env.ARC_RPC_URL || undefined),
+    arcWsUrl: stringFlag(parsed, "arc-ws-url"),
+    stellarRpcUrl: stringFlag(
+      parsed,
+      "stellar-rpc-url",
+      env.STELLAR_RPC_URL || undefined,
+    ),
+    host: stringFlag(parsed, "host", "127.0.0.1") as string,
+    apiPort: integerFlag(parsed, "api-port", 8787) as number,
+    storePort: integerFlag(
+      parsed,
+      "store-port",
+      storeUrl === undefined ? 8788 : undefined,
+    ),
+    arcPrivateKey: env.ARC_PRIVATE_KEY,
+    stellarSecretKey: env.STELLAR_SECRET_KEY,
+    minUsdc: minimumFlag(parsed, "min-usdc", DEFAULT_MIN_USDC, "arc"),
+    minXlm: minimumFlag(parsed, "min-xlm", DEFAULT_MIN_XLM, "stellar"),
+    timeoutMs,
+  });
+  write(
+    io,
+    formatOutput(format, report, () => formatDoctorTable(report)),
+  );
+  return report.ok ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.ERROR;
+}
+
 function arcModeFlag(parsed: ParsedArgs): "poll" | "stream" | undefined {
   const value = stringFlag(parsed, "arc-mode");
   if (value === undefined) {
@@ -1670,6 +1785,8 @@ async function runCli(
         return await resolveCommand(parsed, io, format, deps);
       case "simulate":
         return await simulateCommand(parsed, io, format);
+      case "doctor":
+        return await doctorCommand(parsed, io, format);
       case "sync":
         return await syncCommand(parsed, io, format, deps);
       case "serve":
