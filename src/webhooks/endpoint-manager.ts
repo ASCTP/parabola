@@ -17,6 +17,7 @@ import { defaultWebhookTransports } from "./http-transport.js";
 import {
   expireWebhookEndpointSecrets,
   migrateWebhookEndpoint,
+  registerWebhookSecrets,
   rotateWebhookEndpointSecret,
 } from "./secrets.js";
 
@@ -97,6 +98,7 @@ export class WebhookEndpointManager {
   async create(endpoint: WebhookEndpoint): Promise<WebhookEndpoint> {
     const normalized = withSecretAlias(endpoint);
     assertWebhookEndpoint(normalized, { transports: this.transports });
+    registerWebhookSecrets([normalized]);
     if (!(await this.store.create(normalized))) {
       throw new WebhookEndpointConflictError(endpoint.id);
     }
@@ -106,6 +108,7 @@ export class WebhookEndpointManager {
   async update(endpoint: WebhookEndpoint): Promise<WebhookEndpoint> {
     const normalized = withSecretAlias(endpoint);
     assertWebhookEndpoint(normalized, { transports: this.transports });
+    registerWebhookSecrets([normalized]);
     if (!(await this.store.get(endpoint.id))) {
       throw new WebhookEndpointNotFoundError(endpoint.id);
     }
@@ -132,6 +135,7 @@ export class WebhookEndpointManager {
       now: this.now(),
     });
     assertWebhookEndpoint(rotated, { transports: this.transports });
+    registerWebhookSecrets([rotated]);
     await this.store.put(rotated);
     return rotated;
   }

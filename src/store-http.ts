@@ -1,3 +1,5 @@
+import { registerSecret } from "./error-reporting.js";
+
 const DEFAULT_TIMEOUT_MS = 10_000;
 
 export interface RemoteStoreOptions {
@@ -68,6 +70,7 @@ export class RemoteStoreClient {
     }
     this.baseUrl = `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
     this.token = options.token;
+    registerSecret(options.token ?? "");
     this.fetchImpl = options.fetch ?? (fetch as typeof fetch);
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     if (!Number.isInteger(this.timeoutMs) || this.timeoutMs <= 0) {

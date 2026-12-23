@@ -515,9 +515,10 @@ const logger = new JsonLogger();
 
 logger.log({
   level: "info",
-  event: "transfer.reconcile.requested",
-  timestamp: Date.now(),
-  fields: { idempotencyKey: "order-123" },
+  component: "checkout",
+  event: "order.paid",
+  message: "Order paid",
+  transferKey: "order-123",
 });
 ```
 
@@ -557,6 +558,72 @@ Each instrument is created once per metric name with its unit, description, and 
 | `parabola_webhook_delivery_total` | counter | `{delivery}` | `outcome` | none |
 | `parabola_webhook_delivery_duration_ms` | histogram | `ms` | `outcome` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000` |
 | `parabola_webhook_replay_total` | counter | `{replay}` | `endpoint_id` | none |
+
+### Logging
+
+Pass a `logger` to `createApiServer`, `createStoreServer`, `createIndexerWorker`, the Arc log watchers, or `WebhookDispatcher`. Every component logs in one schema, and `JsonLogger` writes it as one JSON object per line:
+
+| Field | Meaning |
+| --- | --- |
+| `time` | Milliseconds since the epoch. |
+| `level` | `debug`, `info`, `warn`, or `error`. |
+| `component` | The part of the system that logged: `api`, `store-server`, `worker`, `indexer`, or `webhook-dispatcher`. |
+| `event` | A stable name to filter on, from the table below. |
+| `message` | A short description for people. |
+| `transferKey` | Idempotency key of the transfer the event is about, if any. |
+| `traceId` | Correlation id shared by every log about the same transfer. |
+| `context` | Everything specific to the event. |
+
+`PARABOLA_LOG_EVENTS` exports these event names:
+
+| Event | Level | Logged when |
+| --- | --- | --- |
+| `auth.failed` | `warn` | A request presented a missing or unknown bearer token. |
+| `auth.blocked` | `warn` | A request was refused because its address failed too many times. |
+| `api.request.completed` | by status | An operations API request that named a transfer, or that failed, completed. |
+| `store.request.completed` | by status | A store server request that named a transfer, or that failed, completed. |
+| `indexer.stream.state` | `info` | An Arc log watcher changed state. |
+| `indexer.task.failed` | `error` | An indexer worker task or stream threw. The worker retries it. |
+| `indexer.transfer.reconciled` | `info` | A chain event was matched to a transfer and its record was updated. |
+| `webhook.delivery.enqueued` | `info` | A delivery was stored for an endpoint. |
+| `webhook.delivery.delivered` | `info` | The endpoint accepted a delivery. |
+| `webhook.delivery.retry` | `warn` | A delivery attempt failed and another one is scheduled. |
+| `webhook.delivery.failed` | `error` | A delivery failed for good and waits for a manual replay. |
+| `webhook.delivery.replayed` | `info` | A failed delivery was queued again. |
+
+Request events are `error` for a failure on the server, `warn` for a 4xx status, `debug` for a `GET`, and `info` otherwise. Health probes, metric scrapes, and successful list reads are not logged.
+
+Secrets are replaced with `[REDACTED]` before any logger sees an event, including one you write yourself. A value is masked when its key names a secret (`secret`, `token`, `authorization`, `privateKey`, `signature`, and similar), when it has the shape of a known secret, or when it contains a secret registered in this process. API tokens, store tokens, and webhook secrets are registered for you. Register any other secret you load, and give `JsonLogger` patterns of your own:
+
+```typescript
+import { JsonLogger, registerSecret } from "@asctp/parabola/observability";
+
+registerSecret(process.env.DATABASE_PASSWORD ?? "");
+
+const logger = new JsonLogger(undefined, {
+  keyPatterns: [/iban/i],
+  valuePatterns: [/\b\d{4}-\d{4}-\d{4}-\d{4}\b/],
+});
+```
+
+A registered secret shorter than 8 characters is masked only where it is the whole value, so that it cannot damage unrelated text.
+
+`traceId` is the id of the transfer's own trace when its record has a `traceContext`, so logs line up with spans. Otherwise it is the first 32 hex characters of the SHA-256 of the idempotency key. `transferLogFields()` returns `transferKey` and `traceId` for your own logs:
+
+```typescript
+import { transferLogFields } from "@asctp/parabola/execution";
+import { JsonLogger } from "@asctp/parabola/observability";
+
+new JsonLogger().log({
+  level: "info",
+  component: "checkout",
+  event: "order.settled",
+  message: "Order settled",
+  ...transferLogFields({ idempotencyKey: "order-123" }),
+});
+```
+
+Loggers still accept the earlier `{ level, event, timestamp, fields }` shape and write it in the schema. A custom logger can still read `timestamp` and `fields`, which are deprecated names for `time` and `context`.
 
 ## Webhooks
 

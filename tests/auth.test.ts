@@ -365,14 +365,19 @@ describe("API and Store server auth hardening", () => {
     expect(allLogs).not.toContain(presentedCanary3);
 
     const records = memoryLogger.snapshot();
+    expect(records.map((record) => record.component)).toEqual([
+      "api",
+      "api",
+      "api",
+    ]);
     expect(records[0]?.event).toBe("auth.failed");
-    expect(records[0]?.fields?.address).toBeTypeOf("string");
-    expect(records[0]?.fields?.failures).toBe(1);
+    expect(records[0]?.context?.address).toBeTypeOf("string");
+    expect(records[0]?.context?.failures).toBe(1);
     expect(records[1]?.event).toBe("auth.failed");
-    expect(records[1]?.fields?.failures).toBe(2);
-    expect(records[1]?.fields?.blocked).toBe(true);
+    expect(records[1]?.context?.failures).toBe(2);
+    expect(records[1]?.context?.blocked).toBe(true);
     expect(records[2]?.event).toBe("auth.blocked");
-    expect(records[2]?.fields?.failures).toBe(2);
+    expect(records[2]?.context?.failures).toBe(2);
   });
 });
 

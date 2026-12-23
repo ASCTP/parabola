@@ -4,10 +4,12 @@ import {
   DEFAULT_MAX_RESPONSE_BODY_CHARS,
   sanitizeAttemptText,
 } from "./attempt-history.js";
+import { transferLogFields } from "../correlation.js";
 import {
   type ErrorReporter,
   reportUnexpectedError,
 } from "../error-reporting.js";
+import { emitLog } from "../logging.js";
 import {
   injectTraceContext,
   isValidTraceContext,
@@ -44,7 +46,11 @@ import {
   DEFAULT_WEBHOOK_TRANSPORT,
   defaultWebhookTransports,
 } from "./http-transport.js";
-import { webhookEndpointSecrets, webhookSigningSecrets } from "./secrets.js";
+import {
+  registerWebhookSecrets,
+  webhookEndpointSecrets,
+  webhookSigningSecrets,
+} from "./secrets.js";
 import { signWebhookPayloadWithSecrets } from "./signature.js";
 
 const DEFAULT_TIMEOUT_MS = 10_000;
@@ -110,6 +116,14 @@ export interface WebhookDispatchResult {
 
 type DeliveryOutcome = WebhookDeliveryAttemptOutcome;
 
+const LOG_COMPONENT = "webhook-dispatcher";
+
+const OUTCOME_LOGS = {
+  delivered: { level: "info", event: "webhook.delivery.delivered" },
+  retry: { level: "warn", event: "webhook.delivery.retry" },
+  failed: { level: "error", event: "webhook.delivery.failed" },
+} as const;
+
 function assertPositiveInteger(name: string, value: number): void {
   if (!Number.isInteger(value) || value <= 0) {
     throw new RangeError(`${name} must be a positive integer`);
@@ -154,6 +168,17 @@ function extractTransferAttributes(data: unknown): SpanAttributes {
     attributes["parabola.tx.mint"] = record.mintTxHash;
   }
   return attributes;
+}
+
+/** Names the transfer a delivery is about. Other events keep only the trace they carry. */
+function deliveryLogFields({ event, traceContext }: WebhookDelivery): {
+  transferKey?: string;
+  traceId?: string;
+} {
+  const data = event.data as { idempotencyKey?: unknown } | null | undefined;
+  return typeof data?.idempotencyKey === "string"
+    ? transferLogFields({ idempotencyKey: data.idempotencyKey, traceContext })
+    : { traceId: traceContext?.traceId };
 }
 
 function acceptRetryDelay(
@@ -379,6 +404,7 @@ export class WebhookDispatcher {
       options.endpoints === undefined
         ? undefined
         : endpointMap(options.endpoints, this.transports);
+    registerWebhookSecrets(options.endpoints ?? []);
     this.endpointStore = options.endpointStore;
   }
 
@@ -412,11 +438,14 @@ export class WebhookDispatcher {
     this.metrics?.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: delivery.endpointId,
     });
-    this.logger?.log({
+    emitLog(this.logger, {
+      time: now,
       level: "info",
+      component: LOG_COMPONENT,
       event: "webhook.delivery.replayed",
-      timestamp: now,
-      fields: {
+      message: "Webhook delivery queued for replay",
+      ...deliveryLogFields(delivery),
+      context: {
         deliveryId: delivery.id,
         eventId: delivery.eventId,
         endpointId: delivery.endpointId,
@@ -435,6 +464,7 @@ export class WebhookDispatcher {
       transports: this.transports,
       allowUnregisteredTransport: true,
     });
+    registerWebhookSecrets(endpoints);
     return endpoints;
   }
 
@@ -448,6 +478,7 @@ export class WebhookDispatcher {
         transports: this.transports,
         allowUnregisteredTransport: true,
       });
+      registerWebhookSecrets([endpoint]);
     }
     return endpoint;
   }
@@ -502,11 +533,14 @@ export class WebhookDispatcher {
         event_type: event.type,
         endpoint_id: endpoint.id,
       });
-      this.logger?.log({
+      emitLog(this.logger, {
+        time: now,
         level: "info",
+        component: LOG_COMPONENT,
         event: "webhook.delivery.enqueued",
-        timestamp: now,
-        fields: {
+        message: "Webhook delivery enqueued",
+        ...deliveryLogFields(delivery),
+        context: {
           deliveryId: delivery.id,
           eventId: delivery.eventId,
           eventType: event.type,
@@ -993,18 +1027,21 @@ export class WebhookDispatcher {
       endpoint_id: delivery.endpointId,
       outcome,
     });
-    this.logger?.log({
-      level:
-        outcome === "failed" ? "error" : outcome === "retry" ? "warn" : "info",
-      event: `webhook.delivery.${outcome}`,
-      timestamp: delivery.updatedAt,
-      fields: {
+    emitLog(this.logger, {
+      time: delivery.updatedAt,
+      ...OUTCOME_LOGS[outcome],
+      component: LOG_COMPONENT,
+      message: `Webhook delivery attempt ${delivery.attempts}: ${outcome}`,
+      ...deliveryLogFields(delivery),
+      context: {
         deliveryId: delivery.id,
         eventId: delivery.eventId,
         endpointId: delivery.endpointId,
         attempts: delivery.attempts,
         responseStatus: delivery.responseStatus,
-        error: delivery.lastError,
+        error:
+          delivery.lastError &&
+          sanitizeAttemptText(delivery.lastError, this.maxResponseBodyChars),
       },
     });
   }

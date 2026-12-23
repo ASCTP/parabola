@@ -70,43 +70,141 @@ describe("memory metrics", () => {
 });
 
 describe("logging", () => {
-  it("writes one JSON object per event", () => {
+  it("writes one JSON object per event, in schema order", () => {
     const lines: string[] = [];
     const logger = new JsonLogger((line) => lines.push(line));
 
     logger.log({
-      level: "info",
+      context: { amount: 10n, at: new Date(0), link: new URL("https://a.b/c") },
+      message: "Transfer started",
       event: "transfer.started",
-      timestamp: 1,
-      fields: { idempotencyKey: "order-1", amount: 10n },
+      component: "app",
+      level: "info",
+      traceId: "trace-1",
+      transferKey: "order-1",
+      time: 1,
     });
 
-    expect(lines).toHaveLength(1);
-    expect(JSON.parse(lines[0] as string)).toEqual({
+    expect(lines).toEqual([
+      '{"time":1,"level":"info","component":"app","event":"transfer.started","message":"Transfer started","transferKey":"order-1","traceId":"trace-1","context":{"amount":"10","at":"1970-01-01T00:00:00.000Z","link":"https://a.b/c"}}',
+    ]);
+  });
+
+  it("still accepts the record shape from before the schema", () => {
+    const lines: string[] = [];
+    const memory = new MemoryLogger();
+    for (const logger of [new JsonLogger((line) => lines.push(line)), memory]) {
+      logger.log({
+        level: "info",
+        event: "transfer.started",
+        timestamp: 1,
+        fields: { idempotencyKey: "order-1" },
+      });
+    }
+
+    const expected = {
+      time: 1,
       level: "info",
+      component: "app",
       event: "transfer.started",
-      timestamp: 1,
-      fields: { idempotencyKey: "order-1", amount: "10" },
+      message: "transfer.started",
+      context: { idempotencyKey: "order-1" },
+    };
+    expect(JSON.parse(lines[0] as string)).toEqual(expected);
+    expect(memory.snapshot()).toEqual([
+      { ...expected, timestamp: 1, fields: expected.context },
+    ]);
+  });
+
+  it("redacts by default and masks extra patterns on top", () => {
+    const entry = {
+      level: "info",
+      component: "app",
+      event: "customer.checked",
+      message: "card 4111-1111 and 4222-2222 for token=abc",
+      context: { customerIban: "DE00", password: "p", note: "card 4333-3333" },
+    } as const;
+    // Stateful flags must not make a pattern skip every other match.
+    const extra = {
+      keyPatterns: [/iban/gi],
+      valuePatterns: [/\b\d{4}-\d{4}\b/],
+    };
+    const lines: string[] = [];
+    new JsonLogger((line) => lines.push(line)).log(entry);
+    const strict = new JsonLogger((line) => lines.push(line), extra);
+    strict.log(entry);
+    strict.log(entry);
+
+    const [plain, masked, again] = lines.map((line) => JSON.parse(line));
+    expect(plain.message).toBe(
+      "card 4111-1111 and 4222-2222 for token=[REDACTED]",
+    );
+    expect(plain.context).toEqual({
+      customerIban: "DE00",
+      password: "[REDACTED]",
+      note: "card 4333-3333",
+    });
+    for (const line of [masked, again]) {
+      expect(line.message).toBe(
+        "card [REDACTED] and [REDACTED] for token=[REDACTED]",
+      );
+      expect(line.context).toEqual({
+        customerIban: "[REDACTED]",
+        password: "[REDACTED]",
+        note: "card [REDACTED]",
+      });
+    }
+  });
+
+  it("logs shared, circular, and self-serializing values without throwing", () => {
+    const lines: string[] = [];
+    const shared = { route: "arc" };
+    const loop: Record<string, unknown> = { shared, again: shared };
+    loop.self = loop;
+    loop.list = [loop];
+    const selfish = { toJSON: () => selfish };
+    new JsonLogger((line) => lines.push(line)).log({
+      level: "info",
+      component: "app",
+      event: "values.logged",
+      message: "m",
+      context: { loop, selfish, invalid: new Date(Number.NaN) },
+    });
+
+    expect(JSON.parse(lines[0] as string).context).toEqual({
+      loop: {
+        shared,
+        again: shared,
+        self: "[Circular]",
+        list: ["[Circular]"],
+      },
+      selfish: "[Circular]",
+      invalid: null,
     });
   });
 
   it("keeps structured records in memory", () => {
     const logger = new MemoryLogger();
-    const fields = { task: "arc-burns" };
+    const context = { task: "arc-burns" };
 
     logger.log({
+      time: 1,
       level: "warn",
+      component: "worker",
       event: "indexer.task.failed",
-      timestamp: 1,
-      fields,
+      message: "Indexer task arc-burns failed",
+      context,
     });
-    fields.task = "arc-mints";
+    context.task = "arc-mints";
 
     const snapshot = logger.snapshot();
-    expect(snapshot[0]?.fields).toEqual({ task: "arc-burns" });
+    expect(snapshot[0]?.context).toEqual({ task: "arc-burns" });
 
-    (snapshot[0]?.fields as Record<string, unknown>).task = "other";
-    expect(logger.snapshot()[0]?.fields).toEqual({ task: "arc-burns" });
+    (snapshot[0]?.context as Record<string, unknown>).task = "other";
+    expect(logger.snapshot()[0]?.context).toEqual({ task: "arc-burns" });
+
+    logger.reset();
+    expect(logger.snapshot()).toEqual([]);
   });
 
   it("provides a no-op metrics implementation", () => {

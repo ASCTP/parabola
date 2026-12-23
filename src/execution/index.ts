@@ -14,6 +14,7 @@ export {
   type TransferTimelineEvidence,
   type TransferTimelineSource,
 } from "./contracts.js";
+export { transferLogFields, type TransferReference } from "../correlation.js";
 export {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
