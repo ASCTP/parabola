@@ -7,6 +7,7 @@ import * as indexer from "../src/indexer/index.js";
 import * as observability from "../src/observability.js";
 import * as otel from "../src/otel.js";
 import * as providers from "../src/providers/index.js";
+import * as solana from "../src/solana/index.js";
 import * as webhooks from "../src/webhooks/index.js";
 
 describe("package subpath exports", () => {
@@ -150,5 +151,16 @@ describe("package subpath exports", () => {
     expect(webhooks.verifyWebhookSignature).toBeTypeOf("function");
     expect(webhooks.transferWebhookEvent).toBeTypeOf("function");
     expect(webhooks.inboxWebhookEvent).toBeTypeOf("function");
+  });
+
+  it("exposes the Solana adapter surface", () => {
+    expect(solana.SOLANA_DOMAIN).toBe(5);
+    expect(solana.SOLANA_MAINNET).toBeDefined();
+    expect(solana.SOLANA_DEVNET).toBeDefined();
+    expect(solana.solanaConfig).toBeTypeOf("function");
+    expect(solana.createSolanaSigner).toBeTypeOf("function");
+    expect(solana.assertValidSolanaAddress).toBeTypeOf("function");
+    expect(solana.SolanaNotImplementedError).toBeTypeOf("function");
+    expect(solana.solanaChainAdapter).toBeDefined();
   });
 });
