@@ -65,6 +65,17 @@ export type {
   ArcReplacementResult,
   SubmitArcWithReplacementParams,
 } from "./chains/arc-gas.js";
+  Eip5792BatchError,
+  sendAtomicApproveAndBurnBatch,
+  supportsAtomicBatching,
+} from "./chains/arc-batch.js";
+export type {
+  AtomicBatchResult,
+  BatchingMode,
+  Eip5792Call,
+  Eip5792WalletRequest,
+  SendAtomicBatchParams,
+} from "./chains/arc-batch.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
@@ -82,8 +93,11 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  PARABOLA_ERROR_CODES,
+  errorCode,
+  isRetryable,
 } from "./errors.js";
-export type { TransferErrorCode } from "./errors.js";
+export type { ParabolaErrorMetadata, TransferErrorCode } from "./errors.js";
 export { InvalidTransferMetadataError } from "./execution/errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {
