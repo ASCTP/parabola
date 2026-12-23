@@ -408,43 +408,26 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
-  parabola_transfers_total: {
-    name: "parabola_transfers_total",
+  parabola_webhook_in_flight: {
+    name: "parabola_webhook_in_flight",
+    kind: "gauge",
+    unit: "{delivery}",
+    description: "Number of outbound webhook deliveries currently in flight.",
+  },
+  parabola_webhook_queue_depth: {
+    name: "parabola_webhook_queue_depth",
+    kind: "gauge",
+    unit: "{delivery}",
+    description: "Number of due webhook deliveries queued per endpoint.",
+    labels: ["endpoint_id"],
+  },
+  parabola_webhook_throttled_total: {
+    name: "parabola_webhook_throttled_total",
     kind: "counter",
-    unit: "{transfer}",
+    unit: "{delivery}",
     description:
-      "Total cross-chain transfers recorded by route, speed, and outcome.",
-    labels: ["from", "to", "speed", "outcome"],
-  },
-  parabola_transfer_duration_ms: {
-    name: "parabola_transfer_duration_ms",
-    kind: "histogram",
-    unit: "ms",
-    description: "End-to-end duration of cross-chain transfers.",
-    labels: ["from", "to", "speed", "outcome"],
-    boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.transferDurationMs,
-  },
-  parabola_transfers_in_phase: {
-    name: "parabola_transfers_in_phase",
-    kind: "gauge",
-    unit: "{transfer}",
-    description: "Current number of active transfers in each lifecycle phase.",
-    labels: ["phase"],
-  },
-  parabola_transfers_stuck: {
-    name: "parabola_transfers_stuck",
-    kind: "gauge",
-    unit: "{transfer}",
-    description:
-      "Current number of transfers exceeding the stuck threshold per phase.",
-    labels: ["phase"],
-  },
-  parabola_indexer_lag_blocks: {
-    name: "parabola_indexer_lag_blocks",
-    kind: "gauge",
-    unit: "{block}",
-    description: "Blocks or ledgers behind chain head for each indexer stream.",
-    labels: ["chain", "stream"],
+      "Total webhook deliveries deferred due to rate limits or adaptive backoff.",
+    labels: ["endpoint_id", "reason"],
   },
 };
 

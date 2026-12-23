@@ -335,6 +335,14 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
+    metrics.gauge("parabola_webhook_in_flight", 2);
+    metrics.gauge("parabola_webhook_queue_depth", 5, {
+      endpoint_id: "orders",
+    });
+    metrics.counter("parabola_webhook_throttled_total", 1, {
+      endpoint_id: "orders",
+      reason: "rate_limit",
+    });
     metrics.gauge("parabola_probe_check_ok", 1, {
       check: "store",
       required: "true",
@@ -370,7 +378,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(17);
+    expect(fake.counterAdds).toHaveLength(18);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
@@ -427,6 +435,16 @@ describe("OpenTelemetry metrics adapter", () => {
         name: "parabola_indexer_cursor_age_seconds",
         value: 2,
         attributes: { chain: "arc", kind: "burns", network: "mainnet" },
+      },
+      {
+        name: "parabola_webhook_in_flight",
+        value: 2,
+        attributes: undefined,
+      },
+      {
+        name: "parabola_webhook_queue_depth",
+        value: 5,
+        attributes: { endpoint_id: "orders" },
       },
       {
         name: "parabola_probe_check_ok",

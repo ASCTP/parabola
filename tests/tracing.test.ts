@@ -790,6 +790,9 @@ describe("Iris HTTP request spans and abort handling", () => {
                 {
                   message: "0x01",
                   attestation: null,
+                  eventNonce:
+                    "0x0000000000000000000000000000000000000000000000000000000000000001",
+                  cctpVersion: 2,
                   status: "pending_confirmations",
                 },
               ],
@@ -800,7 +803,14 @@ describe("Iris HTTP request spans and abort handling", () => {
         return new Response(
           JSON.stringify({
             messages: [
-              { message: "0x01", attestation: "0x02", status: "complete" },
+              {
+                message: "0x01",
+                attestation: "0x02",
+                eventNonce:
+                  "0x0000000000000000000000000000000000000000000000000000000000000001",
+                cctpVersion: 2,
+                status: "complete",
+              },
             ],
           }),
           { status: 200 },
