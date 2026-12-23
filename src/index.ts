@@ -68,8 +68,11 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  PARABOLA_ERROR_CODES,
+  errorCode,
+  isRetryable,
 } from "./errors.js";
-export type { TransferErrorCode } from "./errors.js";
+export type { ParabolaErrorMetadata, TransferErrorCode } from "./errors.js";
 export { InvalidTransferMetadataError } from "./execution/errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {
