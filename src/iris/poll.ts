@@ -11,11 +11,12 @@ import {
   type SpanAttributes,
   type TraceContext,
 } from "../observability.js";
-import type {
-  IrisMessage,
-  IrisMessagesResponse,
-  IrisFeesResponse,
-} from "./types.js";
+import {
+  assertIrisFeesResponse,
+  assertIrisMessagesResponse,
+  IrisSchemaError,
+} from "./schema.js";
+import type { IrisMessage } from "./types.js";
 
 export interface IrisTraceOptions {
   tracer?: SettlementTracer;
@@ -72,7 +73,7 @@ export async function fetchFastTransferFeeBps(
         `Iris fees request failed: ${res.status} ${res.statusText}`,
       );
     }
-    const body = (await res.json()) as IrisFeesResponse;
+    const body = assertIrisFeesResponse(await res.json());
     const fastEntry = body.find((entry) => entry.finalityThreshold <= 1000);
     return fastEntry?.minimumFee ?? 0;
   };
@@ -161,7 +162,24 @@ async function pollOnce(
       };
     }
 
-    const body = (await res.json()) as IrisMessagesResponse;
+    let body: ReturnType<typeof assertIrisMessagesResponse>;
+    try {
+      body = assertIrisMessagesResponse(await res.json());
+    } catch (err) {
+      const reason =
+        err instanceof IrisSchemaError
+          ? err.message
+          : err instanceof Error
+            ? err.message
+            : String(err);
+      return {
+        kind: "failure",
+        error: new IrisRequestError(
+          `Iris attestation response for burn ${transactionHash} was invalid: ${reason}`,
+          res.status,
+        ),
+      };
+    }
     const message = body.messages[0];
     if (!message) {
       return { kind: "not-indexed" };

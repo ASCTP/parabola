@@ -658,6 +658,49 @@ Delivery is at least once. The dispatcher retries `408`, `429`, and `5xx` respon
 
 **Payload change:** the `data` object of each transfer webhook event is the stored record, and now includes `schemaVersion`, `metadata`, and `tags` when present. `metadata` and `tags` are stored in the transfer store and sent to webhook receivers, never placed on chain. Receivers that validate a strict payload shape must accept these additive fields. Transfer webhook events also carry a `traceContext` object (`traceId`, `spanId`, `traceFlags`, and `traceState` when set) at `event.traceContext` and inside `data`, so receivers can join their own telemetry to the transfer trace. It is omitted when the record has no trace.
 
+Endpoints default to the built-in `http` transport (`HttpWebhookTransport`), and `WebhookDispatcher` accepts custom `WebhookTransport` implementations by name (matching the `send(message)` contract used by `SqsWebhookTransport`) so signed events can be delivered to queues or streams with the same retry, dead-letter, and replay lifecycle:
+
+```typescript
+import {
+  WebhookConfigurationError,
+  WebhookDispatcher,
+  type WebhookTransport,
+} from "@asctp/parabola/webhooks";
+
+const queueTransport: WebhookTransport = {
+  name: "queue",
+  validateDestination(destination, endpointId) {
+    if (!destination.startsWith("queue://")) {
+      throw new WebhookConfigurationError(
+        "Queue endpoints must use queue://<topic>",
+        endpointId,
+      );
+    }
+  },
+  async send({ endpoint, headers, payload }) {
+    await broker.publish(
+      endpoint.url.slice("queue://".length),
+      payload,
+      headers,
+    );
+    return { ok: true };
+  },
+};
+
+const queueDispatcher = new WebhookDispatcher({
+  endpoints: [
+    {
+      id: "orders-stream",
+      url: "queue://orders",
+      secret: process.env.PARABOLA_WEBHOOK_SECRET!,
+      transport: "queue",
+    },
+  ],
+  store,
+  transports: { queue: queueTransport },
+});
+```
+
 Endpoints are read from the store on each enqueue and delivery, so a change applies without rebuilding the dispatcher. `WebhookEndpointManager` validates URLs and secrets, rejects duplicate ids, and reports missing endpoints. `listFailed()` returns terminal deliveries, and `redeliver(id)` resets a failed delivery to pending with a fresh attempt budget:
 
 ```typescript
@@ -667,6 +710,26 @@ if (failed[0]) {
   await dispatcher.dispatchDue();
 }
 ```
+
+### Rotating a signing secret
+
+`rotate(endpointId, { overlapMs })` replaces an endpoint's secret without a window where deliveries fail. The new secret becomes active and signs every delivery; the one it replaces becomes retiring and keeps signing alongside it for `overlapMs`, after which it is dropped. Pass `secret` and `id` to choose them, or let the manager generate both. `expireSecrets()` removes retiring secrets whose overlap has ended from storage.
+
+```typescript
+const manager = new WebhookEndpointManager(endpointStore);
+const endpoint = await manager.rotate("orders", { overlapMs: 24 * 60 * 60_000 });
+// hand endpoint.secret to the receiver; until the overlap ends both secrets verify
+```
+
+During an overlap the header carries one signature per secret. It extends the format above, so a receiver that reads only `t` and `v1` keeps verifying against the newest active secret:
+
+```
+t=<unix-seconds>,v1=<hex>,kid=<active-id>,v1.<retiring-id>=<hex>
+```
+
+`v1` is always the newest active secret's signature and `kid` names it; each `v1.<id>` is a retiring secret's. A receiver changing secrets can pass every secret it holds, with or without ids: `verifyWebhookSignature({ secret: [newSecret, oldSecret], header, body })` accepts the request if any signature matches a secret, comparing a signature only with the secret of the same id when the receiver gave one.
+
+Each endpoint now keeps its secrets in `secrets` (an id, the value, a creation time and a state of `active` or `retiring`), and `secret` stays as a read alias for the newest active one. Endpoints stored with only `secret` keep working unchanged: they sign with that secret under the id `legacy`, and the first `rotate` writes them in the new shape. `migrateWebhookEndpoint()` does the same conversion for your own storage.
 
 ## Provider conformance
 

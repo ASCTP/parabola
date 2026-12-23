@@ -9,14 +9,36 @@ export type WebhookDeliveryStatus =
   | "delivered"
   | "failed";
 
+export type WebhookSecretState = "active" | "retiring";
+
+/** One signing secret of an endpoint. */
+export interface WebhookSecret {
+  /** Names the secret in the signature header: letters, digits, `_` and `-`, at most 64. */
+  id: string;
+  value: string;
+  /** Milliseconds since the epoch. The newest active secret signs. */
+  createdAt: number;
+  state: WebhookSecretState;
+  /** For a retiring secret: when it stops signing, in milliseconds since the epoch. */
+  expiresAt?: number;
+}
+
 export interface WebhookEndpoint {
   /** Persisted record schema version. Missing values are treated as version 1. */
   schemaVersion?: number;
   id: string;
   url: string;
+  /**
+   * The newest active secret's value. With `secrets` set this is a read alias kept in step by
+   * `WebhookEndpointManager`; a record stored before secrets had ids has only this.
+   */
   secret: string;
+  /** Every signing secret, oldest first. Absent on records stored before rotation existed. */
+  secrets?: readonly WebhookSecret[];
+  transport?: string;
   events?: readonly string[];
   enabled?: boolean;
+  topic?: string;
   queueUrl?: string;
   signingKeyId?: string;
 }
@@ -27,6 +49,19 @@ export interface WebhookEvent<T = unknown> {
   createdAt: number;
   data: T;
   traceContext?: TraceContext;
+}
+
+export type WebhookDeliveryAttemptOutcome = "delivered" | "retry" | "failed";
+
+export interface WebhookDeliveryAttempt {
+  attempt: number;
+  startedAt: number;
+  finishedAt: number;
+  durationMs: number;
+  outcome: WebhookDeliveryAttemptOutcome;
+  responseStatus?: number;
+  responseBody?: string;
+  error?: string;
 }
 
 export interface WebhookDelivery {
@@ -45,6 +80,7 @@ export interface WebhookDelivery {
   deliveredAt?: number;
   responseStatus?: number;
   lastError?: string;
+  attemptLog?: WebhookDeliveryAttempt[];
   traceContext?: TraceContext;
   event: WebhookEvent;
 }
@@ -71,6 +107,7 @@ export interface WebhookHttpResponse {
   status: number;
   ok: boolean;
   headers: { get(name: string): string | null };
+  text?: () => Promise<string>;
 }
 
 export interface WebhookHttpRequest {
@@ -100,14 +137,26 @@ export interface WebhookTransportResult {
   ok: boolean;
   retryable?: boolean;
   statusCode?: number;
+  responseBody?: string;
   error?: string;
+  retryDelayMs?: number;
   metadata?: Record<string, string>;
 }
 
+export type WebhookDestinationValidator = (
+  destination: string,
+  endpointId?: string,
+) => void;
+
 export interface WebhookTransport {
   readonly name: string;
+  validateDestination?: WebhookDestinationValidator;
   send(message: WebhookTransportMessage): Promise<WebhookTransportResult>;
 }
+
+export type WebhookTransportRegistry = Readonly<
+  Record<string, WebhookTransport>
+>;
 
 export type TransferWebhookEventType =
   | "transfer.updated"
