@@ -277,6 +277,38 @@ console.log(status);
 // { exists: true, hasTrustline: true, ready: true }
 ```
 
+### Helping a recipient add the USDC trustline
+
+Parabola cannot create the trustline: only the recipient can sign for their account. `buildStellarTrustlineTransaction` builds the unsigned `changeTrust` transaction for them to sign, for the network's USDC (Circle's classic asset, whose Stellar Asset Contract is the USDC contract Parabola mints through), with the standard base fee and Parabola's transaction timeout:
+
+- `{ status: "exists" }` when the trustline is already there: nothing to sign.
+- `{ status: "needed", xdr, networkPassphrase, asset, fee }` otherwise.
+- `StellarAccountNotFoundError` when the account does not exist yet (fund it with XLM first).
+- `InsufficientXlmForTrustlineError` when the account cannot hold the extra 0.5 XLM reserve a trustline needs plus the fee; `shortfallXlm`, `requiredXlm` and `availableXlm` say by how much.
+
+A complete flow in the browser, with the Freighter signer from `demos/wallet-transfer-demo/src/lib/stellarWallet.ts`:
+
+```typescript
+import { buildStellarTrustlineTransaction, checkStellarRecipientReady } from "@asctp/parabola";
+import { TransactionBuilder, rpc } from "@stellar/stellar-sdk";
+import { connectStellarWallet } from "./stellarWallet"; // the demo's Freighter signer
+
+const { signer, address } = await connectStellarWallet();
+const trustline = await buildStellarTrustlineTransaction(address, "testnet");
+
+if (trustline.status === "needed") {
+  const signedXdr = await signer.signTransaction!(trustline.xdr, trustline.networkPassphrase);
+  const server = new rpc.Server("https://soroban-testnet.stellar.org");
+  const sent = await server.sendTransaction(
+    TransactionBuilder.fromXDR(signedXdr, trustline.networkPassphrase),
+  );
+  // Wait for sent.hash to land (server.pollTransaction), then the account can receive USDC:
+}
+
+console.log(await checkStellarRecipientReady(address, "testnet"));
+// { exists: true, hasTrustline: true, ready: true }
+```
+
 ## Amounts and decimals
 
 `amount`, `maxFee`, and the `fee` on a result are all decimal strings in whole USDC, for example `"10.50"`. Parabola scales them to the source chain's USDC precision internally: 6 decimals on Arc, 7 on Stellar. You never convert units yourself.

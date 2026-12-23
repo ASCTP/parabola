@@ -79,6 +79,16 @@ export type {
 } from "./chains/arc-batch.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
 export {
+  buildStellarTrustlineTransaction,
+  InsufficientXlmForTrustlineError,
+  StellarAccountNotFoundError,
+  STELLAR_BASE_RESERVE_STROOPS,
+} from "./chains/stellar-trustline.js";
+export type {
+  BuildStellarTrustlineOptions,
+  StellarTrustlineTransaction,
+} from "./chains/stellar-trustline.js";
+export {
   DEFAULT_INCLUSION_FEE_HEADROOM_STROOPS,
   DEFAULT_MAX_STELLAR_FEE_STROOPS,
   DEFAULT_RESOURCE_FEE_HEADROOM_BPS,
