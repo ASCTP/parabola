@@ -78,6 +78,23 @@ export type {
   SendAtomicBatchParams,
 } from "./chains/arc-batch.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
+export {
+  DEFAULT_INCLUSION_FEE_HEADROOM_STROOPS,
+  DEFAULT_MAX_STELLAR_FEE_STROOPS,
+  DEFAULT_RESOURCE_FEE_HEADROOM_BPS,
+  StellarFeeCapExceededError,
+  StellarRestoreError,
+  StellarSubmissionFailedError,
+  computeStellarFeeWithHeadroom,
+  submitSorobanWithResilience,
+} from "./chains/stellar-resilience.js";
+export type {
+  SorobanPollStatus,
+  SorobanSimulationResult,
+  StellarFeeHeadroomInput,
+  StellarFeeHeadroomResult,
+  SubmitSorobanResilientOptions,
+} from "./chains/stellar-resilience.js";
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
 // structurally similar but distinct Keypair types, which the compiler cannot reconcile and
