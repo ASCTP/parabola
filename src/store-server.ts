@@ -36,13 +36,9 @@ import {
   HttpRequestError,
   readJson,
   requireObject,
-  requiredBigInt,
-  requiredNumber,
-  requiredPositiveInteger,
-  requiredString,
   sendJson,
 } from "./http-json.js";
-import type { IndexerCursor, IndexerCursorStore } from "./indexer/cursor.js";
+import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   InboxEventNotFoundError,
   IndexerCursorError,
@@ -73,6 +69,19 @@ import {
   clientAddressFor,
   sendAuthFailure,
 } from "./auth.js";
+import {
+  createStoreOpenApiDocument,
+  decodeRouteParams,
+  leaseRequestSchema,
+  matchRouteTable,
+  metricRouteFor,
+  parseIndexerCursorRequest,
+  parseTransferRecordRequest,
+  releaseLeaseRequestSchema,
+  STORE_ROUTE_TABLE,
+  STORE_ROUTES,
+  type StoreOperationId,
+} from "./openapi.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8788;
@@ -121,78 +130,42 @@ export interface StoreServer {
   close(): Promise<void>;
 }
 
-interface StoreRouteResult {
-  status: number;
-  body?: unknown;
-  noContent?: boolean;
+interface StoreHandlerContext {
+  request: IncomingMessage;
+  response: ServerResponse;
+  options: StoreServerOptions;
+  readiness: ReadinessProbeRunner;
+  authGuard: BearerAuthGuard | undefined;
+  url: URL;
+  params: Record<string, string>;
+  maxBodyBytes: number;
+  broadcaster?: StoreEventBroadcaster;
 }
 
-class RequestIdCache {
-  private readonly completed = new Map<
-    string,
-    { result: StoreRouteResult; expiresAt: number }
-  >();
-  private readonly inFlight = new Map<string, Promise<StoreRouteResult>>();
+type StoreRouteHandler = (context: StoreHandlerContext) => Promise<void>;
 
-  constructor(
-    private readonly ttlMs: number,
-    private readonly maxEntries: number,
-    private readonly nowFn: () => number,
-  ) {}
-
-  getCompleted(key: string): StoreRouteResult | undefined {
-    const entry = this.completed.get(key);
-    if (!entry) {
-      return undefined;
-    }
-    if (entry.expiresAt <= this.nowFn()) {
-      this.completed.delete(key);
-      return undefined;
-    }
-    return entry.result;
+async function authorizeStoreRequest(
+  context: Pick<StoreHandlerContext, "request" | "response" | "authGuard">,
+): Promise<boolean> {
+  if (context.authGuard === undefined) {
+    return true;
   }
-
-  getInFlight(key: string): Promise<StoreRouteResult> | undefined {
-    return this.inFlight.get(key);
+  const auth = await context.authGuard.verify(
+    clientAddressFor(context.request),
+    context.request.headers.authorization,
+  );
+  if (!auth.ok) {
+    sendAuthFailure(context.response, auth);
+    return false;
   }
+  return true;
+}
 
-  track(
-    key: string,
-    work: () => Promise<StoreRouteResult>,
-  ): Promise<StoreRouteResult> {
-    const promise = work().then(
-      (result) => {
-        this.inFlight.delete(key);
-        if (result.status < 500) {
-          this.store(key, result);
-        }
-        return result;
-      },
-      (error) => {
-        this.inFlight.delete(key);
-        throw error;
-      },
-    );
-    this.inFlight.set(key, promise);
-    return promise;
+function requireInboxStore(options: StoreServerOptions): EventInboxStore {
+  if (!options.inboxStore) {
+    throw new HttpRequestError(501, "Event inbox store is not configured");
   }
-
-  private store(key: string, result: StoreRouteResult): void {
-    const now = this.nowFn();
-    for (const [entryKey, entry] of this.completed) {
-      if (entry.expiresAt <= now) {
-        this.completed.delete(entryKey);
-      }
-    }
-    while (this.completed.size >= this.maxEntries) {
-      const oldestKey = this.completed.keys().next().value;
-      if (oldestKey === undefined) {
-        break;
-      }
-      this.completed.delete(oldestKey);
-    }
-    this.completed.set(key, { result, expiresAt: now + this.ttlMs });
-  }
+  return options.inboxStore;
 }
 
 function statusFor(error: unknown): number {
@@ -235,35 +208,6 @@ function messageFor(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function routeFor(path: string): string {
-  if (
-    path === "/health" ||
-    path === "/livez" ||
-    path === "/readyz" ||
-    path === "/metrics" ||
-    path === "/events" ||
-    path === "/transfers" ||
-    path === "/transfers/durations" ||
-    path === "/inbox"
-  ) {
-    return path;
-  }
-  const actionMatch = /^\/transfers\/[^/]+\/(claim|renew|release)$/.exec(path);
-  if (actionMatch) {
-    return `/transfers/:idempotencyKey/${actionMatch[1] as string}`;
-  }
-  if (/^\/transfers\/[^/]+$/.test(path)) {
-    return "/transfers/:idempotencyKey";
-  }
-  if (/^\/cursors\/[^/]+$/.test(path)) {
-    return "/cursors/:stream";
-  }
-  if (/^\/inbox\/[^/]+$/.test(path)) {
-    return "/inbox/:eventId";
-  }
-  return "unknown";
-}
-
 function requestUrl(request: IncomingMessage): URL {
   try {
     return new URL(
@@ -279,12 +223,8 @@ function requestPath(request: IncomingMessage): string {
   return requestUrl(request).pathname;
 }
 
-function decodeSegment(value: string): string {
-  try {
-    return decodeURIComponent(value);
-  } catch {
-    throw new HttpRequestError(400, "Invalid path encoding");
-  }
+function methodNotAllowed(response: ServerResponse): void {
+  sendJson(response, 405, { error: "Method not allowed" });
 }
 
 function sendNoContent(response: ServerResponse): void {
@@ -292,48 +232,30 @@ function sendNoContent(response: ServerResponse): void {
   response.end();
 }
 
-function sendResult(response: ServerResponse, result: StoreRouteResult): void {
-  if (result.noContent) {
-    sendNoContent(response);
-    return;
-  }
-  sendJson(response, result.status, result.body);
-}
-
-function requireTransferRecord(body: Record<string, unknown>): TransferRecord {
-  const idempotencyKey = requiredString(body, "idempotencyKey");
-  const createdAt = requiredNumber(body, "createdAt");
-  const updatedAt = requiredNumber(body, "updatedAt");
+function parseValidatedTransferRecord(raw: unknown): TransferRecord {
+  const parsed = parseTransferRecordRequest(raw);
   const { metadata, tags } = validateTransferMetadataAndTags(
-    body.metadata,
-    body.tags,
+    parsed.metadata,
+    parsed.tags,
   );
   const upgraded = transferSchemaRegistry.upgrade({
-    ...body,
+    ...parsed,
     ...(metadata === undefined ? {} : { metadata }),
     ...(tags === undefined ? {} : { tags }),
-    idempotencyKey,
-    createdAt,
-    updatedAt,
   });
   return upgraded.record as TransferRecord;
 }
 
-function requireCursor(body: Record<string, unknown>): IndexerCursor {
-  const upgraded = cursorSchemaRegistry.upgrade(body);
-  const record = upgraded.record as Record<string, unknown>;
+function parseValidatedCursor(raw: unknown) {
+  const parsed = parseIndexerCursorRequest(raw);
+  const upgraded = cursorSchemaRegistry.upgrade(
+    parsed as unknown as Record<string, unknown>,
+  );
   return {
-    schemaVersion: record.schemaVersion as number,
-    stream: requiredString(record, "stream"),
-    blockNumber: requiredBigInt(record, "blockNumber"),
-    blockHash: requiredString(
-      record,
-      "blockHash",
-    ) as IndexerCursor["blockHash"],
-    updatedAt: requiredNumber(record, "updatedAt"),
+    ...parsed,
+    schemaVersion: upgraded.record.schemaVersion as number,
   };
 }
-
 interface StoreEventBroadcaster {
   readonly hasNativeSubscribe: boolean;
   activeCount(): number;
@@ -464,147 +386,205 @@ function createStoreEventBroadcaster(
   };
 }
 
-function extractRequestId(request: IncomingMessage): string | undefined {
-  const raw = request.headers[STORE_REQUEST_ID_HEADER];
-  if (typeof raw !== "string") {
-    return undefined;
+function requireCursorStore(options: StoreServerOptions): IndexerCursorStore {
+  if (!options.cursorStore) {
+    throw new HttpRequestError(501, "Cursor store is not configured");
   }
-  const trimmed = raw.trim();
-  return trimmed === "" ? undefined : trimmed;
+  return options.cursorStore;
 }
 
-function isMutatingMethod(method: string | undefined): boolean {
-  return method === "POST" || method === "PUT" || method === "DELETE";
-}
-
-async function executeRoute(
-  request: IncomingMessage,
-  path: string,
-  options: StoreServerOptions,
-  broadcaster: StoreEventBroadcaster,
-  readiness: ReadinessProbeRunner,
-  authGuard: BearerAuthGuard | undefined,
-): Promise<void> {
-  const url = requestUrl(request);
-  const path = url.pathname;
-  const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-
-  if (path === "/health") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
+export const STORE_HANDLERS: Readonly<
+  Record<StoreOperationId, StoreRouteHandler>
+> = {
+  async getStoreHealth({ response }) {
     sendJson(response, 200, { status: "ok" });
-    return;
-  }
-
-  if (path === "/livez") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    await checkEventLoopLiveness();
-    sendJson(response, 200, { status: "ok" });
-    return;
-  }
-
-  if (path === "/readyz") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const report = await readiness.run();
-    sendJson(response, report.status === "ok" ? 200 : 503, report);
-    return;
-  }
-
-  if (path === "/metrics" && options.metricsPublic === true) {
-    const body = renderMetricsForScrape(options.metrics);
-    if (body !== undefined) {
-      if (request.method !== "GET") {
-        methodNotAllowed(response);
-        return;
-      }
-      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
-      response.end(body);
-      return;
-    }
-  }
-
-  if (authGuard !== undefined) {
-    const auth = await authGuard.verify(
-      clientAddressFor(request),
-      request.headers.authorization,
-    );
-    if (!auth.ok) {
-      sendAuthFailure(response, auth);
-      return;
-    }
-  }
-
-  if (path === "/metrics") {
-    const body = renderMetricsForScrape(options.metrics);
-    if (body !== undefined) {
-      if (request.method !== "GET") {
-        methodNotAllowed(response);
-        return;
-      }
-      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
-      response.end(body);
-      return;
-    }
-  }
-
-  if (path === "/events") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
+  },
+  async getStoreOpenApiDocument({ response }) {
+    sendJson(response, 200, createStoreOpenApiDocument());
+  },
+  async storeStreamTransferEvents({ response, broadcaster }) {
+    if (!broadcaster) {
+      sendJson(response, 501, { error: "Event streaming is not configured" });
       return;
     }
     broadcaster.attach(response);
-    return;
-  }
-
-  if (path === "/transfers") {
-    if (request.method === "GET") {
-      const parsed = parseTransferRequest(url.searchParams);
-      if (parsed.hasQuery) {
-        const page = await queryTransferStore(
-          options.transferStore,
-          parsed.filter,
-          parsed.page,
-        );
-        sendJson(response, 200, page);
+  },
+  async storeListTransfers({ request, response, options }) {
+    const parsed = parseTransferRequest(requestUrl(request).searchParams);
+    if (parsed.hasQuery) {
+      const page = await queryTransferStore(
+        options.transferStore,
+        parsed.filter,
+        parsed.page,
+      );
+      sendJson(response, 200, page);
+      return;
+    }
+    sendJson(response, 200, {
+      transfers: await options.transferStore.list(parsed.list),
+    });
+  },
+  async storeCreateTransfer({
+    request,
+    response,
+    options,
+    maxBodyBytes,
+    broadcaster,
+  }) {
+    const record = parseValidatedTransferRecord(
+      await readJson(request, maxBodyBytes),
+    );
+    const created = await options.transferStore.create(record);
+    if (created) {
+      broadcaster?.notifyFallback({ record, previousPhase: undefined });
+    }
+    sendJson(response, 200, { created });
+  },
+  async storeGetTransfer({ response, options, params }) {
+    const idempotencyKey = params.idempotencyKey as string;
+    const record = await options.transferStore.get(idempotencyKey);
+    if (!record) {
+      throw new TransferNotFoundError(idempotencyKey);
+    }
+    sendJson(response, 200, { transfer: record });
+  },
+  async storePutTransfer({
+    request,
+    response,
+    options,
+    params,
+    maxBodyBytes,
+    broadcaster,
+  }) {
+    const idempotencyKey = params.idempotencyKey as string;
+    const record = parseValidatedTransferRecord(
+      await readJson(request, maxBodyBytes),
+    );
+    if (record.idempotencyKey !== idempotencyKey) {
+      throw new HttpRequestError(
+        400,
+        "idempotencyKey must match the request path",
+      );
+    }
+    const previous =
+      broadcaster &&
+      !broadcaster.hasNativeSubscribe &&
+      broadcaster.activeCount() > 0
+        ? await options.transferStore.get(idempotencyKey)
+        : undefined;
+    await options.transferStore.put(record);
+    broadcaster?.notifyFallback({
+      record,
+      previousPhase: previous?.phase,
+    });
+    sendNoContent(response);
+  },
+  async storeDeleteTransfer({ response, options, params }) {
+    await options.transferStore.delete(params.idempotencyKey as string);
+    sendNoContent(response);
+  },
+  async storeClaimTransferLease({
+    request,
+    response,
+    options,
+    params,
+    maxBodyBytes,
+  }) {
+    const lease = leaseRequestSchema.parse(
+      await readJson(request, maxBodyBytes),
+    );
+    const claim = await options.transferStore.claim(
+      params.idempotencyKey as string,
+      lease.owner,
+      lease.leaseMs,
+    );
+    sendJson(response, 200, claim);
+  },
+  async storeRenewTransferLease({
+    request,
+    response,
+    options,
+    params,
+    maxBodyBytes,
+  }) {
+    const lease = leaseRequestSchema.parse(
+      await readJson(request, maxBodyBytes),
+    );
+    const renewed = await options.transferStore.renew(
+      params.idempotencyKey as string,
+      lease.owner,
+      lease.leaseMs,
+    );
+    sendJson(response, 200, { renewed });
+  },
+  async storeReleaseTransferLease({
+    request,
+    response,
+    options,
+    params,
+    maxBodyBytes,
+  }) {
+    const release = releaseLeaseRequestSchema.parse(
+      await readJson(request, maxBodyBytes),
+    );
+    await options.transferStore.release(
+      params.idempotencyKey as string,
+      release.owner,
+    );
+    sendNoContent(response);
+  },
+  async storeGetCursor({ response, options, params }) {
+    const cursorStore = requireCursorStore(options);
+    const stream = params.stream as string;
+    const cursor = await cursorStore.get(stream);
+    if (!cursor) {
+      throw new HttpRequestError(404, `Indexer cursor ${stream} was not found`);
+    }
+    sendJson(response, 200, { cursor });
+  },
+  async storePutCursor({ request, response, options, params, maxBodyBytes }) {
+    const cursorStore = requireCursorStore(options);
+    const stream = params.stream as string;
+    const cursor = parseValidatedCursor(await readJson(request, maxBodyBytes));
+    if (cursor.stream !== stream) {
+      throw new HttpRequestError(400, "stream must match the request path");
+    }
+    await cursorStore.put(cursor);
+    sendNoContent(response);
+  },
+  async storeDeleteCursor({ response, options, params }) {
+    const cursorStore = requireCursorStore(options);
+    await cursorStore.delete(params.stream as string);
+    sendNoContent(response);
+  },
+  async getStoreLiveness({ response }) {
+    await checkEventLoopLiveness();
+    sendJson(response, 200, { status: "ok" });
+  },
+  async getStoreReadiness({ response, readiness }) {
+    const report = await readiness.run();
+    sendJson(response, report.status === "ok" ? 200 : 503, report);
+  },
+  async getStoreMetrics({ request, response, options, authGuard }) {
+    if (options.metricsPublic !== true) {
+      const authorized = await authorizeStoreRequest({
+        request,
+        response,
+        authGuard,
+      });
+      if (!authorized) {
         return;
       }
-      const query = parsed.list;
-      sendJson(response, 200, {
-        transfers: await options.transferStore.list(query),
-      });
+    }
+    const body = renderMetricsForScrape(options.metrics);
+    if (body === undefined) {
+      sendJson(response, 404, { error: "Not found" });
       return;
     }
-    if (request.method === "POST") {
-      const record = requireTransferRecord(
-        requireObject(await readJson(request, maxBodyBytes)),
-      );
-      const created = await options.transferStore.create(record);
-      if (created) {
-        broadcaster.notifyFallback({ record, previousPhase: undefined });
-      }
-      sendJson(response, 200, { created });
-      return;
-    }
-    return { status: 405, body: { error: "Method not allowed" } };
-  }
-
-  if (path === "/transfers/durations") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const url = new URL(
-      request.url ?? path,
-      `http://${request.headers.host ?? "localhost"}`,
-    );
+    response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+    response.end(body);
+  },
+  async storeGetTransferDurations({ response, options, url }) {
     const from = url.searchParams.get("from");
     const to = url.searchParams.get("to");
     const network = url.searchParams.get("network");
@@ -643,241 +623,98 @@ async function executeRoute(
       ? await options.transferStore.listRecentDurations(query)
       : extractRecentDurations(await options.transferStore.list(), query);
     sendJson(response, 200, { durationsMs });
-    return;
-  }
-
-  const actionMatch = /^\/transfers\/([^/]+)\/(claim|renew|release)$/.exec(
-    path,
-  );
-  if (actionMatch) {
-    if (request.method !== "POST") {
-      return { status: 405, body: { error: "Method not allowed" } };
+  },
+  async storeListInboxEvents({ response, options }) {
+    const inboxStore = requireInboxStore(options);
+    const events = await inboxStore.list();
+    sendJson(response, 200, {
+      events: events.map((entry) => serializeInboxEvent(entry)),
+    });
+  },
+  async storeGetInboxEvent({ response, options, params }) {
+    const inboxStore = requireInboxStore(options);
+    const eventId = params.eventId as string;
+    const entry = await inboxStore.get(eventId);
+    if (!entry) {
+      throw new InboxEventNotFoundError(eventId);
     }
-    const idempotencyKey = decodeSegment(actionMatch[1] as string);
-    const action = actionMatch[2] as "claim" | "renew" | "release";
-    const body = requireObject(await readJson(request, maxBodyBytes));
-
-    if (action === "claim") {
-      const claim = await options.transferStore.claim(
-        idempotencyKey,
-        requiredString(body, "owner"),
-        requiredPositiveInteger(body, "leaseMs"),
-      );
-      return { status: 200, body: claim };
-    }
-
-    if (action === "renew") {
-      const renewed = await options.transferStore.renew(
-        idempotencyKey,
-        requiredString(body, "owner"),
-        requiredPositiveInteger(body, "leaseMs"),
-      );
-      return { status: 200, body: { renewed } };
-    }
-
-    await options.transferStore.release(
-      idempotencyKey,
-      requiredString(body, "owner"),
+    sendJson(response, 200, { event: serializeInboxEvent(entry) });
+  },
+  async storePutInboxEvent({
+    request,
+    response,
+    options,
+    params,
+    maxBodyBytes,
+  }) {
+    const inboxStore = requireInboxStore(options);
+    const eventId = params.eventId as string;
+    const entry = deserializeInboxEvent(
+      requireObject(await readJson(request, maxBodyBytes)),
     );
-    return { status: 204, noContent: true };
-  }
-
-  const transferMatch = /^\/transfers\/([^/]+)$/.exec(path);
-  if (transferMatch) {
-    const idempotencyKey = decodeSegment(transferMatch[1] as string);
-
-    if (request.method === "GET") {
-      const record = await options.transferStore.get(idempotencyKey);
-      if (!record) {
-        throw new TransferNotFoundError(idempotencyKey);
-      }
-      return { status: 200, body: { transfer: record } };
+    if (entry.id !== eventId) {
+      throw new HttpRequestError(400, "id must match the request path");
     }
-
-    if (request.method === "PUT") {
-      const record = requireTransferRecord(
-        requireObject(await readJson(request, maxBodyBytes)),
-      );
-      if (record.idempotencyKey !== idempotencyKey) {
-        throw new HttpRequestError(
-          400,
-          "idempotencyKey must match the request path",
-        );
-      }
-      const previous =
-        !broadcaster.hasNativeSubscribe && broadcaster.activeCount() > 0
-          ? await options.transferStore.get(idempotencyKey)
-          : undefined;
-      await options.transferStore.put(record);
-      broadcaster.notifyFallback({
-        record,
-        previousPhase: previous?.phase,
-      });
-      sendNoContent(response);
-      return;
-    }
-
-    if (request.method === "DELETE") {
-      await options.transferStore.delete(idempotencyKey);
-      return { status: 204, noContent: true };
-    }
-
-    return { status: 405, body: { error: "Method not allowed" } };
-  }
-
-  const cursorMatch = /^\/cursors\/([^/]+)$/.exec(path);
-  if (cursorMatch) {
-    if (!options.cursorStore) {
-      return {
-        status: 501,
-        body: { error: "Cursor store is not configured" },
-      };
-    }
-    const stream = decodeSegment(cursorMatch[1] as string);
-
-    if (request.method === "GET") {
-      const cursor = await options.cursorStore.get(stream);
-      if (!cursor) {
-        throw new HttpRequestError(
-          404,
-          `Indexer cursor ${stream} was not found`,
-        );
-      }
-      return { status: 200, body: { cursor } };
-    }
-
-    if (request.method === "PUT") {
-      const cursor = requireCursor(
-        requireObject(await readJson(request, maxBodyBytes)),
-      );
-      if (cursor.stream !== stream) {
-        throw new HttpRequestError(400, "stream must match the request path");
-      }
-      await options.cursorStore.put(cursor);
-      return { status: 204, noContent: true };
-    }
-
-    if (request.method === "DELETE") {
-      await options.cursorStore.delete(stream);
-      return { status: 204, noContent: true };
-    }
-
-    return { status: 405, body: { error: "Method not allowed" } };
-  }
-
-  return { status: 404, body: { error: "Not found" } };
-}
+    const created = await inboxStore.put(entry);
+    sendJson(response, 200, { created });
+  },
+  async storeDeleteInboxEvent({ response, options, params }) {
+    const inboxStore = requireInboxStore(options);
+    await inboxStore.delete(params.eventId as string);
+    sendNoContent(response);
+  },
+};
 
 async function handle(
   request: IncomingMessage,
   response: ServerResponse,
   options: StoreServerOptions,
-  requestCache: RequestIdCache,
+  broadcaster: StoreEventBroadcaster,
+  readiness: ReadinessProbeRunner,
+  authGuard: BearerAuthGuard | undefined,
 ): Promise<void> {
-  const path = requestPath(request);
+  const url = requestUrl(request);
+  const method = request.method ?? "GET";
+  const matched = matchRouteTable(STORE_ROUTE_TABLE, url.pathname, method);
+  const base = {
+    request,
+    response,
+    options,
+    readiness,
+    authGuard,
+    url,
+    maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+    broadcaster,
+  };
 
-  if (path === "/health") {
-    if (request.method !== "GET") {
-      sendJson(response, 405, { error: "Method not allowed" });
+  if (matched.status === "matched") {
+    if (matched.route.authenticated && !(await authorizeStoreRequest(base))) {
       return;
     }
-    sendJson(response, 200, { status: "ok" });
+    await STORE_HANDLERS[matched.route.operation.operationId]({
+      ...base,
+      params: decodeRouteParams(matched.params),
+    });
     return;
   }
-
-  if (
-    options.token !== undefined &&
-    request.headers.authorization !== `Bearer ${options.token}`
-  ) {
-    sendJson(response, 401, { error: "Unauthorized" });
-    return;
-  }
-
-  const requestId = isMutatingMethod(request.method)
-    ? extractRequestId(request)
-    : undefined;
-
-  if (requestId === undefined) {
-    const result = await executeRoute(request, path, options);
-    sendResult(response, result);
-    return;
-  }
-
-  const cacheKey = `${request.method}:${path}:${requestId}`;
-  const cached = requestCache.getCompleted(cacheKey);
-  if (cached) {
-    sendResult(response, cached);
-    return;
-  }
-
-  const pending = requestCache.getInFlight(cacheKey);
-  if (pending) {
-    const result = await pending;
-    sendResult(response, result);
-    return;
-  }
-
-  if (path === "/inbox") {
-    if (!options.inboxStore) {
-      sendJson(response, 501, {
-        error: "Event inbox store is not configured",
-      });
+  if (matched.status === "method_not_allowed") {
+    if (matched.authenticated && !(await authorizeStoreRequest(base))) {
       return;
     }
-    if (request.method === "GET") {
-      const events = await options.inboxStore.list();
-      sendJson(response, 200, {
-        events: events.map((entry) => serializeInboxEvent(entry)),
-      });
+    if (matched.metricRoute === "/cursors/:stream" && !options.cursorStore) {
+      sendJson(response, 501, { error: "Cursor store is not configured" });
       return;
     }
     methodNotAllowed(response);
     return;
   }
-
-  const inboxMatch = /^\/inbox\/([^/]+)$/.exec(path);
-  if (inboxMatch) {
-    if (!options.inboxStore) {
-      sendJson(response, 501, {
-        error: "Event inbox store is not configured",
-      });
-      return;
-    }
-    const eventId = decodeSegment(inboxMatch[1] as string);
-
-    if (request.method === "GET") {
-      const entry = await options.inboxStore.get(eventId);
-      if (!entry) {
-        throw new InboxEventNotFoundError(eventId);
-      }
-      sendJson(response, 200, { event: serializeInboxEvent(entry) });
-      return;
-    }
-
-    if (request.method === "PUT") {
-      const entry = deserializeInboxEvent(
-        requireObject(await readJson(request, maxBodyBytes)),
-      );
-      if (entry.id !== eventId) {
-        throw new HttpRequestError(400, "id must match the request path");
-      }
-      const created = await options.inboxStore.put(entry);
-      sendJson(response, 200, { created });
-      return;
-    }
-
-    if (request.method === "DELETE") {
-      await options.inboxStore.delete(eventId);
-      sendNoContent(response);
-      return;
-    }
-
-    methodNotAllowed(response);
+  if (!(await authorizeStoreRequest(base))) {
     return;
   }
-
   sendJson(response, 404, { error: "Not found" });
 }
+
+export { STORE_ROUTES };
 
 export function createStoreServer(options: StoreServerOptions): StoreServer {
   const authGuard =
@@ -908,7 +745,7 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
   const server = createServer((request, response) => {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
-    const route = routeFor(requestPath(request));
+    const route = metricRouteFor(STORE_ROUTE_TABLE, requestPath(request));
 
     const observe = () => {
       const status = response.statusCode;

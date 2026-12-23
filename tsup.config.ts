@@ -8,6 +8,7 @@ export default defineConfig({
     "src/runtime.ts",
     "src/api.ts",
     "src/observability.ts",
+    "src/otel.ts",
     "src/conformance/index.ts",
     "src/providers/index.ts",
     "src/webhooks/index.ts",

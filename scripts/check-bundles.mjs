@@ -29,6 +29,7 @@ const entrypoints = [
     source: "src/observability.ts",
     subpath: "./observability",
   },
+  { name: "otel", source: "src/otel.ts", subpath: "./otel" },
   {
     name: "conformance",
     source: "src/conformance/index.ts",
