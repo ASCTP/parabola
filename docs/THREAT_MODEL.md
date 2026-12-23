@@ -142,7 +142,7 @@ Every code-level mitigation links to an automated test in `tests/security/threat
 
 - **STRIDE:** Tampering
 - **Boundary:** TB-1 (`transition`)
-- **Threat:** A bug or corrupted update attempts to move a transfer backwards or across an invalid lifecycle edge (e.g., from `minted` back to `burning`, or from `planned` directly to `minted`).
+- **Threat:** A bug or corrupted update attempts to move a transfer backwards or across an invalid lifecycle edge (e.g., from `minted` back to `burning`, or from `pending` back to `burning`).
 - **Code mitigation:** The settlement kernel enforces a strict finite state machine via `transition()`, throwing `InvalidStateTransitionError` on any disallowed transition.
 - **Operator responsibility:** Treat `InvalidStateTransitionError` as an invariant violation and alert on occurrence.
 - **Test:** `TM-10: settlement state machine rejects illegal state transitions`

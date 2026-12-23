@@ -301,9 +301,11 @@ describe("Threat model mitigations", () => {
     expect(() => transition("minted", { type: "BURN_STARTED" })).toThrow(
       InvalidStateTransitionError,
     );
-    expect(() => transition("planned", { type: "MINT_CONFIRMED" })).toThrow(
+    expect(() => transition("pending", { type: "BURN_STARTED" })).toThrow(
       InvalidStateTransitionError,
     );
+    // A confirmed mint from planned is accepted: the kernel records the mint it observed.
+    expect(transition("planned", { type: "MINT_CONFIRMED" })).toBe("minted");
   });
 
   it("every mitigation test referenced in docs/THREAT_MODEL.md exists in this suite", () => {
