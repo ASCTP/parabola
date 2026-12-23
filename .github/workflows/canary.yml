@@ -41,6 +41,7 @@ jobs:
     env:
       ARC_PRIVATE_KEY: ${{ secrets.ARC_PRIVATE_KEY }}
       STELLAR_SECRET_KEY: ${{ secrets.STELLAR_SECRET_KEY }}
+      SOLANA_PRIVATE_KEY: ${{ secrets.SOLANA_PRIVATE_KEY }}
       SMOKE_AMOUNT: "0.10"
     steps:
       - name: Skip when testnet keys are not configured
