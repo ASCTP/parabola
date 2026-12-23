@@ -98,6 +98,20 @@ export {
   type StellarSyncResult,
 } from "./stellar-sync.js";
 export {
+  indexSolanaBurns,
+  indexSolanaMints,
+  syncSolanaBurns,
+  syncSolanaMints,
+  type IndexSolanaBurnsOptions,
+  type IndexSolanaMintsOptions,
+  type SolanaBurnEvent,
+  type SolanaIndexOutcome,
+  type SolanaMintEvent,
+  type SolanaSlotInfo,
+  type SyncSolanaOptions,
+  type SyncSolanaResult,
+} from "./solana-indexer.js";
+export {
   DEFAULT_BACKFILL_RPS,
   DEFAULT_BACKFILL_WINDOW_SIZE,
   MemoryBackfillProgressStore,
