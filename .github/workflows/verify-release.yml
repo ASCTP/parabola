@@ -1,0 +1,35 @@
+name: Verify Latest Release Signature
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to verify (defaults to latest)"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  verify-release:
+    name: Verify Sigstore Release Bundle
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: sigstore/cosign-installer@v3
+      - name: Verify release artifact signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -n "${{ inputs.tag }}" ]; then
+            node scripts/verify-release.mjs --tag "${{ inputs.tag }}"
+          else
+            node scripts/verify-release.mjs
+          fi
