@@ -1,8 +1,10 @@
+import {
+  redactErrorForReport,
+  scrubErrorContext,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import type { TransferRecord } from "./execution/contracts.js";
-import type {
-  SettlementErrorReporter,
-  SettlementLogger,
-} from "./observability.js";
+import type { SettlementLogger } from "./observability.js";
 import type { TransferWebhookEvent } from "./webhooks/contracts.js";
 import { transferWebhookEvent } from "./webhooks/transfer-event.js";
 
@@ -46,7 +48,7 @@ export interface TransferEventEmitter {
 
 export interface TransferEventBusOptions {
   logger?: SettlementLogger;
-  errorReporter?: SettlementErrorReporter;
+  errorReporter?: ErrorReporter;
   handlerTimeoutMs?: number;
 }
 
@@ -159,7 +161,32 @@ export function createTransferEventBus(
       fields,
     });
     try {
-      options.errorReporter?.report(error, fields);
+      const context = scrubErrorContext({
+        component: "events",
+        phase: event.type,
+        transferKey: event.data.idempotencyKey,
+        extra: fields,
+      });
+      const result = options.errorReporter?.captureException(
+        redactErrorForReport(error),
+        context,
+      );
+      if (result && typeof result.then === "function") {
+        void result.then(undefined, (reportError: unknown) => {
+          options.logger?.log({
+            level: "error",
+            event: "transfer.event.reporter_failed",
+            timestamp: Date.now(),
+            fields: {
+              ...fields,
+              error:
+                reportError instanceof Error
+                  ? reportError.message
+                  : String(reportError),
+            },
+          });
+        });
+      }
     } catch (reportError) {
       options.logger?.log({
         level: "error",

@@ -1,3 +1,4 @@
+import { cloneAttemptLog } from "./attempt-history.js";
 import type {
   WebhookDelivery,
   WebhookDeliveryStore,
@@ -9,7 +10,13 @@ function cloneEvent(event: WebhookEvent): WebhookEvent {
 }
 
 function cloneDelivery(delivery: WebhookDelivery): WebhookDelivery {
-  return { ...delivery, event: cloneEvent(delivery.event) };
+  return {
+    ...delivery,
+    ...(delivery.attemptLog !== undefined
+      ? { attemptLog: cloneAttemptLog(delivery.attemptLog) }
+      : {}),
+    event: cloneEvent(delivery.event),
+  };
 }
 
 function sortDeliveries(a: WebhookDelivery, b: WebhookDelivery): number {

@@ -267,7 +267,7 @@ describe("runtime in-process events", () => {
     ).toBe(true);
     const reports = errorReporter.snapshot();
     expect(reports).toHaveLength(3);
-    expect(reports.map((entry) => entry.fields?.eventType)).toEqual([
+    expect(reports.map((entry) => entry.context.extra?.eventType)).toEqual([
       "transfer.updated",
       "transfer.updated",
       "transfer.minted",
@@ -281,7 +281,7 @@ describe("runtime in-process events", () => {
       kernel: kernel(),
       logger,
       errorReporter: {
-        report() {
+        captureException() {
           throw new Error("reporter down");
         },
       },

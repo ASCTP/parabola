@@ -1,3 +1,13 @@
+import {
+  createDurationEstimator,
+  estimateFee,
+  type DurationEstimatorOptions,
+} from "./estimate.js";
+import {
+  noopErrorReporter,
+  reportUnexpectedError,
+  type ErrorReporter,
+} from "./error-reporting.js";
 import { createTransferEventBus, type TransferEventEmitter } from "./events.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
@@ -18,6 +28,12 @@ import {
   type ArcSyncOptions,
   type ArcSyncResult,
 } from "./indexer/arc-sync.js";
+import {
+  watchArcBurns,
+  watchArcMints,
+  type ArcLogWatcher,
+  type ArcWatchOptions,
+} from "./indexer/arc-watch.js";
 import type {
   ArcBurnIndexOptions,
   ArcMintIndexOptions,
@@ -35,24 +51,34 @@ import {
 } from "./indexer/stellar-sync.js";
 import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
+import type { SettlementLogger, SettlementTracer } from "./observability.js";
+import {
+  createDefaultSettlementDependencies,
+  defaultSettlementDependencies,
+} from "./providers/default.js";
 import type {
-  SettlementErrorReporter,
-  SettlementLogger,
-} from "./observability.js";
-import { defaultSettlementDependencies } from "./providers/default.js";
-import type {
+  EstimateFeeParams,
+  FeeEstimate,
   ResolveBurnParams,
   ResolvedBurn,
+  SimulateTransferParams,
+  SimulateTransferReport,
   TransferParams,
 } from "./types.js";
 export {
   createIndexerWorker,
+  type ArcWorkerStreamMode,
   type ArcWorkerStreamOptions,
+  type CircuitBreakerState,
   type IndexerTaskName,
   type IndexerWorker,
   type IndexerWorkerOptions,
   type StellarWorkerStreamOptions,
+  type StreamSupervisorOptions,
+  type StreamSupervisorStatus,
   type WorkerCycleResult,
+  type WorkerDrainResult,
+  type WorkerStatus,
   type WorkerTaskResult,
 } from "./worker.js";
 
@@ -66,8 +92,10 @@ export type {
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
   logger?: SettlementLogger;
-  errorReporter?: SettlementErrorReporter;
+  errorReporter?: ErrorReporter;
   handlerTimeoutMs?: number;
+  durationEstimator?: DurationEstimatorOptions;
+  tracer?: SettlementTracer;
 }
 
 export interface SettlementRuntime {
@@ -75,6 +103,7 @@ export interface SettlementRuntime {
   on: TransferEventEmitter["on"];
   once: TransferEventEmitter["once"];
   off: TransferEventEmitter["off"];
+  estimateFee(params: EstimateFeeParams): Promise<FeeEstimate>;
   execute(
     params: TransferParams,
     options: ExecuteTransferOptions,
@@ -83,65 +112,150 @@ export interface SettlementRuntime {
     options: ReconcileTransferOptions,
   ): Promise<ReconcileTransferOutcome>;
   resolveBurn(params: ResolveBurnParams): Promise<ResolvedBurn>;
+  simulateTransfer(
+    params: SimulateTransferParams,
+  ): Promise<SimulateTransferReport>;
   indexArcBurns(options: ArcBurnIndexOptions): Promise<IndexerSummary>;
   indexArcMints(options: ArcMintIndexOptions): Promise<IndexerSummary>;
   indexStellarBurns(options: StellarBurnIndexOptions): Promise<IndexerSummary>;
   indexStellarMints(options: StellarMintIndexOptions): Promise<IndexerSummary>;
   syncArcBurns(options: ArcSyncOptions): Promise<ArcSyncResult>;
   syncArcMints(options: ArcSyncOptions): Promise<ArcSyncResult>;
+  watchArcBurns(options: ArcWatchOptions): ArcLogWatcher;
+  watchArcMints(options: ArcWatchOptions): ArcLogWatcher;
   syncStellarBurns(options: StellarSyncOptions): Promise<StellarSyncResult>;
   syncStellarMints(options: StellarSyncOptions): Promise<StellarSyncResult>;
+  /** Tracer used by runtime operations when a call does not supply its own. */
+  readonly tracer?: SettlementTracer;
 }
+
+const defaultKernel = createSettlementKernel(defaultSettlementDependencies);
 
 export function createSettlementRuntime(
   store: TransferStore,
   options: SettlementRuntimeOptions = {},
 ): SettlementRuntime {
+  const tracer = options.tracer;
   const kernel =
-    options.kernel ?? createSettlementKernel(defaultSettlementDependencies);
+    options.kernel ??
+    (tracer
+      ? createSettlementKernel(createDefaultSettlementDependencies({ tracer }))
+      : defaultKernel);
+  const durationEstimator = createDurationEstimator(
+    store,
+    options.durationEstimator,
+  );
+  const errorReporter = options.errorReporter ?? noopErrorReporter;
   const bus = createTransferEventBus({
     logger: options.logger,
-    errorReporter: options.errorReporter,
+    errorReporter,
     handlerTimeoutMs: options.handlerTimeoutMs,
   });
+  // An explicit undefined tracer on a call would otherwise hide the runtime tracer.
+  const withTracer = <T extends { tracer?: SettlementTracer }>(
+    callOptions: T,
+  ): T => ({ ...callOptions, tracer: callOptions.tracer ?? tracer });
+
+  const capture = async <T>(
+    phase: string,
+    transferKey: string | undefined,
+    fn: () => Promise<T>,
+  ): Promise<T> => {
+    try {
+      return await fn();
+    } catch (error) {
+      reportUnexpectedError(errorReporter, error, {
+        component: "runtime",
+        phase,
+        transferKey,
+      });
+      throw error;
+    }
+  };
 
   return {
+    tracer,
     events: bus.emitter,
     on: bus.emitter.on,
     once: bus.emitter.once,
     off: bus.emitter.off,
+    estimateFee(params) {
+      return estimateFee({
+        ...params,
+        durationEstimator: params.durationEstimator ?? durationEstimator,
+      });
+    },
     execute(params, executeOptions) {
-      return executeTransfer(kernel, store, params, executeOptions, bus.emit);
+      return capture("execute", executeOptions.idempotencyKey, () =>
+        executeTransfer(
+          kernel,
+          store,
+          params,
+          withTracer(executeOptions),
+          bus.emit,
+        ),
+      );
     },
     reconcile(reconcileOptions) {
-      return reconcileTransfer(store, reconcileOptions, bus.emit);
+      return capture("reconcile", reconcileOptions.idempotencyKey, () =>
+        reconcileTransfer(store, reconcileOptions, bus.emit),
+      );
     },
     resolveBurn(params) {
-      return kernel.resolveBurn(params);
+      return capture("resolveBurn", undefined, () =>
+        kernel.resolveBurn(params),
+      );
+    },
+    simulateTransfer(params) {
+      return kernel.simulateTransfer
+        ? kernel.simulateTransfer(params)
+        : defaultKernel.simulateTransfer(params);
     },
     indexArcBurns(indexOptions) {
-      return indexArcBurns(store, indexOptions, bus.emit);
+      return capture("indexArcBurns", undefined, () =>
+        indexArcBurns(store, withTracer(indexOptions), bus.emit),
+      );
     },
     indexArcMints(indexOptions) {
-      return indexArcMints(store, indexOptions, bus.emit);
+      return capture("indexArcMints", undefined, () =>
+        indexArcMints(store, withTracer(indexOptions), bus.emit),
+      );
     },
     indexStellarBurns(indexOptions) {
-      return indexStellarBurns(store, indexOptions, bus.emit);
+      return capture("indexStellarBurns", undefined, () =>
+        indexStellarBurns(store, withTracer(indexOptions), bus.emit),
+      );
     },
     indexStellarMints(indexOptions) {
-      return indexStellarMints(store, indexOptions, bus.emit);
+      return capture("indexStellarMints", undefined, () =>
+        indexStellarMints(store, withTracer(indexOptions), bus.emit),
+      );
     },
     syncArcBurns(syncOptions) {
-      return syncArcBurns(store, syncOptions, bus.emit);
+      return capture("syncArcBurns", undefined, () =>
+        syncArcBurns(store, withTracer(syncOptions), bus.emit),
+      );
     },
     syncArcMints(syncOptions) {
-      return syncArcMints(store, syncOptions, bus.emit);
+      return capture("syncArcMints", undefined, () =>
+        syncArcMints(store, withTracer(syncOptions), bus.emit),
+      );
+    },
+    watchArcBurns(watchOptions) {
+      return watchArcBurns(store, watchOptions);
+    },
+    watchArcMints(watchOptions) {
+      return watchArcMints(store, watchOptions);
     },
     syncStellarBurns(syncOptions) {
-      return syncStellarBurns(store, syncOptions, bus.emit);
+      return capture("syncStellarBurns", undefined, () =>
+        syncStellarBurns(store, withTracer(syncOptions), bus.emit),
+      );
     },
     syncStellarMints(syncOptions) {
-      return syncStellarMints(store, syncOptions, bus.emit);
+      return capture("syncStellarMints", undefined, () =>
+        syncStellarMints(store, withTracer(syncOptions), bus.emit),
+      );
     },
   };
 }
