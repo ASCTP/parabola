@@ -11,6 +11,12 @@ import type {
 } from "./indexer/arc-watch.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import type { EventInboxStore } from "./indexer/inbox.js";
+import type {
+  SolanaBurnEvent,
+  SolanaMintEvent,
+  SyncSolanaOptions,
+  SyncSolanaResult,
+} from "./indexer/solana-indexer.js";
 import type { StellarSyncResult } from "./indexer/stellar-sync.js";
 import {
   runInSpan,
@@ -26,7 +32,9 @@ export type IndexerTaskName =
   | "arc-burns"
   | "arc-mints"
   | "stellar-burns"
-  | "stellar-mints";
+  | "stellar-mints"
+  | "solana-burns"
+  | "solana-mints";
 
 export type CircuitBreakerState = "closed" | "open" | "half_open";
 
@@ -96,19 +104,36 @@ export interface StellarWorkerStreamOptions {
   mints?: boolean;
 }
 
+/**
+ * Solana streams. Each needs its own readers for the latest finalized slot and the events
+ * in a slot range; leave a stream out to disable it.
+ */
+export interface SolanaWorkerStreamOptions {
+  burns?: SyncSolanaOptions<SolanaBurnEvent>;
+  mints?: SyncSolanaOptions<SolanaMintEvent>;
+}
+
 export interface IndexerWorkerOptions {
   runtime: Pick<
     SettlementRuntime,
     "syncArcBurns" | "syncArcMints" | "syncStellarBurns" | "syncStellarMints"
   > &
     Partial<
-      Pick<SettlementRuntime, "watchArcBurns" | "watchArcMints" | "tracer">
+      Pick<
+        SettlementRuntime,
+        | "watchArcBurns"
+        | "watchArcMints"
+        | "syncSolanaBurns"
+        | "syncSolanaMints"
+        | "tracer"
+      >
     >;
   cursorStore: IndexerCursorStore;
   inboxStore?: EventInboxStore;
   onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
   arc?: ArcWorkerStreamOptions;
   stellar?: StellarWorkerStreamOptions;
+  solana?: SolanaWorkerStreamOptions;
   intervalMs?: number;
   signal?: AbortSignal;
   metrics?: SettlementMetrics;
@@ -132,7 +157,7 @@ export interface WorkerTaskResult {
   ok: boolean;
   skipped?: boolean;
   skipReason?: "backoff" | "circuit_open";
-  result?: ArcSyncResult | StellarSyncResult;
+  result?: ArcSyncResult | StellarSyncResult | SyncSolanaResult;
   error?: unknown;
 }
 
@@ -163,7 +188,7 @@ interface Task {
   name: IndexerTaskName;
   run: (
     parentTraceContext?: TraceContext,
-  ) => Promise<ArcSyncResult | StellarSyncResult>;
+  ) => Promise<ArcSyncResult | StellarSyncResult | SyncSolanaResult>;
 }
 
 interface StreamTask {
@@ -406,6 +431,34 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
       allTasks.push(task);
       pollTasks.push(task);
     }
+  }
+
+  const { cursorStore, runtime, solana } = options;
+  if (solana?.burns) {
+    const stream = solana.burns;
+    const syncSolanaBurns = runtime.syncSolanaBurns;
+    if (!syncSolanaBurns) {
+      throw new Error("Runtime does not support syncSolanaBurns");
+    }
+    const task: Task = {
+      name: "solana-burns",
+      run: () => syncSolanaBurns({ ...stream, cursorStore }),
+    };
+    allTasks.push(task);
+    pollTasks.push(task);
+  }
+  if (solana?.mints) {
+    const stream = solana.mints;
+    const syncSolanaMints = runtime.syncSolanaMints;
+    if (!syncSolanaMints) {
+      throw new Error("Runtime does not support syncSolanaMints");
+    }
+    const task: Task = {
+      name: "solana-mints",
+      run: () => syncSolanaMints({ ...stream, cursorStore }),
+    };
+    allTasks.push(task);
+    pollTasks.push(task);
   }
 
   return { allTasks, pollTasks, streamTasks };
