@@ -9,12 +9,32 @@ export type WebhookDeliveryStatus =
   | "delivered"
   | "failed";
 
+export type WebhookSecretState = "active" | "retiring";
+
+/** One signing secret of an endpoint. */
+export interface WebhookSecret {
+  /** Names the secret in the signature header: letters, digits, `_` and `-`, at most 64. */
+  id: string;
+  value: string;
+  /** Milliseconds since the epoch. The newest active secret signs. */
+  createdAt: number;
+  state: WebhookSecretState;
+  /** For a retiring secret: when it stops signing, in milliseconds since the epoch. */
+  expiresAt?: number;
+}
+
 export interface WebhookEndpoint {
   /** Persisted record schema version. Missing values are treated as version 1. */
   schemaVersion?: number;
   id: string;
   url: string;
+  /**
+   * The newest active secret's value. With `secrets` set this is a read alias kept in step by
+   * `WebhookEndpointManager`; a record stored before secrets had ids has only this.
+   */
   secret: string;
+  /** Every signing secret, oldest first. Absent on records stored before rotation existed. */
+  secrets?: readonly WebhookSecret[];
   transport?: string;
   events?: readonly string[];
   enabled?: boolean;

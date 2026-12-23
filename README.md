@@ -679,19 +679,25 @@ if (failed[0]) {
 }
 ```
 
-Operators can also manage endpoints and dead letters directly through the HTTP API (`/webhooks/endpoints`, `/webhooks/endpoints/:id/{enable,disable,rotate,test,redeliver}`, `/webhooks/deliveries/failed`, `/webhooks/deliveries/:id/redeliver`, documented in `GET /openapi.json`) or the CLI:
+### Rotating a signing secret
 
-```bash
-parabola webhooks add --id orders --url https://example.com/hooks --events transfer.minted,transfer.failed
-parabola webhooks list
-parabola webhooks rotate --id orders
-parabola webhooks test --id orders
-parabola webhooks failed --endpoint-id orders
-parabola webhooks redeliver --endpoint-id orders
-parabola webhooks remove --id orders
+`rotate(endpointId, { overlapMs })` replaces an endpoint's secret without a window where deliveries fail. The new secret becomes active and signs every delivery; the one it replaces becomes retiring and keeps signing alongside it for `overlapMs`, after which it is dropped. Pass `secret` and `id` to choose them, or let the manager generate both. `expireSecrets()` removes retiring secrets whose overlap has ended from storage.
+
+```typescript
+const manager = new WebhookEndpointManager(endpointStore);
+const endpoint = await manager.rotate("orders", { overlapMs: 24 * 60 * 60_000 });
+// hand endpoint.secret to the receiver; until the overlap ends both secrets verify
 ```
 
-Signing secrets are returned in plaintext only when an endpoint is created or rotated, and are masked in all subsequent list, get, and audit log outputs. Endpoint validation rejects unsafe destinations (credentials in URLs, localhost, loopback, and private/link-local IP ranges) by default.
+During an overlap the header carries one signature per secret. It extends the format above, so a receiver that reads only `t` and `v1` keeps verifying against the newest active secret:
+
+```
+t=<unix-seconds>,v1=<hex>,kid=<active-id>,v1.<retiring-id>=<hex>
+```
+
+`v1` is always the newest active secret's signature and `kid` names it; each `v1.<id>` is a retiring secret's. A receiver changing secrets can pass every secret it holds, with or without ids: `verifyWebhookSignature({ secret: [newSecret, oldSecret], header, body })` accepts the request if any signature matches a secret, comparing a signature only with the secret of the same id when the receiver gave one.
+
+Each endpoint now keeps its secrets in `secrets` (an id, the value, a creation time and a state of `active` or `retiring`), and `secret` stays as a read alias for the newest active one. Endpoints stored with only `secret` keep working unchanged: they sign with that secret under the id `legacy`, and the first `rotate` writes them in the new shape. `migrateWebhookEndpoint()` does the same conversion for your own storage.
 
 ## Provider conformance
 
