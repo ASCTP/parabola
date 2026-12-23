@@ -54,7 +54,7 @@ describe("Threat model mitigations", () => {
       runtime,
       store,
       cursorStore,
-      token: "secret-api-token",
+      token: "secret-api-token-0123456789abcdefghijklmn",
       port: 0,
     });
     serversToClose.push(api);
@@ -69,7 +69,9 @@ describe("Threat model mitigations", () => {
     expect(wrongAuth.status).toBe(401);
 
     const validAuth = await fetch(`${url}/transfers`, {
-      headers: { authorization: "Bearer secret-api-token" },
+      headers: {
+        authorization: "Bearer secret-api-token-0123456789abcdefghijklmn",
+      },
     });
     expect(validAuth.status).toBe(200);
   });
@@ -78,7 +80,7 @@ describe("Threat model mitigations", () => {
     const storeServer = createStoreServer({
       transferStore: new MemoryTransferStore(),
       cursorStore: new MemoryIndexerCursorStore(),
-      token: "secret-store-token",
+      token: "secret-store-token-0123456789abcdefghijklmn",
       port: 0,
     });
     serversToClose.push(storeServer);
@@ -93,7 +95,9 @@ describe("Threat model mitigations", () => {
     expect(wrongAuth.status).toBe(401);
 
     const validAuth = await fetch(`${url}/transfers`, {
-      headers: { authorization: "Bearer secret-store-token" },
+      headers: {
+        authorization: "Bearer secret-store-token-0123456789abcdefghijklmn",
+      },
     });
     expect(validAuth.status).toBe(200);
   });
