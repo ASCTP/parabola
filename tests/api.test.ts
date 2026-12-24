@@ -926,4 +926,28 @@ describe("GET /transfers/export", () => {
     const response = await fetch(`${address.url}/transfers/export`);
     expect(response.status).toBe(401);
   });
+
+  it("is its own route, not the transfer whose key is export", async () => {
+    const { address, store } = await start();
+    await store.create(
+      record({ idempotencyKey: "export", createdAt: 1_000, updatedAt: 1_000 }),
+    );
+
+    const exported = await fetch(`${address.url}/transfers/export`, {
+      headers: headers(),
+    });
+    expect(exported.headers.get("content-type")).toMatch(
+      /^application\/x-ndjson/,
+    );
+    expect(JSON.parse((await exported.text()).trim())).toMatchObject({
+      idempotencyKey: "export",
+      schemaVersion: "1.0",
+    });
+
+    const post = await fetch(`${address.url}/transfers/export`, {
+      method: "POST",
+      headers: headers(),
+    });
+    expect(post.status).toBe(405);
+  });
 });
