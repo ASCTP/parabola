@@ -421,12 +421,18 @@ const api = createApiServer({
 await api.listen();
 ```
 
-`GET /health` is unauthenticated and returns `{ "status": "ok" }`. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
+`GET /health` is unauthenticated and returns `{ "status": "ok" }`. `GET /livez` and `GET /readyz` are unauthenticated probes. `GET /openapi.json` is unauthenticated on both the operations API and the store server, and returns the OpenAPI 3.1.0 description generated from that server's request and response schemas. `GET /metrics` requires `Authorization: Bearer <token>` unless `metricsPublic` is set. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
 
 | Route | Method | Purpose |
 | --- | --- | --- |
 | `/events` | `GET` | Stream live `TransferWebhookEvent` phase updates via Server-Sent Events (`idempotencyKey`, `phase`, `route` filters and `Last-Event-ID` resumption) |
-| `/openapi.json` | `GET` | Read the OpenAPI 3.1 specification for the operations API |
+| `/openapi.json` | `GET` | Read the OpenAPI 3.1.0 description of the HTTP API |
+| `/livez` | `GET` | Event loop liveness probe |
+| `/readyz` | `GET` | Dependency readiness probe (`503` when a required check fails) |
+| `/metrics` | `GET` | Prometheus text exposition |
+| `/inbox` | `GET` | List chain events held for reconciliation (requires an inbox store) |
+| `/inbox/:eventId` | `GET` | Read one held chain event |
+| `/inbox/:eventId/attach` | `POST` | Attach a held chain event to a transfer by `idempotencyKey` (requires bearer token authentication) |
 | `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/export` | `GET` | Stream the transfers created in a range (`from`, `to`) as settlement export rows, `format=ndjson` or `csv` ([schema](./docs/settlement-export.md)) |
@@ -459,6 +465,7 @@ The CLI is published as the `parabola` bin:
 
 ```bash
 parabola list --store-dir .parabola/transfers
+parabola list --store-dir .parabola/transfers --show
 parabola export --from 2026-01-01T00:00:00Z --format csv --out transfers.csv
 parabola reconcile --key order-123 --mint-tx 0x...
 parabola resolve --from arc --burn-tx 0x...
@@ -468,6 +475,8 @@ parabola sync --stellar-start-ledger 500000 --watch --interval 15000
 parabola serve --token "$PARABOLA_API_TOKEN" --port 8787
 parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
 parabola list --store-url "$PARABOLA_STORE_URL" --store-token "$PARABOLA_STORE_TOKEN"
+parabola openapi --server api
+parabola openapi --server store
 ```
 
 Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`. `list`, `reconcile`, `resolve`, `sync`, and `serve` accept `--store-url`/`--store-token` or `PARABOLA_STORE_URL`/`PARABOLA_STORE_TOKEN` to use a remote store server instead of local directories. The Helm chart in [`deploy/helm/parabola`](deploy/helm/parabola/README.md) deploys these roles with file, PostgreSQL, or remote store configuration.
@@ -617,7 +626,50 @@ app.post("/parabola/events", async (request, response) => {
 
 Delivery is at least once. The dispatcher retries `408`, `429`, and `5xx` responses with exponential backoff, honors `Retry-After`, and stops after `maxAttempts`. Other `4xx` responses are terminal. Use `x-parabola-event-id` with `WebhookReplayGuard` to reject duplicates. `MemoryWebhookDeliveryStore` is for tests and single-process use. `FileWebhookDeliveryStore` coordinates one host. `dispatchDue()` sends one batch of due deliveries, so call it on a timer or from your worker loop. `transferWebhookEvent()` maps a stored transfer record to `transfer.updated`, `transfer.minted`, `transfer.pending`, `transfer.recoverable`, or `transfer.failed`.
 
-**Payload change:** the `data` object of each transfer webhook event is the stored record, and now includes `schemaVersion`, `metadata`, and `tags` when present. `metadata` and `tags` are stored in the transfer store and sent to webhook receivers, never placed on chain. Receivers that validate a strict payload shape must accept these additive fields.
+**Payload change:** the `data` object of each transfer webhook event is the stored record, and now includes `schemaVersion`, `metadata`, and `tags` when present. `metadata` and `tags` are stored in the transfer store and sent to webhook receivers, never placed on chain. Receivers that validate a strict payload shape must accept these additive fields. Transfer webhook events also carry a `traceContext` object (`traceId`, `spanId`, `traceFlags`, and `traceState` when set) at `event.traceContext` and inside `data`, so receivers can join their own telemetry to the transfer trace. It is omitted when the record has no trace.
+
+Endpoints default to the built-in `http` transport (`HttpWebhookTransport`), and `WebhookDispatcher` accepts custom `WebhookTransport` implementations by name (matching the `send(message)` contract used by `SqsWebhookTransport`) so signed events can be delivered to queues or streams with the same retry, dead-letter, and replay lifecycle:
+
+```typescript
+import {
+  WebhookConfigurationError,
+  WebhookDispatcher,
+  type WebhookTransport,
+} from "@asctp/parabola/webhooks";
+
+const queueTransport: WebhookTransport = {
+  name: "queue",
+  validateDestination(destination, endpointId) {
+    if (!destination.startsWith("queue://")) {
+      throw new WebhookConfigurationError(
+        "Queue endpoints must use queue://<topic>",
+        endpointId,
+      );
+    }
+  },
+  async send({ endpoint, headers, payload }) {
+    await broker.publish(
+      endpoint.url.slice("queue://".length),
+      payload,
+      headers,
+    );
+    return { ok: true };
+  },
+};
+
+const queueDispatcher = new WebhookDispatcher({
+  endpoints: [
+    {
+      id: "orders-stream",
+      url: "queue://orders",
+      secret: process.env.PARABOLA_WEBHOOK_SECRET!,
+      transport: "queue",
+    },
+  ],
+  store,
+  transports: { queue: queueTransport },
+});
+```
 
 Endpoints are read from the store on each enqueue and delivery, so a change applies without rebuilding the dispatcher. `WebhookEndpointManager` validates URLs and secrets, rejects duplicate ids, and reports missing endpoints. `listFailed()` returns terminal deliveries, and `redeliver(id)` resets a failed delivery to pending with a fresh attempt budget:
 
@@ -628,6 +680,26 @@ if (failed[0]) {
   await dispatcher.dispatchDue();
 }
 ```
+
+### Rotating a signing secret
+
+`rotate(endpointId, { overlapMs })` replaces an endpoint's secret without a window where deliveries fail. The new secret becomes active and signs every delivery; the one it replaces becomes retiring and keeps signing alongside it for `overlapMs`, after which it is dropped. Pass `secret` and `id` to choose them, or let the manager generate both. `expireSecrets()` removes retiring secrets whose overlap has ended from storage.
+
+```typescript
+const manager = new WebhookEndpointManager(endpointStore);
+const endpoint = await manager.rotate("orders", { overlapMs: 24 * 60 * 60_000 });
+// hand endpoint.secret to the receiver; until the overlap ends both secrets verify
+```
+
+During an overlap the header carries one signature per secret. It extends the format above, so a receiver that reads only `t` and `v1` keeps verifying against the newest active secret:
+
+```
+t=<unix-seconds>,v1=<hex>,kid=<active-id>,v1.<retiring-id>=<hex>
+```
+
+`v1` is always the newest active secret's signature and `kid` names it; each `v1.<id>` is a retiring secret's. A receiver changing secrets can pass every secret it holds, with or without ids: `verifyWebhookSignature({ secret: [newSecret, oldSecret], header, body })` accepts the request if any signature matches a secret, comparing a signature only with the secret of the same id when the receiver gave one.
+
+Each endpoint now keeps its secrets in `secrets` (an id, the value, a creation time and a state of `active` or `retiring`), and `secret` stays as a read alias for the newest active one. Endpoints stored with only `secret` keep working unchanged: they sign with that secret under the id `legacy`, and the first `rotate` writes them in the new shape. `migrateWebhookEndpoint()` does the same conversion for your own storage.
 
 ## Provider conformance
 

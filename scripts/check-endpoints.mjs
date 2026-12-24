@@ -13,11 +13,19 @@ import {
   ARC_MAINNET,
   STELLAR_TESTNET,
   STELLAR_MAINNET,
+  assertIrisErrorResponse,
+  assertIrisFeesResponse,
 } from "../dist/index.js";
 
 // CCTP domain ids for the corridor, per Circle's CCTP documentation.
 const ARC_DOMAIN = 26;
 const STELLAR_DOMAIN = 27;
+const SOLANA_DOMAIN = 5;
+
+const SOLANA_RPC = {
+  testnet: "https://api.devnet.solana.com",
+  mainnet: "https://api.mainnet-beta.solana.com",
+};
 
 const IRIS = {
   testnet: "https://iris-api-sandbox.circle.com/v2/",
@@ -101,18 +109,61 @@ function checksFor(network) {
     ],
     [`${network} Horizon loads`, () => request(stellar.horizonUrl)],
     [
-      `${network} Iris fee endpoint returns both finality tiers`,
+      `${network} Iris fee endpoint (Arc -> Stellar) matches schema and returns both finality tiers`,
       async () => {
         const url = `${IRIS[network]}burn/USDC/fees/${ARC_DOMAIN}/${STELLAR_DOMAIN}`;
-        const tiers = await (await request(url)).json();
-        const thresholds = Array.isArray(tiers)
-          ? tiers.map((tier) => tier.finalityThreshold)
-          : [];
+        const tiers = assertIrisFeesResponse(await (await request(url)).json());
+        const thresholds = tiers.map((tier) => tier.finalityThreshold);
         for (const expected of [1000, 2000]) {
           if (!thresholds.includes(expected)) {
             throw new Error(`missing finality threshold ${expected}`);
           }
         }
+      },
+    ],
+    [
+      `${network} Solana RPC getHealth`,
+      async () => {
+        const health = await jsonRpc(SOLANA_RPC[network], "getHealth");
+        if (health !== "ok") throw new Error(`got ${String(health)}`);
+      },
+    ],
+    [
+      `${network} Iris fee endpoint for Solana -> Arc`,
+      async () => {
+        const res = await request(
+          `${IRIS[network]}burn/USDC/fees/${SOLANA_DOMAIN}/${ARC_DOMAIN}`,
+        );
+        const body = await res.json();
+        if (!Array.isArray(body) || body.length === 0) {
+          throw new Error("empty fee schedule");
+        }
+      },
+    ],
+    [
+      `${network} Iris fee endpoint (Stellar -> Arc) matches schema and returns both finality tiers`,
+      async () => {
+        const url = `${IRIS[network]}burn/USDC/fees/${STELLAR_DOMAIN}/${ARC_DOMAIN}`;
+        const tiers = assertIrisFeesResponse(await (await request(url)).json());
+        const thresholds = tiers.map((tier) => tier.finalityThreshold);
+        for (const expected of [1000, 2000]) {
+          if (!thresholds.includes(expected)) {
+            throw new Error(`missing finality threshold ${expected}`);
+          }
+        }
+      },
+    ],
+    [
+      `${network} Iris messages endpoint 404 response matches error schema`,
+      async () => {
+        const url = `${IRIS[network]}messages/${ARC_DOMAIN}?transactionHash=0x0000000000000000000000000000000000000000000000000000000000000000`;
+        const response = await fetch(url, {
+          signal: AbortSignal.timeout(TIMEOUT_MS),
+        });
+        if (response.status !== 404) {
+          throw new Error(`expected HTTP 404, got HTTP ${response.status}`);
+        }
+        assertIrisErrorResponse(await response.json());
       },
     ],
   ];

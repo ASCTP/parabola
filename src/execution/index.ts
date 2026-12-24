@@ -10,6 +10,9 @@ export {
   type TransferRecord,
   type TransferRecordChange,
   type TransferStore,
+  type TransferTimelineEntry,
+  type TransferTimelineEvidence,
+  type TransferTimelineSource,
 } from "./contracts.js";
 export {
   InvalidIdempotencyKeyError,
@@ -107,7 +110,17 @@ export {
 export {
   extractRecentDurations,
   matchesTransferQuery,
-  migrateTransferRecord,
   parseTransferListQuery,
   resultFromRecord,
 } from "./record.js";
+export {
+  appendTimelineEntry,
+  compactTimeline,
+  DEFAULT_MAX_TIMELINE_ENTRIES,
+  migrateTransferRecord,
+  migrateTransferStore,
+  type AppendTimelineOptions,
+  type CompactTimelineEntry,
+  type MigrateTransferStoreOptions,
+  type MigrateTransferStoreResult,
+} from "./timeline.js";
