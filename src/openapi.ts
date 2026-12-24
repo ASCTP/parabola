@@ -1,4 +1,5 @@
 import type { TransferRecord } from "./execution/contracts.js";
+import { EXPORT_FORMATS } from "./export/index.js";
 import { HttpRequestError } from "./http-json.js";
 import {
   anyObjectSchema,
@@ -855,6 +856,7 @@ export type ApiOperationId =
   | "streamTransferEvents"
   | "simulateTransfer"
   | "listTransfers"
+  | "exportTransfers"
   | "getTransfer"
   | "reconcileTransfer"
   | "indexArcRange"
@@ -1004,6 +1006,54 @@ export const API_ROUTE_TABLE: readonly RouteSpec<ApiOperationId>[] = [
           content: jsonContent("TransferListResponse"),
         },
         ...commonErrorResponses([401, 405, 500]),
+      },
+    },
+  },
+  // Before GET /transfers/{idempotencyKey}, whose pattern also matches
+  // /transfers/export: the first matching entry wins.
+  {
+    method: "GET",
+    path: "/transfers/export",
+    metricRoute: "/transfers/export",
+    pattern: /^\/transfers\/export$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "exportTransfers",
+      summary: "Export settlement rows for a createdAt range as NDJSON or CSV",
+      description:
+        "The same versioned rows and columns as `parabola export`, oldest first, streamed a store page at a time. A bad format or bound is rejected with 400 before any row is written; a failure after that ends the response early.",
+      tags: ["Transfers"],
+      security: BEARER_SECURITY,
+      parameters: [
+        queryParam(
+          "format",
+          false,
+          literalEnumSchema(EXPORT_FORMATS).toJsonSchema(),
+          "Output format. Defaults to ndjson.",
+        ),
+        queryParam(
+          "from",
+          false,
+          stringSchema().toJsonSchema(),
+          "Inclusive lower bound on createdAt: epoch milliseconds or an ISO 8601 timestamp.",
+        ),
+        queryParam(
+          "to",
+          false,
+          stringSchema().toJsonSchema(),
+          "Inclusive upper bound on createdAt: epoch milliseconds or an ISO 8601 timestamp.",
+        ),
+      ],
+      responses: {
+        "200": {
+          description: "Settlement export rows, one per transfer.",
+          content: {
+            "application/x-ndjson": { schema: { type: "string" } },
+            "text/csv": { schema: { type: "string" } },
+          },
+        },
+        ...commonErrorResponses([400, 401, 405, 500]),
       },
     },
   },

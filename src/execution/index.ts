@@ -62,6 +62,21 @@ export {
   type TransferSortOrder,
 } from "./query.js";
 export {
+  EXPORT_FORMATS,
+  type ExportFormat,
+  type ExportTransfersOptions,
+  type ExportTransfersResult,
+  escapeCsvCell,
+  exportContentType,
+  exportRange,
+  exportTransfers,
+  parseExportFormat,
+  SETTLEMENT_EXPORT_COLUMNS,
+  SETTLEMENT_EXPORT_SCHEMA_VERSION,
+  type SettlementExportRow,
+  toSettlementExportRow,
+} from "../export/index.js";
+export {
   CURRENT_SCHEMA_VERSIONS,
   cursorSchemaRegistry,
   defaultRegistryForKind,

@@ -22,6 +22,12 @@ The HTTP routes served by `createApiServer()` and `createStoreServer()`, the web
 
 Anything not exported from an entry point is internal. Importing from `dist/` paths, or from files that are not listed in `exports`, is unsupported and can change in any release.
 
+## Settlement export schema
+
+The rows written by `parabola export`, `GET /transfers/export` and `exportTransfers()` are public. Their column names and order are listed in [docs/settlement-export.md](./docs/settlement-export.md), with the JSON Schema in `docs/schemas/settlement-export.v1.schema.json`. Every row carries `schemaVersion`.
+
+Within a schema version, columns are only added at the end, so a CSV reader that maps columns by position keeps working. Renaming, removing or reordering a column, or changing what a column means, requires a new schema version, with its own `schemaVersion` value and schema file.
+
 ## Versioning
 
 Parabola follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).

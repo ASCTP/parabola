@@ -1,3 +1,6 @@
+import { createWriteStream } from "node:fs";
+import { Writable } from "node:stream";
+import { finished } from "node:stream/promises";
 import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
 import { FileWebhookDeliveryStore } from "./webhooks/file-store.js";
 import {
@@ -48,6 +51,7 @@ import type {
   IndexerLagThresholds,
   IndexerStreamConfig,
 } from "./indexer/status.js";
+import { exportTransfers, parseExportFormat } from "./export/index.js";
 import { createSettlementRuntime } from "./runtime.js";
 import { createStoreServer } from "./store-server.js";
 import type {
@@ -97,6 +101,7 @@ Commands:
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
   inbox      Inspect and attach unmatched or ambiguous indexed events
+  export     Write transfers created in a time range as NDJSON or CSV
   simulate   Run pre-flight checks for a transfer without signing
   sync       Advance indexer cursors once or continuously
   serve      Start the HTTP operations API
@@ -140,6 +145,12 @@ reconcile:
 resolve:
   --from <arc|stellar>    Required
   --burn-tx <hash>        Required
+
+export:
+  --from <time>           Created at or after (ISO 8601 or epoch ms)
+  --to <time>             Created at or before (ISO 8601 or epoch ms)
+  --format <ndjson|csv>   Row format (default: ndjson); schema in docs/schemas
+  --out <path>            Write to a file instead of stdout
 
 inbox:
   list                              List unmatched and ambiguous inbox events
@@ -544,6 +555,68 @@ function openStores(parsed: ParsedArgs): StoreHandles {
 }
 
 const STORE_OPTIONS = ["store-dir", "store-url", "store-token"];
+
+/** An export time bound from a flag: epoch milliseconds or an ISO 8601 time. */
+function exportBound(value: string | undefined): number | string | undefined {
+  if (value === undefined) return undefined;
+  return /^\d+$/.test(value) ? Number(value) : value;
+}
+
+/**
+ * `parabola export`: streams the transfers created in [--from, --to] as
+ * settlement export rows (NDJSON or CSV) to --out or stdout, a store page at
+ * a time. The row count goes to stderr so stdout carries only the data.
+ */
+async function exportCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [
+    ...STORE_OPTIONS,
+    "from",
+    "to",
+    "format",
+    "out",
+    "output",
+    "json",
+    "structured-exit-codes",
+  ]);
+  const { store } = openStores(parsed);
+  const exportFormat = parseExportFormat(stringFlag(parsed, "format"));
+  const from = exportBound(stringFlag(parsed, "from"));
+  const to = exportBound(stringFlag(parsed, "to"));
+  const out = stringFlag(parsed, "out");
+
+  const output =
+    out === undefined
+      ? new Writable({
+          write(chunk: Buffer | string, _encoding, callback) {
+            io.stdout.write(chunk.toString());
+            callback();
+          },
+        })
+      : createWriteStream(out, { encoding: "utf8" });
+
+  let result: Awaited<ReturnType<typeof exportTransfers>>;
+  try {
+    result = await exportTransfers(store, {
+      format: exportFormat,
+      output,
+      ...(from !== undefined ? { from } : {}),
+      ...(to !== undefined ? { to } : {}),
+    });
+  } catch (error) {
+    output.destroy();
+    throw error;
+  }
+  output.end();
+  await finished(output);
+  writeError(
+    io,
+    `Exported ${result.rowCount} ${result.rowCount === 1 ? "transfer" : "transfers"} (${result.format}, schema ${result.schemaVersion})${out === undefined ? "" : ` to ${out}`}`,
+  );
+  return CLI_EXIT_CODES.OK;
+}
 
 async function listCommand(
   parsed: ParsedArgs,
@@ -1664,6 +1737,8 @@ async function runCli(
     switch (command) {
       case "list":
         return await listCommand(parsed, io, format);
+      case "export":
+        return await exportCommand(parsed, io);
       case "reconcile":
         return await reconcileCommand(parsed, io, format, deps);
       case "resolve":

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -1448,5 +1448,103 @@ describe("sync stream options", () => {
     expect(output.stderr.join("")).toContain(
       "At least one indexer stream must be configured",
     );
+  });
+});
+
+describe("parabola export", () => {
+  async function seed(): Promise<void> {
+    const store = new FileTransferStore(directory);
+    await store.create(
+      record({
+        idempotencyKey: "early",
+        createdAt: Date.parse("2026-01-01T00:00:00Z"),
+        updatedAt: Date.parse("2026-01-01T00:01:00Z"),
+      }),
+    );
+    await store.create(
+      record({
+        idempotencyKey: "in, range",
+        createdAt: Date.parse("2026-02-01T00:00:00Z"),
+        updatedAt: Date.parse("2026-02-01T00:02:00Z"),
+      }),
+    );
+    await store.create(
+      record({
+        idempotencyKey: "late",
+        createdAt: Date.parse("2026-03-01T00:00:00Z"),
+        updatedAt: Date.parse("2026-03-01T00:01:00Z"),
+      }),
+    );
+  }
+
+  it("writes the range as CSV to --out and reports the count on stderr", async () => {
+    await seed();
+    const file = join(cursorDirectory, "export.csv");
+    const out = capture();
+    const code = await runMain(
+      [
+        "export",
+        "--store-dir",
+        directory,
+        "--from",
+        "2026-01-15T00:00:00Z",
+        "--to",
+        "2026-02-15T00:00:00Z",
+        "--format",
+        "csv",
+        "--out",
+        file,
+      ],
+      out.io,
+    );
+
+    expect(code).toBe(CLI_EXIT_CODES.OK);
+    const lines = (await readFile(file, "utf8")).trim().split("\n");
+    expect(lines[0]).toBe(
+      "schemaVersion,idempotencyKey,route,from,to,network,amount,fee,transferMode,recipient,sourceAddress,burnTxHash,attestationHash,mintTxHash,createdAt,updatedAt,durationMs,phase,error",
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain('"in, range"');
+    expect(out.stdout.join("")).toBe("");
+    expect(out.stderr.join("")).toContain(
+      "Exported 1 transfer (csv, schema 1.0)",
+    );
+  });
+
+  it("streams NDJSON to stdout by default, with epoch-millisecond bounds", async () => {
+    await seed();
+    const out = capture();
+    const code = await runMain(
+      [
+        "export",
+        "--store-dir",
+        directory,
+        "--from",
+        String(Date.parse("2026-01-15T00:00:00Z")),
+      ],
+      out.io,
+    );
+
+    expect(code).toBe(CLI_EXIT_CODES.OK);
+    const rows = out.stdout
+      .join("")
+      .trim()
+      .split("\n")
+      .map((line) => JSON.parse(line) as { idempotencyKey: string });
+    expect(rows.map((row) => row.idempotencyKey)).toEqual([
+      "in, range",
+      "late",
+    ]);
+  });
+
+  it("rejects an unknown format", async () => {
+    const out = capture();
+    const code = await runMain(
+      ["export", "--store-dir", directory, "--format", "xml"],
+      out.io,
+    );
+
+    expect(code).not.toBe(CLI_EXIT_CODES.OK);
+    expect(out.stderr.join("")).toContain("Invalid export format");
   });
 });
