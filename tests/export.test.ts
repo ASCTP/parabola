@@ -98,7 +98,7 @@ describe("settlement export", () => {
 
     const lines = sink.getText().trim().split("\n");
     expect(lines).toHaveLength(1);
-    const parsed = JSON.parse(lines[0]!) as Record<string, unknown>;
+    const parsed = JSON.parse(lines[0] ?? "") as Record<string, unknown>;
 
     const schema = JSON.parse(
       readFileSync(

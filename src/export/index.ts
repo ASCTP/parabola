@@ -193,9 +193,9 @@ async function* transferPages(
   store: Pick<TransferStore, "list" | "query">,
   filter: TransferQuery,
 ): AsyncGenerator<TransferRecord[]> {
-  const pageFor = async (
-    page: TransferPageOptions,
-  ): Promise<(options: TransferPageOptions) => Promise<TransferPage>> => {
+  const pageReader = async (): Promise<
+    (options: TransferPageOptions) => Promise<TransferPage>
+  > => {
     if (typeof store.query === "function") {
       const query = store.query.bind(store);
       return (options) => query(filter, options);
@@ -204,7 +204,7 @@ async function* transferPages(
     return async (options) => queryTransferRecords(all, filter, options);
   };
   const first: TransferPageOptions = { limit: EXPORT_PAGE_LIMIT, order: "asc" };
-  const read = await pageFor(first);
+  const read = await pageReader();
   let cursor: string | undefined;
   do {
     const page = await read(cursor ? { ...first, cursor } : first);
