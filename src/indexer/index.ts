@@ -103,6 +103,20 @@ export {
   type StellarSyncResult,
 } from "./stellar-sync.js";
 export {
+  DEFAULT_BACKFILL_RPS,
+  DEFAULT_BACKFILL_WINDOW_SIZE,
+  MemoryBackfillProgressStore,
+  backfill,
+  backfillProgressKey,
+  type BackfillKind,
+  type BackfillOptions,
+  type BackfillProgress,
+  type BackfillProgressStore,
+  type BackfillResult,
+  type BackfillWindow,
+  type BackfillWindowCounts,
+} from "./backfill.js";
+export {
   DEFAULT_INDEXER_THRESHOLDS,
   defaultIndexerStreamName,
   getIndexerStatus,
