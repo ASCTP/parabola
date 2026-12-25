@@ -787,13 +787,8 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       if (response.headersSent) {
         response.destroy();
         observe();
-        return;
-      }
-      sendJson(response, statusFor(error), {
-        error: messageFor(error),
-      });
-      observe();
-    });
+      },
+    );
   });
 
   return {

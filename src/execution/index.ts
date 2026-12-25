@@ -40,7 +40,12 @@ export {
 } from "./remote-store.js";
 export {
   RemoteStoreError,
+  STORE_REQUEST_ID_HEADER,
+  StoreUnavailableError,
+  type CircuitBreakerState,
+  type RemoteStoreCircuitBreakerOptions,
   type RemoteStoreOptions,
+  type RemoteStoreRetryOptions,
 } from "../store-http.js";
 export {
   reconcileTransfer,
