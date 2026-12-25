@@ -77,14 +77,23 @@ export interface ExecuteTransferOutcome {
 }
 
 function sourceAddressFor(params: TransferParams): string | undefined {
-  if (params.from === "arc") {
-    const account = params.signer.walletClient.account;
-    if (!account) {
-      return undefined;
+  switch (params.from) {
+    case "arc": {
+      const account = params.signer.walletClient.account;
+      if (!account) {
+        return undefined;
+      }
+      return typeof account === "string" ? account : account.address;
     }
-    return typeof account === "string" ? account : account.address;
+    case "stellar":
+      return params.signer.publicKey;
+    case "solana":
+      return params.signer.publicKey;
+    default: {
+      const exhaustive: never = params;
+      return exhaustive;
+    }
   }
-  return params.signer.publicKey;
 }
 
 function isResumable(record: TransferRecord): boolean {

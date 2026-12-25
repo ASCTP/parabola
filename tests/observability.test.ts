@@ -245,6 +245,15 @@ describe("OpenTelemetry metrics adapter", () => {
       route: "/transfers",
       status: "200",
     });
+    metrics.gauge("parabola_store_client_circuit_breaker_state", 0);
+    metrics.counter(
+      "parabola_store_client_circuit_breaker_transitions_total",
+      1,
+      { from: "closed", to: "open" },
+    );
+    metrics.counter("parabola_store_client_retries_total", 1, {
+      method: "GET",
+    });
     metrics.counter("parabola_indexer_task_total", 1, {
       task: "arc-burns",
       status: "ok",

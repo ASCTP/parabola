@@ -478,10 +478,7 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       inboxStore: options.inboxStore,
       onInboxEvent: options.onInboxEvent,
     };
-    const summary =
-      kind === "burns"
-        ? await runtime.indexStellarBurns(indexOptions)
-        : await runtime.indexStellarMints(indexOptions);
+    const summary = await indexHandlers[chain]();
     sendJson(response, 200, { summary });
   },
   async syncArcCursor({
@@ -520,10 +517,7 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       inboxStore: options.inboxStore,
       onInboxEvent: options.onInboxEvent,
     };
-    const result =
-      kind === "burns"
-        ? await runtime.syncStellarBurns(syncOptions)
-        : await runtime.syncStellarMints(syncOptions);
+    const result = await syncHandlers[chain]();
     sendJson(response, 200, { result });
   },
   async getApiLiveness({ response }) {

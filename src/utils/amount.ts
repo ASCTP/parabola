@@ -11,10 +11,14 @@ import { parseUsdcAmount, formatUsdcAmount } from "./encoding.js";
  * This is the ERC-20 / SEP-41 view of USDC. It is not the same scale as Arc's native
  * balance, which reports the same asset at 18 decimals; see README's "Amounts and decimals".
  */
+const DECIMALS_BY_CHAIN: Record<ChainId, number> = {
+  arc: ARC_MAINNET.usdcDecimals,
+  stellar: STELLAR_MAINNET.usdcDecimals,
+  solana: 6,
+};
+
 export function decimalsForChain(chain: ChainId): number {
-  return chain === "arc"
-    ? ARC_MAINNET.usdcDecimals
-    : STELLAR_MAINNET.usdcDecimals;
+  return DECIMALS_BY_CHAIN[chain];
 }
 
 /** Parses a human-readable USDC amount into raw subunits native to the given chain. */
