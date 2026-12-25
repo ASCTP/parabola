@@ -17,6 +17,30 @@ export {
   type SupportedEstimateChain,
 } from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
+export {
+  IrisSchemaError,
+  validateIrisFeesResponse,
+  assertIrisFeesResponse,
+  validateIrisMessagesResponse,
+  assertIrisMessagesResponse,
+  validateIrisErrorResponse,
+  assertIrisErrorResponse,
+} from "./iris/schema.js";
+export type {
+  IrisErrorResponse,
+  IrisSchemaViolation,
+} from "./iris/schema.js";
+export {
+  ReattestationError,
+  isAttestationExpired,
+  reattestAndPoll,
+  requestReattestation,
+} from "./iris/reattest.js";
+export type {
+  ReattestAndPollParams,
+  ReattestRequestParams,
+  ReattestResponse,
+} from "./iris/reattest.js";
 export { decodeCctpMessage } from "./utils/message.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
 export {
@@ -27,7 +51,50 @@ export {
 } from "./utils/destination-caller.js";
 export { decimalsForChain } from "./utils/amount.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
+export {
+  ArcFeeCeilingExceededError,
+  DEFAULT_PRIORITY_FEE_PER_GAS,
+  DEFAULT_REPLACEMENT_BUMP_BPS,
+  bumpArcGasFees,
+  computeArcGasFees,
+  submitArcWithReplacement,
+} from "./chains/arc-gas.js";
+export type {
+  ArcComputedFees,
+  ArcGasOptions,
+  ArcReplacementResult,
+  SubmitArcWithReplacementParams,
+} from "./chains/arc-gas.js";
+export {
+  Eip5792BatchError,
+  sendAtomicApproveAndBurnBatch,
+  supportsAtomicBatching,
+} from "./chains/arc-batch.js";
+export type {
+  AtomicBatchResult,
+  BatchingMode,
+  Eip5792Call,
+  Eip5792WalletRequest,
+  SendAtomicBatchParams,
+} from "./chains/arc-batch.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
+export {
+  DEFAULT_INCLUSION_FEE_HEADROOM_STROOPS,
+  DEFAULT_MAX_STELLAR_FEE_STROOPS,
+  DEFAULT_RESOURCE_FEE_HEADROOM_BPS,
+  StellarFeeCapExceededError,
+  StellarRestoreError,
+  StellarSubmissionFailedError,
+  computeStellarFeeWithHeadroom,
+  submitSorobanWithResilience,
+} from "./chains/stellar-resilience.js";
+export type {
+  SorobanPollStatus,
+  SorobanSimulationResult,
+  StellarFeeHeadroomInput,
+  StellarFeeHeadroomResult,
+  SubmitSorobanResilientOptions,
+} from "./chains/stellar-resilience.js";
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
 // structurally similar but distinct Keypair types, which the compiler cannot reconcile and
@@ -44,8 +111,11 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  PARABOLA_ERROR_CODES,
+  errorCode,
+  isRetryable,
 } from "./errors.js";
-export type { TransferErrorCode } from "./errors.js";
+export type { ParabolaErrorMetadata, TransferErrorCode } from "./errors.js";
 export { InvalidTransferMetadataError } from "./execution/errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {

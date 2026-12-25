@@ -1,4 +1,10 @@
-import { createApiServer } from "./api.js";
+import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
+import { FileWebhookDeliveryStore } from "./webhooks/file-store.js";
+import {
+  createApiOpenApiDocument,
+  createApiServer,
+  createStoreOpenApiDocument,
+} from "./api.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
 import {
   CLI_EXIT_CODES,
@@ -10,7 +16,9 @@ import {
   formatCliError,
   formatOutput,
 } from "./cli-format.js";
+import type { TransferStore } from "./execution/contracts.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import { RemoteTransferStore } from "./execution/remote-store.js";
 import {
   MAX_TRANSFER_PAGE_LIMIT,
   parseTransferQueryParams,
@@ -22,12 +30,18 @@ import {
   type VersionedRecordKind,
 } from "./execution/schema-version.js";
 import { MemoryTransferStore } from "./execution/memory-store.js";
-import { FileIndexerCursorStore } from "./indexer/cursor.js";
+import {
+  FileIndexerCursorStore,
+  type IndexerCursorStore,
+} from "./indexer/cursor.js";
 import {
   attachInboxEvent,
+  type EventInboxStore,
   FileEventInboxStore,
   serializeInboxEvent,
 } from "./indexer/inbox.js";
+import { RemoteEventInboxStore } from "./indexer/remote-inbox-store.js";
+import { RemoteIndexerCursorStore } from "./indexer/remote-cursor-store.js";
 import { InboxEventNotFoundError } from "./indexer/errors.js";
 import type {
   IndexerKind,
@@ -71,6 +85,7 @@ export interface CliDependencies {
 const DEFAULT_STORE_DIR = ".parabola/transfers";
 const DEFAULT_CURSOR_DIR = ".parabola/cursors";
 const DEFAULT_INBOX_DIR = ".parabola/inbox";
+const DEFAULT_WEBHOOK_DIR = ".parabola/webhooks/deliveries";
 const DEFAULT_ARC_CONFIRMATIONS = 12;
 const DEFAULT_INTERVAL_MS = 15_000;
 const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
@@ -87,9 +102,13 @@ Commands:
   serve      Start the HTTP operations API
   store      Start the HTTP store and lease server
   token      Generate strong bearer tokens
+  openapi    Print the OpenAPI 3.1 JSON description
+  webhooks   Inspect webhook delivery history
 
 Common options:
   --store-dir <path>            Transfer store directory (default: ${DEFAULT_STORE_DIR})
+  --store-url <url>             Remote store server URL, or set PARABOLA_STORE_URL
+  --store-token <value>         Remote store bearer token, or set PARABOLA_STORE_TOKEN
   --network <name>              mainnet or testnet (default: mainnet)
   --output <table|json|ndjson>  Output format (default: table)
   --json                        Alias for --output json
@@ -110,6 +129,7 @@ list:
   --limit <n>             Page size (1..${MAX_TRANSFER_PAGE_LIMIT})
   --order <asc|desc>      Sort order by creation time (default: asc)
   --cursor <token>        Opaque pagination cursor from a previous page
+  --show [key]            Include phase-transition timelines (optionally for one key)
 
 reconcile:
   --key <idempotencyKey>  Required
@@ -145,6 +165,8 @@ sync:
   --arc-start-block <n>
   --arc-confirmations <n> Default: ${DEFAULT_ARC_CONFIRMATIONS}
   --arc-reorg-window <n>
+  --arc-mode <poll|stream> Arc sync mode (default: poll)
+  --arc-ws-url <url>      WebSocket endpoint override for Arc streaming
   --stellar-start-ledger <n>
   --no-arc-burns          Disable Arc burn indexing
   --no-arc-mints          Disable Arc mint indexing
@@ -157,6 +179,7 @@ sync:
 serve:
   --cursor-dir <path>              Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
   --inbox-dir <path>               Inbox store directory (default: ${DEFAULT_INBOX_DIR})
+  --webhook-dir <path>             Webhook delivery store directory (optional)
   --host <name>                    Bind address (default: 127.0.0.1)
   --port <n>                       Bind port (default: 8787)
   --token <value>                  Bearer token, or set PARABOLA_API_TOKEN
@@ -164,6 +187,12 @@ serve:
   --arc-max-lag <blocks>           Max Arc block lag before /health reports degraded (default: 50)
   --stellar-max-lag <ledgers>      Max Stellar ledger lag before /health reports degraded (default: 30)
   --indexer-max-staleness <secs>   Max seconds since cursor update before degraded (default: 300)
+
+webhooks failed:
+  --webhook-dir <path>            Webhook delivery store directory (default: ${DEFAULT_WEBHOOK_DIR})
+  --limit <n>                     Maximum failed deliveries to return
+  --show                          Include per-attempt delivery history
+  --json                          Print machine-readable JSON
 
 store:
   --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
@@ -184,6 +213,9 @@ store migrate:
 token generate:
   --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
   --json                  Print machine-readable JSON
+
+openapi:
+  --server <api|store>    Which OpenAPI 3.1 document to print (default: api)
 
 Exit codes:
   0  Success
@@ -474,15 +506,55 @@ function cycleExitCode(cycle: WorkerCycleResult): CliExitCode {
   return CLI_EXIT_CODES.ERROR;
 }
 
+interface StoreHandles {
+  store: TransferStore;
+  cursorStore: IndexerCursorStore;
+  inboxStore: EventInboxStore;
+}
+
+function openStores(parsed: ParsedArgs): StoreHandles {
+  const storeUrl = stringFlag(
+    parsed,
+    "store-url",
+    process.env.PARABOLA_STORE_URL,
+  );
+  if (storeUrl !== undefined) {
+    const token = stringFlag(
+      parsed,
+      "store-token",
+      process.env.PARABOLA_STORE_TOKEN,
+    );
+    return {
+      store: new RemoteTransferStore({ url: storeUrl, token }),
+      cursorStore: new RemoteIndexerCursorStore({ url: storeUrl, token }),
+      inboxStore: new RemoteEventInboxStore({ url: storeUrl, token }),
+    };
+  }
+  return {
+    store: new FileTransferStore(
+      stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+    ),
+    cursorStore: new FileIndexerCursorStore(
+      stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
+    ),
+    inboxStore: new FileEventInboxStore(
+      stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
+    ),
+  };
+}
+
+const STORE_OPTIONS = ["store-dir", "store-url", "store-token"];
+
 async function listCommand(
   parsed: ParsedArgs,
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "output",
     "json",
+    "show",
     "phase",
     "from",
     "to",
@@ -501,9 +573,10 @@ async function listCommand(
     "metadata",
     "search",
   ]);
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
+  const { store } = openStores(parsed);
+  const showRaw = parsed.values.get("show");
+  const showTimeline = showRaw !== undefined && showRaw !== false;
+  const showKey = typeof showRaw === "string" ? showRaw : undefined;
 
   const flagToParam: ReadonlyArray<readonly [string, string]> = [
     ["phase", "phase"],
@@ -559,7 +632,16 @@ async function listCommand(
   let records: Awaited<ReturnType<typeof store.list>>;
   let nextCursor: string | undefined;
 
-  if (query.hasQuery) {
+  if (showKey !== undefined) {
+    if (query.hasQuery || Object.keys(listQuery).length > 0) {
+      throw new CliUsageError(
+        "A show key lookup cannot be combined with paging or field filters",
+        { option: "show" },
+      );
+    }
+    const single = await store.get(showKey);
+    records = single ? [single] : [];
+  } else if (query.hasQuery) {
     const page = await queryTransferStore(store, query.filter, query.page);
     records = page.transfers;
     nextCursor = page.nextCursor;
@@ -579,7 +661,9 @@ async function listCommand(
     }
     const lines = [
       "KEY\tPHASE\tROUTE\tAMOUNT\tNETWORK\tUPDATED\tTAGS\tMETADATA",
-      ...records.map((record) =>
+    ];
+    for (const record of records) {
+      lines.push(
         [
           record.idempotencyKey,
           record.phase,
@@ -592,8 +676,43 @@ async function listCommand(
             .map(([key, value]) => `${key}=${value}`)
             .join(","),
         ].join("\t"),
-      ),
-    ];
+      );
+      if (showTimeline) {
+        const entries = record.timeline ?? [];
+        if (entries.length === 0) {
+          lines.push("  timeline: (none)");
+        } else {
+          lines.push("  timeline:");
+          for (const entry of entries) {
+            const transition =
+              entry.from !== undefined
+                ? `${entry.from}->${entry.to}`
+                : entry.to;
+            const parts = [
+              new Date(entry.timestamp).toISOString(),
+              transition,
+              `source=${entry.source}`,
+            ];
+            if (entry.evidence?.burnTxHash) {
+              parts.push(`burn=${entry.evidence.burnTxHash}`);
+            }
+            if (entry.evidence?.attestationHash) {
+              parts.push(`attestation=${entry.evidence.attestationHash}`);
+            }
+            if (entry.evidence?.mintTxHash) {
+              parts.push(`mint=${entry.evidence.mintTxHash}`);
+            }
+            if (entry.note) {
+              parts.push(`note=${entry.note}`);
+            }
+            lines.push(`    ${parts.join("  ")}`);
+          }
+          if (record.timelineTruncated && record.timelineTruncationNote) {
+            lines.push(`    note: ${record.timelineTruncationNote}`);
+          }
+        }
+      }
+    }
     if (nextCursor !== undefined) {
       lines.push(`nextCursor: ${nextCursor}`);
     }
@@ -613,7 +732,7 @@ async function reconcileCommand(
   deps: CliDependencies,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "key",
     "burn-tx",
     "attestation",
@@ -637,9 +756,7 @@ async function reconcileCommand(
     );
   }
 
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
+  const { store } = openStores(parsed);
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const outcome = await runtime.reconcile({ idempotencyKey, evidence });
 
@@ -668,7 +785,7 @@ async function resolveCommand(
   deps: CliDependencies,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "from",
     "burn-tx",
     "network",
@@ -678,9 +795,7 @@ async function resolveCommand(
   const from = chainFlag(parsed);
   const burnTxHash = requiredStringFlag(parsed, "burn-tx");
   const network = networkFlag(parsed);
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
+  const { store } = openStores(parsed);
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const resolved = await runtime.resolveBurn({ from, burnTxHash, network });
 
@@ -811,6 +926,17 @@ async function simulateCommand(
   return report.ok ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.ERROR;
 }
 
+function arcModeFlag(parsed: ParsedArgs): "poll" | "stream" | undefined {
+  const value = stringFlag(parsed, "arc-mode");
+  if (value === undefined) {
+    return undefined;
+  }
+  if (value !== "poll" && value !== "stream") {
+    throw new Error("--arc-mode must be poll or stream");
+  }
+  return value;
+}
+
 function arcOptions(
   parsed: ParsedArgs,
   network: Network,
@@ -828,6 +954,8 @@ function arcOptions(
       DEFAULT_ARC_CONFIRMATIONS,
     ) as number,
     reorgWindow: bigintFlag(parsed, "arc-reorg-window"),
+    mode: arcModeFlag(parsed),
+    wsUrl: stringFlag(parsed, "arc-ws-url"),
     burns: booleanFlag(parsed, "arc-burns", true),
     mints: booleanFlag(parsed, "arc-mints", true),
   };
@@ -939,12 +1067,10 @@ async function inboxCommand(
     throw new Error("inbox requires a subcommand: list, show, or attach");
   }
 
-  const inboxStore = new FileEventInboxStore(
-    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
-  );
+  const { inboxStore } = openStores(parsed);
 
   if (subcommand === "list") {
-    assertKnownFlags(parsed, ["inbox-dir", "output", "json"]);
+    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
     if (args.length > 0) {
       throw new Error(`Unexpected argument: ${args[0]}`);
     }
@@ -977,7 +1103,7 @@ async function inboxCommand(
   }
 
   if (subcommand === "show") {
-    assertKnownFlags(parsed, ["inbox-dir", "output", "json"]);
+    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
     const [eventId, extra] = args;
     if (!eventId) {
       throw new Error("inbox show requires an event id");
@@ -1006,7 +1132,7 @@ async function inboxCommand(
   }
 
   if (subcommand === "attach") {
-    assertKnownFlags(parsed, ["inbox-dir", "store-dir", "output", "json"]);
+    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
     const [eventId, idempotencyKey, extra] = args;
     if (!eventId || !idempotencyKey) {
       throw new Error("inbox attach requires <eventId> <idempotencyKey>");
@@ -1014,9 +1140,7 @@ async function inboxCommand(
     if (extra !== undefined) {
       throw new Error(`Unexpected argument: ${extra}`);
     }
-    const store = new FileTransferStore(
-      stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-    );
+    const { store } = openStores(parsed);
     const attached = await attachInboxEvent({
       store,
       inboxStore,
@@ -1046,13 +1170,15 @@ async function syncCommand(
   deps: CliDependencies,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "cursor-dir",
     "inbox-dir",
     "network",
     "arc-start-block",
     "arc-confirmations",
     "arc-reorg-window",
+    "arc-mode",
+    "arc-ws-url",
     "arc-burns",
     "arc-mints",
     "stellar-start-ledger",
@@ -1090,15 +1216,7 @@ async function syncCommand(
     throw new CliUsageError("At least one indexer stream must be configured");
   }
 
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
-  const cursorStore = new FileIndexerCursorStore(
-    stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
-  );
-  const inboxStore = new FileEventInboxStore(
-    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
-  );
+  const { store, cursorStore, inboxStore } = openStores(parsed);
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const watch = booleanFlag(parsed, "watch");
   const drainDeadlineMs = integerFlag(
@@ -1190,10 +1308,11 @@ async function serveCommand(
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, [
-    "store-dir",
+    ...STORE_OPTIONS,
     "cursor-dir",
     "inbox-dir",
     "network",
+    "webhook-dir",
     "host",
     "port",
     "token",
@@ -1210,21 +1329,18 @@ async function serveCommand(
     stringFlag(parsed, "health-streams"),
     network,
   );
+  const webhookDir = stringFlag(parsed, "webhook-dir");
+  const webhookDeliveryStore = webhookDir
+    ? new FileWebhookDeliveryStore(webhookDir)
+    : undefined;
   const indexerThresholds = parseIndexerThresholdsFlags(parsed);
 
-  const store = new FileTransferStore(
-    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
-  );
-  const cursorStore = new FileIndexerCursorStore(
-    stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
-  );
-  const inboxStore = new FileEventInboxStore(
-    stringFlag(parsed, "inbox-dir", DEFAULT_INBOX_DIR) as string,
-  );
+  const { store, cursorStore, inboxStore } = openStores(parsed);
   const api = createApiServer({
     store,
     cursorStore,
     inboxStore,
+    webhookDeliveryStore,
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
@@ -1233,6 +1349,86 @@ async function serveCommand(
   });
 
   return await runUntilSignal(api, io, format);
+}
+
+async function webhooksCommand(
+  subcommand: string | undefined,
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<number> {
+  if (subcommand !== "failed") {
+    throw new Error(
+      subcommand
+        ? `Unknown webhooks subcommand: ${subcommand}`
+        : "Missing webhooks subcommand (expected: failed)",
+    );
+  }
+  assertKnownFlags(parsed, ["webhook-dir", "limit", "show", "json"]);
+
+  const store = new FileWebhookDeliveryStore(
+    stringFlag(parsed, "webhook-dir", DEFAULT_WEBHOOK_DIR) as string,
+  );
+  const limit = integerFlag(parsed, "limit");
+  const show = booleanFlag(parsed, "show");
+  const failed = (await store.listFailed(limit)).map(migrateWebhookDelivery);
+
+  if (booleanFlag(parsed, "json")) {
+    write(io, json(failed));
+    return 0;
+  }
+
+  if (failed.length === 0) {
+    write(io, "No failed webhook deliveries.");
+    return 0;
+  }
+
+  write(io, "ID\tENDPOINT\tEVENT\tATTEMPTS\tSTATUS\tERROR\tUPDATED");
+  for (const delivery of failed) {
+    write(
+      io,
+      [
+        delivery.id,
+        delivery.endpointId,
+        delivery.eventId,
+        `${delivery.attempts}/${delivery.maxAttempts}`,
+        delivery.responseStatus !== undefined
+          ? `HTTP ${delivery.responseStatus}`
+          : "error",
+        delivery.lastError ?? "",
+        new Date(delivery.updatedAt).toISOString(),
+      ].join("\t"),
+    );
+
+    if (show) {
+      const history = delivery.attemptLog ?? [];
+      if (history.length === 0) {
+        write(io, "  attempts: (none recorded)");
+      } else {
+        for (const entry of history) {
+          const status =
+            entry.responseStatus !== undefined
+              ? `HTTP ${entry.responseStatus}`
+              : "network-error";
+          const detailParts = [
+            `  attempt #${entry.attempt}`,
+            new Date(entry.startedAt).toISOString(),
+            `${entry.durationMs}ms`,
+            entry.outcome,
+            status,
+          ];
+          if (entry.error) {
+            detailParts.push(`error=${entry.error}`);
+          }
+          if (entry.responseBody) {
+            detailParts.push(`body=${entry.responseBody}`);
+          }
+          write(io, detailParts.join(" | "));
+        }
+      }
+    }
+  }
+
+  return 0;
 }
 
 async function storeMigrateCommand(
@@ -1350,6 +1546,26 @@ async function tokenCommand(
   return CLI_EXIT_CODES.OK;
 }
 
+async function openapiCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, ["server"]);
+  const target = stringFlag(parsed, "server", "api");
+  if (target !== "api" && target !== "store") {
+    throw new Error("--server must be api or store");
+  }
+  const document =
+    target === "api"
+      ? createApiOpenApiDocument()
+      : createStoreOpenApiDocument();
+  write(
+    io,
+    formatOutput("json", document, () => ""),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
 async function runUntilSignal(
   server: {
     listen(): Promise<{ url: string }>;
@@ -1430,6 +1646,13 @@ async function runCli(
       format = outputFormatFlag(parsed);
       return await storeMigrateCommand(parsed, io, format);
     }
+    if (command === "webhooks") {
+      const [subcommand, ...extra] = parsed.positionals;
+      if (extra.length > 0) {
+        throw new Error(`Unexpected argument: ${extra[0]}`);
+      }
+      return await webhooksCommand(subcommand, parsed, io);
+    }
     if (parsed.positionals.length > 0) {
       throw new CliUsageError(`Unexpected argument: ${parsed.positionals[0]}`, {
         argument: parsed.positionals[0],
@@ -1453,6 +1676,8 @@ async function runCli(
         return await serveCommand(parsed, io, format);
       case "store":
         return await storeCommand(parsed, io, format);
+      case "openapi":
+        return await openapiCommand(parsed, io);
       default:
         throw new CliUsageError(`Unknown command: ${command}`, { command });
     }

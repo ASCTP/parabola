@@ -228,6 +228,13 @@ describe("OpenTelemetry metrics adapter", () => {
       route: "/sync/:chain/:kind",
       status: "200",
     });
+    metrics.gauge("parabola_api_sse_connections_active", 2);
+    metrics.counter("parabola_api_sse_connections_total", 1, {
+      outcome: "opened",
+    });
+    metrics.counter("parabola_api_sse_events_sent_total", 1, {
+      event_type: "transfer.minted",
+    });
     metrics.counter("parabola_store_requests_total", undefined, {
       method: "GET",
       route: "/transfers",
@@ -247,6 +254,17 @@ describe("OpenTelemetry metrics adapter", () => {
     });
     metrics.counter("parabola_indexer_cycle_total", 1, { status: "ok" });
     metrics.histogram("parabola_indexer_cycle_duration_ms", 310);
+    metrics.gauge("parabola_indexer_stream_state", 1, {
+      stream: "arc:testnet:burns",
+      state: "connected",
+    });
+    metrics.counter("parabola_indexer_stream_events_total", 1, {
+      stream: "arc:testnet:burns",
+      outcome: "reconciled",
+    });
+    metrics.counter("parabola_indexer_stream_reconnects_total", 1, {
+      stream: "arc:testnet:burns",
+    });
     metrics.gauge("parabola_indexer_stream_breaker_state", 0, {
       task: "arc-burns",
     });
@@ -310,8 +328,20 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.histogram("parabola_webhook_delivery_duration_ms", 95, {
       outcome: "delivered",
     });
+    metrics.histogram("parabola_webhook_attempt_latency_ms", 95, {
+      endpoint_id: "orders",
+      outcome: "delivered",
+    });
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
+    });
+    metrics.gauge("parabola_webhook_in_flight", 2);
+    metrics.gauge("parabola_webhook_queue_depth", 5, {
+      endpoint_id: "orders",
+    });
+    metrics.counter("parabola_webhook_throttled_total", 1, {
+      endpoint_id: "orders",
+      reason: "rate_limit",
     });
     metrics.gauge("parabola_probe_check_ok", 1, {
       check: "store",
@@ -348,18 +378,86 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(13);
+    expect(fake.counterAdds).toHaveLength(18);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
       attributes: { method: "GET", route: "/health", status: "200" },
     });
-    expect(fake.counterAdds[2]).toEqual({
+    expect(fake.counterAdds[4]).toEqual({
       name: "parabola_store_requests_total",
       value: 1,
       attributes: { method: "GET", route: "/transfers", status: "200" },
     });
-    expect(fake.histogramRecords).toHaveLength(6);
+    expect(fake.histogramRecords).toHaveLength(7);
+    expect(fake.collectGauges()).toEqual([
+      {
+        name: "parabola_api_sse_connections_active",
+        value: 2,
+        attributes: undefined,
+      },
+      {
+        name: "parabola_indexer_stream_state",
+        value: 1,
+        attributes: { stream: "arc:testnet:burns", state: "connected" },
+      },
+      {
+        name: "parabola_indexer_stream_breaker_state",
+        value: 0,
+        attributes: { task: "arc-burns" },
+      },
+      {
+        name: "parabola_indexer_stream_consecutive_failures",
+        value: 0,
+        attributes: { task: "arc-burns" },
+      },
+      {
+        name: "parabola_indexer_stream_backoff_ms",
+        value: 0,
+        attributes: { task: "arc-burns" },
+      },
+      {
+        name: "parabola_indexer_head_position",
+        value: 105,
+        attributes: { chain: "arc", kind: "burns", network: "mainnet" },
+      },
+      {
+        name: "parabola_indexer_cursor_position",
+        value: 100,
+        attributes: { chain: "arc", kind: "burns", network: "mainnet" },
+      },
+      {
+        name: "parabola_indexer_lag",
+        value: 5,
+        attributes: { chain: "arc", kind: "burns", network: "mainnet" },
+      },
+      {
+        name: "parabola_indexer_cursor_age_seconds",
+        value: 2,
+        attributes: { chain: "arc", kind: "burns", network: "mainnet" },
+      },
+      {
+        name: "parabola_webhook_in_flight",
+        value: 2,
+        attributes: undefined,
+      },
+      {
+        name: "parabola_webhook_queue_depth",
+        value: 5,
+        attributes: { endpoint_id: "orders" },
+      },
+      {
+        name: "parabola_probe_check_ok",
+        value: 1,
+        attributes: { check: "store", required: "true" },
+      },
+      {
+        name: "parabola_probe_check_duration_ms",
+        value: 4,
+        attributes: { check: "store", required: "true" },
+      },
+    ]);
+    metrics.dispose();
   });
 
   it("bridges gauge calls through observable gauges reporting latest values", () => {

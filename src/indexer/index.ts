@@ -7,9 +7,24 @@ export {
   type ArcSyncOptions,
   type ArcSyncResult,
 } from "./arc-sync.js";
+export {
+  createArcWebSocketTransport,
+  watchArcBurns,
+  watchArcMints,
+  type ArcLogSubscription,
+  type ArcLogSubscriptionParams,
+  type ArcLogSubscriptionTransport,
+  type ArcLogWatcher,
+  type ArcStreamState,
+  type ArcWatchEvent,
+  type ArcWatchMode,
+  type ArcWatchOptions,
+} from "./arc-watch.js";
 export type {
   ArcBurnIndexOptions,
+  ArcLogReader,
   ArcMintIndexOptions,
+  ArcRawLog,
   InboxHookOptions,
   IndexerSummary,
   StellarBurnIndexOptions,
@@ -82,6 +97,20 @@ export {
   type StellarSyncOptions,
   type StellarSyncResult,
 } from "./stellar-sync.js";
+export {
+  DEFAULT_BACKFILL_RPS,
+  DEFAULT_BACKFILL_WINDOW_SIZE,
+  MemoryBackfillProgressStore,
+  backfill,
+  backfillProgressKey,
+  type BackfillKind,
+  type BackfillOptions,
+  type BackfillProgress,
+  type BackfillProgressStore,
+  type BackfillResult,
+  type BackfillWindow,
+  type BackfillWindowCounts,
+} from "./backfill.js";
 export {
   DEFAULT_INDEXER_THRESHOLDS,
   defaultIndexerStreamName,

@@ -363,7 +363,7 @@ await runtime.syncArcBurns({
 });
 ```
 
-`execute()` claims a lease, persists each kernel progress boundary, and replays a completed record for a repeated key. `reconcile()` applies externally observed burn, attestation, or mint evidence without chain I/O. `syncArcBurns()`, `syncArcMints()`, `syncStellarBurns()`, and `syncStellarMints()` advance durable cursors, verify canonical hashes, and scan only the uncovered range.
+`execute()` claims a lease, persists each kernel progress boundary, and replays a completed record for a repeated key. `reconcile()` applies externally observed burn, attestation, or mint evidence without chain I/O. `syncArcBurns()`, `syncArcMints()`, `syncStellarBurns()`, and `syncStellarMints()` advance durable cursors, verify canonical hashes, and scan only the uncovered range. `watchArcBurns()` and `watchArcMints()` subscribe to Arc `DepositForBurn` and `MessageReceived` logs over WebSocket, backfill missed ranges on reconnect with exponential backoff, suppress duplicates, and fall back to range polling on mainnet when no `wsUrl` is supplied. `createIndexerWorker()` also accepts per-stream `"poll" | "stream"` modes (`arc.mode`, `arc.burns`, `arc.mints`, `arc.wsUrl`).
 
 `TransferParams` accepts optional `metadata` and `tags` for the durable runtime. Metadata is limited to 32 entries with keys of 1-64 characters from `A-Za-z0-9._-` and values of up to 256 printable ASCII characters. Tags are limited to 32 unique values of 1-64 characters from `A-Za-z0-9._:/-`. Values that look like private keys or secrets (Stellar secret seeds, PEM private key blocks, secret/token assignments, API keys, JWTs) are rejected with `InvalidTransferMetadataError` before the store is touched. Metadata is stored in the transfer store and sent to webhook receivers, never placed on chain. New records carry `schemaVersion: 2`; legacy plain JSON records are upgraded on read by `migrateTransferRecord()`. `store.list({ metadata, tags, search })` filters records, and `GET /transfers` accepts the same filters as `metadata.<key>=<value>`, repeated `tag=<tag>`, and `q=<search>`. The CLI exposes them as `parabola list --metadata key=value --tag label --search text`, and `--json` output includes metadata and tags.
 
@@ -421,10 +421,18 @@ const api = createApiServer({
 await api.listen();
 ```
 
-`GET /health` is unauthenticated and returns `{ "status": "ok" }`. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
+`GET /health` is unauthenticated and returns `{ "status": "ok" }`. `GET /livez` and `GET /readyz` are unauthenticated probes. `GET /openapi.json` is unauthenticated on both the operations API and the store server, and returns the OpenAPI 3.1.0 description generated from that server's request and response schemas. `GET /metrics` requires `Authorization: Bearer <token>` unless `metricsPublic` is set. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
 
 | Route | Method | Purpose |
 | --- | --- | --- |
+| `/events` | `GET` | Stream live `TransferWebhookEvent` phase updates via Server-Sent Events (`idempotencyKey`, `phase`, `route` filters and `Last-Event-ID` resumption) |
+| `/openapi.json` | `GET` | Read the OpenAPI 3.1.0 description of the HTTP API |
+| `/livez` | `GET` | Event loop liveness probe |
+| `/readyz` | `GET` | Dependency readiness probe (`503` when a required check fails) |
+| `/metrics` | `GET` | Prometheus text exposition |
+| `/inbox` | `GET` | List chain events held for reconciliation (requires an inbox store) |
+| `/inbox/:eventId` | `GET` | Read one held chain event |
+| `/inbox/:eventId/attach` | `POST` | Attach a held chain event to a transfer by `idempotencyKey` (requires bearer token authentication) |
 | `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
@@ -456,6 +464,7 @@ The CLI is published as the `parabola` bin:
 
 ```bash
 parabola list --store-dir .parabola/transfers
+parabola list --store-dir .parabola/transfers --show
 parabola reconcile --key order-123 --mint-tx 0x...
 parabola resolve --from arc --burn-tx 0x...
 parabola simulate --from arc --to stellar --amount 10 --recipient GBZX... --speed fast --source-address 0x...
@@ -463,9 +472,12 @@ parabola sync --arc-start-block 1000000 --arc-confirmations 12
 parabola sync --stellar-start-ledger 500000 --watch --interval 15000
 parabola serve --token "$PARABOLA_API_TOKEN" --port 8787
 parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
+parabola list --store-url "$PARABOLA_STORE_URL" --store-token "$PARABOLA_STORE_TOKEN"
+parabola openapi --server api
+parabola openapi --server store
 ```
 
-Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`.
+Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`. `list`, `reconcile`, `resolve`, `sync`, and `serve` accept `--store-url`/`--store-token` or `PARABOLA_STORE_URL`/`PARABOLA_STORE_TOKEN` to use a remote store server instead of local directories. The Helm chart in [`deploy/helm/parabola`](deploy/helm/parabola/README.md) deploys these roles with file, PostgreSQL, or remote store configuration.
 
 Errors are printed to standard error in the chosen format: `error [<CODE>]: <message>` in `table` mode, and `{"error":{"code":"...","message":"...","context":{...}}}` in `json` (pretty-printed) and `ndjson` (single-line) modes.
 
@@ -528,12 +540,18 @@ Each instrument is created once per metric name with its unit, description, and 
 | --- | --- | --- | --- | --- |
 | `parabola_api_requests_total` | counter | `{request}` | `method`, `route`, `status` | none |
 | `parabola_api_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000` |
+| `parabola_api_sse_connections_active` | gauge | `{connection}` | none | none |
+| `parabola_api_sse_connections_total` | counter | `{connection}` | `outcome` | none |
+| `parabola_api_sse_events_sent_total` | counter | `{event}` | `event_type` | none |
 | `parabola_store_requests_total` | counter | `{request}` | `method`, `route`, `status` | none |
 | `parabola_store_request_duration_ms` | histogram | `ms` | `method`, `route`, `status` | `1, 5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000` |
 | `parabola_indexer_task_total` | counter | `{task}` | `task`, `status` | none |
 | `parabola_indexer_task_duration_ms` | histogram | `ms` | `task` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000` |
 | `parabola_indexer_cycle_total` | counter | `{cycle}` | `status` | none |
 | `parabola_indexer_cycle_duration_ms` | histogram | `ms` | none | `10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 15000, 30000, 60000` |
+| `parabola_indexer_stream_state` | gauge | `1` | `stream`, `state` | none |
+| `parabola_indexer_stream_events_total` | counter | `{event}` | `stream`, `outcome` | none |
+| `parabola_indexer_stream_reconnects_total` | counter | `{reconnect}` | `stream` | none |
 | `parabola_webhook_enqueued_total` | counter | `{delivery}` | `event_type`, `endpoint_id` | none |
 | `parabola_webhook_delivery_attempt_total` | counter | `{attempt}` | `outcome` | none |
 | `parabola_webhook_delivery_total` | counter | `{delivery}` | `outcome` | none |
@@ -606,7 +624,50 @@ app.post("/parabola/events", async (request, response) => {
 
 Delivery is at least once. The dispatcher retries `408`, `429`, and `5xx` responses with exponential backoff, honors `Retry-After`, and stops after `maxAttempts`. Other `4xx` responses are terminal. Use `x-parabola-event-id` with `WebhookReplayGuard` to reject duplicates. `MemoryWebhookDeliveryStore` is for tests and single-process use. `FileWebhookDeliveryStore` coordinates one host. `dispatchDue()` sends one batch of due deliveries, so call it on a timer or from your worker loop. `transferWebhookEvent()` maps a stored transfer record to `transfer.updated`, `transfer.minted`, `transfer.pending`, `transfer.recoverable`, or `transfer.failed`.
 
-**Payload change:** the `data` object of each transfer webhook event is the stored record, and now includes `schemaVersion`, `metadata`, and `tags` when present. `metadata` and `tags` are stored in the transfer store and sent to webhook receivers, never placed on chain. Receivers that validate a strict payload shape must accept these additive fields.
+**Payload change:** the `data` object of each transfer webhook event is the stored record, and now includes `schemaVersion`, `metadata`, and `tags` when present. `metadata` and `tags` are stored in the transfer store and sent to webhook receivers, never placed on chain. Receivers that validate a strict payload shape must accept these additive fields. Transfer webhook events also carry a `traceContext` object (`traceId`, `spanId`, `traceFlags`, and `traceState` when set) at `event.traceContext` and inside `data`, so receivers can join their own telemetry to the transfer trace. It is omitted when the record has no trace.
+
+Endpoints default to the built-in `http` transport (`HttpWebhookTransport`), and `WebhookDispatcher` accepts custom `WebhookTransport` implementations by name (matching the `send(message)` contract used by `SqsWebhookTransport`) so signed events can be delivered to queues or streams with the same retry, dead-letter, and replay lifecycle:
+
+```typescript
+import {
+  WebhookConfigurationError,
+  WebhookDispatcher,
+  type WebhookTransport,
+} from "@asctp/parabola/webhooks";
+
+const queueTransport: WebhookTransport = {
+  name: "queue",
+  validateDestination(destination, endpointId) {
+    if (!destination.startsWith("queue://")) {
+      throw new WebhookConfigurationError(
+        "Queue endpoints must use queue://<topic>",
+        endpointId,
+      );
+    }
+  },
+  async send({ endpoint, headers, payload }) {
+    await broker.publish(
+      endpoint.url.slice("queue://".length),
+      payload,
+      headers,
+    );
+    return { ok: true };
+  },
+};
+
+const queueDispatcher = new WebhookDispatcher({
+  endpoints: [
+    {
+      id: "orders-stream",
+      url: "queue://orders",
+      secret: process.env.PARABOLA_WEBHOOK_SECRET!,
+      transport: "queue",
+    },
+  ],
+  store,
+  transports: { queue: queueTransport },
+});
+```
 
 Endpoints are read from the store on each enqueue and delivery, so a change applies without rebuilding the dispatcher. `WebhookEndpointManager` validates URLs and secrets, rejects duplicate ids, and reports missing endpoints. `listFailed()` returns terminal deliveries, and `redeliver(id)` resets a failed delivery to pending with a fresh attempt budget:
 
@@ -617,6 +678,26 @@ if (failed[0]) {
   await dispatcher.dispatchDue();
 }
 ```
+
+### Rotating a signing secret
+
+`rotate(endpointId, { overlapMs })` replaces an endpoint's secret without a window where deliveries fail. The new secret becomes active and signs every delivery; the one it replaces becomes retiring and keeps signing alongside it for `overlapMs`, after which it is dropped. Pass `secret` and `id` to choose them, or let the manager generate both. `expireSecrets()` removes retiring secrets whose overlap has ended from storage.
+
+```typescript
+const manager = new WebhookEndpointManager(endpointStore);
+const endpoint = await manager.rotate("orders", { overlapMs: 24 * 60 * 60_000 });
+// hand endpoint.secret to the receiver; until the overlap ends both secrets verify
+```
+
+During an overlap the header carries one signature per secret. It extends the format above, so a receiver that reads only `t` and `v1` keeps verifying against the newest active secret:
+
+```
+t=<unix-seconds>,v1=<hex>,kid=<active-id>,v1.<retiring-id>=<hex>
+```
+
+`v1` is always the newest active secret's signature and `kid` names it; each `v1.<id>` is a retiring secret's. A receiver changing secrets can pass every secret it holds, with or without ids: `verifyWebhookSignature({ secret: [newSecret, oldSecret], header, body })` accepts the request if any signature matches a secret, comparing a signature only with the secret of the same id when the receiver gave one.
+
+Each endpoint now keeps its secrets in `secrets` (an id, the value, a creation time and a state of `active` or `retiring`), and `secret` stays as a read alias for the newest active one. Endpoints stored with only `secret` keep working unchanged: they sign with that secret under the id `legacy`, and the first `rotate` writes them in the new shape. `migrateWebhookEndpoint()` does the same conversion for your own storage.
 
 ## Provider conformance
 
@@ -689,6 +770,9 @@ Parabola's contract addresses, RPC URLs, and Iris endpoints are baked in for bot
 | `ARC_PRIVATE_KEY` | EVM private key for an Arc account funded with USDC and gas. On testnet, fund via [faucet.circle.com](https://faucet.circle.com) |
 | `STELLAR_SECRET_KEY` | Stellar secret key (`S...`) funded with USDC and XLM. On testnet, fund via [faucet.circle.com](https://faucet.circle.com) |
 | `STELLAR_RPC_URL` | Optional Soroban RPC override, passed through as `options.stellarRpcUrl` |
+| `PARABOLA_API_TOKEN` | Optional bearer token for `parabola serve` |
+| `PARABOLA_STORE_URL` | Remote store server URL for CLI client commands; when set, they use remote stores instead of `--store-dir`/`--cursor-dir` |
+| `PARABOLA_STORE_TOKEN` | Store server bearer token for `parabola store` and for remote store clients |
 
 Network configuration used internally:
 
@@ -717,9 +801,11 @@ This section collects what an integrator needs to know before running Parabola i
 
 - **The file stores coordinate one host.** `FileTransferStore` and `FileIndexerCursorStore` suit a single machine. For several hosts, run `createStoreServer()` and point workers at it with `RemoteTransferStore` and `RemoteIndexerCursorStore`. The server is the lease authority for its store, so run one server per store.
 - **The HTTP API and store server are operator surfaces.** They have optional bearer-token authentication. Per-route authorization, rate limiting, and TLS termination belong to your ingress and identity layer, so place them behind it before exposing them beyond a trusted network.
+- **Kubernetes deployments can use the Helm chart.** [`deploy/helm/parabola`](deploy/helm/parabola/README.md) renders the API, indexer worker, and store server with services, optional ingresses, probes, pod disruption budgets, a service account, and exactly one of file, PostgreSQL, or remote store modes. Secret values are never accepted inline in values; tokens and database URLs come from existing Kubernetes Secrets by name.
 - **Webhook delivery is at least once.** The dispatcher retries transient failures, so a receiver can see the same event more than once and must verify the signature and deduplicate on the event id. `FileWebhookEndpointStore` and `FileWebhookDeliveryStore` coordinate one host, so use shared stores when several dispatchers run. Failed deliveries are inspected and replayed with `WebhookEndpointManager`, `listFailed()`, and `redeliver()` from your own operator path.
 - **Metrics and logging connect to your own stack.** `SettlementMetrics` and `SettlementLogger` are contracts. `MemoryMetrics`, `MemoryLogger`, and `JsonLogger` cover tests and structured stdout, and your Prometheus, OpenTelemetry, or log pipeline plugs in through the same contracts.
 - **The npm package contains `dist/`, this README, and the license.** [INTEGRATION.md](https://github.com/ASCTP/parabola/blob/main/INTEGRATION.md) and [ARCHITECTURE.md](https://github.com/ASCTP/parabola/blob/main/ARCHITECTURE.md) are in the repository.
+- **AWS deployments have a Terraform module.** [terraform/README.md](terraform/README.md) documents the ECS Fargate, RDS PostgreSQL, load balancer, security group, secret, and logging module, with minimal and high availability examples, cost drivers, and a testnet apply procedure.
 
 ## References
 
@@ -730,6 +816,8 @@ This section collects what an integrator needs to know before running Parabola i
 - [ARCHITECTURE.md](ARCHITECTURE.md) and [docs/adr](docs/adr): the kernel and provider boundary, the durable operation surface, the provider conformance decision, the webhook delivery and endpoint management decisions, and the remote store and lease server decision.
 
 ## Development
+
+Bundle-size budgets and the browser-entry audit are documented in [docs/bundle-sizes.md](docs/bundle-sizes.md) and enforced by `pnpm check:bundles` in CI.
 
 ```bash
 pnpm install

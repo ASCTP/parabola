@@ -2,13 +2,16 @@ name: Terraform
 
 on:
   pull_request:
+    branches: [main]
     paths:
       - "infra/terraform/**"
+      - "terraform/**"
       - ".github/workflows/terraform.yml"
   push:
     branches: [main]
     paths:
       - "infra/terraform/**"
+      - "terraform/**"
       - ".github/workflows/terraform.yml"
 
 permissions:
@@ -59,3 +62,54 @@ jobs:
           terraform init -backend=false -input=false
           terraform validate
           terraform test
+
+  terraform:
+    name: Format, lint, validate, and mock plan
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: terraform
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "1.9.8"
+          terraform_wrapper: false
+
+      - name: Check formatting
+        run: terraform fmt -check -recursive
+
+      - uses: terraform-linters/setup-tflint@v4
+        with:
+          tflint_version: v0.53.0
+
+      - name: Initialize TFLint plugins
+        run: tflint --init
+
+      - name: Lint Terraform
+        working-directory: terraform
+        run: tflint --recursive --config "$PWD/.tflint.hcl"
+
+      - name: Initialize and validate module
+        working-directory: terraform/modules/parabola-aws
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - name: Run mocked-provider plan tests
+        working-directory: terraform/modules/parabola-aws
+        run: terraform test
+
+      - name: Initialize and validate minimal example
+        working-directory: terraform/examples/minimal
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
+
+      - name: Initialize and validate high availability example
+        working-directory: terraform/examples/high-availability
+        run: |
+          terraform init -backend=false -input=false
+          terraform validate
