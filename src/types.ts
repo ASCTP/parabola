@@ -213,6 +213,11 @@ export interface CompleteMintOptions {
   maxStellarFee?: number;
   /** Overrides the Arc RPC URL. No effect on Stellar. */
   arcRpcUrl?: string;
+  /**
+   * When true, completeMint() returns a successful result instead of throwing
+   * AlreadyMintedError if the destination chain has already consumed the message nonce.
+   */
+  treatAlreadyMintedAsSuccess?: boolean;
 }
 
 /**
@@ -240,11 +245,18 @@ interface CompleteMintParamsBase {
   stellarRpcUrl?: string;
   /** Overrides the Arc RPC URL. No effect on Stellar. */
   arcRpcUrl?: string;
+  /**
+   * When true, completeMint() returns a successful result instead of throwing
+   * AlreadyMintedError if the destination chain has already consumed the message nonce.
+   */
+  treatAlreadyMintedAsSuccess?: boolean;
 }
 
 export interface CompleteMintResult {
   mintTxHash: string;
   attestationHash: string;
+  /** True when the preflight check found the message nonce already consumed on-chain. */
+  alreadyMinted?: boolean;
 }
 
 export interface ResolveBurnParams {

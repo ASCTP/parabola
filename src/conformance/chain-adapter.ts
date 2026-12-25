@@ -192,6 +192,7 @@ export interface ChainAdapterProbeResult {
   burn: BurnReceipt;
   mint: MintReceipt;
   recipientCheck: "passed" | "skipped";
+  mintStatusCheck?: "passed" | "skipped";
 }
 
 export async function probeChainAdapter<
@@ -257,6 +258,9 @@ export async function probeChainAdapter<
   );
   assertReceiptHash("mint", "mint", mint, options.validators);
 
+  if (options.mintStatusProbe !== undefined) {
+    return { burn, mint, recipientCheck, mintStatusCheck };
+  }
   return { burn, mint, recipientCheck };
 }
 

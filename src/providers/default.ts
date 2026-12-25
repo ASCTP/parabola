@@ -14,6 +14,8 @@ import {
   mintAndForwardOnStellar,
 } from "../chains/stellar.js";
 import { ARC_DOMAIN, STELLAR_DOMAIN, stellarConfig } from "../constants.js";
+import { findArcMintTxHashByNonce } from "../indexer/arc-mints.js";
+import { findStellarMintTxHashByNonce } from "../indexer/stellar-mints.js";
 import {
   fetchFastTransferFeeBps,
   getAttestation,

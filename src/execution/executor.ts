@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { TransferError } from "../errors.js";
+import { AlreadyMintedError, TransferError } from "../errors.js";
 import type {
   SettlementKernel,
   TransferProgress,
@@ -242,6 +242,37 @@ async function persistFailure(
       { cause: err },
     );
   }
+}
+
+async function reconcileAlreadyMinted(
+  store: TransferStore,
+  record: TransferRecord,
+  err: AlreadyMintedError,
+): Promise<ExecuteTransferOutcome> {
+  reconcileRecord(record, {
+    burnTxHash: err.burnTxHash,
+    attestationHash: err.attestationHash,
+    mintTxHash: err.mintTxHash,
+    alreadyMinted: true,
+  });
+  const result = resultFromRecord(record);
+  if (!result) {
+    throw new Error(
+      `Failed to derive result for already-minted transfer ${record.idempotencyKey}`,
+    );
+  }
+  record.result = result;
+  try {
+    await store.put(record);
+  } catch (putErr) {
+    throw new TransferPersistenceError(
+      "Failed to persist reconciled already-minted transfer state",
+      record,
+      result,
+      { cause: putErr },
+    );
+  }
+  return { record, result };
 }
 
 async function resumeTransfer(
