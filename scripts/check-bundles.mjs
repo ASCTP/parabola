@@ -29,6 +29,7 @@ const entrypoints = [
     source: "src/observability.ts",
     subpath: "./observability",
   },
+  { name: "otel", source: "src/otel.ts", subpath: "./otel" },
   {
     name: "conformance",
     source: "src/conformance/index.ts",
@@ -40,6 +41,7 @@ const entrypoints = [
     subpath: "./providers",
   },
   { name: "webhooks", source: "src/webhooks/index.ts", subpath: "./webhooks" },
+  { name: "redis", source: "src/redis/index.ts", subpath: "./redis" },
   { name: "cli", source: "src/cli-entry.ts", subpath: "bin.parabola" },
 ];
 

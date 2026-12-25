@@ -14,6 +14,7 @@ export class TransferError extends Error {
    * treat the transfer as lost. Undefined for failures with no more specific classification.
    */
   readonly code?: TransferErrorCode;
+  readonly retryable: boolean;
 
   constructor(
     message: string,
@@ -26,10 +27,11 @@ export class TransferError extends Error {
     this.burnTxHash = burnTxHash;
     this.attestationHash = attestationHash;
     this.code = code;
+    this.retryable = code === "ATTESTATION_NOT_READY";
   }
 }
 
-export type TransferErrorCode = "ATTESTATION_NOT_READY";
+export type TransferErrorCode = "ATTESTATION_NOT_READY" | "TRANSFER_FAILED";
 
 /**
  * Thrown when a burn has been confirmed on the source chain but Circle has not attested it
@@ -42,6 +44,8 @@ export type TransferErrorCode = "ATTESTATION_NOT_READY";
  * Carries burnTxHash so the caller can retry with completeMint() after a delay.
  */
 export class AttestationNotReadyError extends Error {
+  readonly code = "ATTESTATION_NOT_READY" as const;
+  readonly retryable = true as const;
   readonly burnTxHash: string;
 
   constructor(message: string, burnTxHash: string) {
@@ -57,6 +61,8 @@ export class AttestationNotReadyError extends Error {
  * being slow, and the caller only learns something is wrong when the poll window expires.
  */
 export class IrisRequestError extends Error {
+  readonly code = "IRIS_REQUEST_FAILED" as const;
+  readonly retryable: boolean;
   /** HTTP status, or undefined when the request failed before a response arrived. */
   readonly status?: number;
 
@@ -64,6 +70,7 @@ export class IrisRequestError extends Error {
     super(message);
     this.name = "IrisRequestError";
     this.status = status;
+    this.retryable = status === undefined || status >= 500 || status === 429;
   }
 }
 
@@ -76,6 +83,8 @@ export class IrisRequestError extends Error {
  * rather than the hash being silently discarded along with the thrown error.
  */
 export class SubmissionTimeoutError extends Error {
+  readonly code = "SUBMISSION_TIMEOUT" as const;
+  readonly retryable = true as const;
   readonly hash: string;
 
   constructor(message: string, hash: string) {
@@ -85,30 +94,133 @@ export class SubmissionTimeoutError extends Error {
   }
 }
 
-/**
- * Thrown when a preflight check detects that a CCTP burn message's nonce has already
- * been consumed on the destination chain. Avoids submitting a duplicate receiveMessage
- * or mint_and_forward transaction that CCTP would reject on-chain at the caller's gas
- * expense.
- *
- * Carries `burnTxHash`, and when it can be located through destination-chain logs or
- * events, `mintTxHash` and `attestationHash`.
- */
-export class AlreadyMintedError extends Error {
-  readonly burnTxHash: string;
-  readonly mintTxHash?: string;
-  readonly attestationHash?: string;
+export interface ParabolaErrorMetadata {
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly description: string;
+}
 
-  constructor(
-    message: string,
-    burnTxHash: string,
-    mintTxHash?: string,
-    attestationHash?: string,
-  ) {
-    super(message);
-    this.name = "AlreadyMintedError";
-    this.burnTxHash = burnTxHash;
-    this.mintTxHash = mintTxHash;
-    this.attestationHash = attestationHash;
+export const PARABOLA_ERROR_CODES = {
+  TRANSFER_FAILED: {
+    code: "TRANSFER_FAILED",
+    retryable: false,
+    description: "Transfer failed after burn submission",
+  },
+  ATTESTATION_NOT_READY: {
+    code: "ATTESTATION_NOT_READY",
+    retryable: true,
+    description: "Circle Iris has not attested the burn yet",
+  },
+  IRIS_REQUEST_FAILED: {
+    code: "IRIS_REQUEST_FAILED",
+    retryable: true,
+    description: "Circle Iris HTTP request failed",
+  },
+  SUBMISSION_TIMEOUT: {
+    code: "SUBMISSION_TIMEOUT",
+    retryable: true,
+    description: "Transaction broadcast timed out waiting for confirmation",
+  },
+  INVALID_STATE_TRANSITION: {
+    code: "INVALID_STATE_TRANSITION",
+    retryable: false,
+    description: "Illegal transfer state machine transition",
+  },
+  TRANSFER_PROGRESS_ERROR: {
+    code: "TRANSFER_PROGRESS_ERROR",
+    retryable: false,
+    description: "Progress callback or kernel step failed",
+  },
+  INVALID_IDEMPOTENCY_KEY: {
+    code: "INVALID_IDEMPOTENCY_KEY",
+    retryable: false,
+    description: "Idempotency key is empty or invalid",
+  },
+  TRANSFER_CONFLICT: {
+    code: "TRANSFER_CONFLICT",
+    retryable: false,
+    description: "Transfer record conflicts with existing state or parameters",
+  },
+  TRANSFER_NOT_FOUND: {
+    code: "TRANSFER_NOT_FOUND",
+    retryable: false,
+    description: "Transfer record was not found",
+  },
+  TRANSFER_EVIDENCE_CONFLICT: {
+    code: "TRANSFER_EVIDENCE_CONFLICT",
+    retryable: false,
+    description: "Reconciliation evidence conflicts with recorded hashes",
+  },
+  TRANSFER_LEASE_LOST: {
+    code: "TRANSFER_LEASE_LOST",
+    retryable: true,
+    description: "Worker lost its execution lease before completing",
+  },
+  TRANSFER_PERSISTENCE_FAILED: {
+    code: "TRANSFER_PERSISTENCE_FAILED",
+    retryable: true,
+    description: "Persisting a transfer record to the store failed",
+  },
+  REMOTE_STORE_ERROR: {
+    code: "REMOTE_STORE_ERROR",
+    retryable: true,
+    description: "Remote transfer/cursor store HTTP request failed",
+  },
+} as const satisfies Record<string, ParabolaErrorMetadata>;
+
+const CLASS_NAME_TO_METADATA: Record<
+  string,
+  { code: string; retryable: boolean }
+> = {
+  TransferError: PARABOLA_ERROR_CODES.TRANSFER_FAILED,
+  InvalidStateTransitionError: PARABOLA_ERROR_CODES.INVALID_STATE_TRANSITION,
+  TransferProgressError: PARABOLA_ERROR_CODES.TRANSFER_PROGRESS_ERROR,
+  InvalidIdempotencyKeyError: PARABOLA_ERROR_CODES.INVALID_IDEMPOTENCY_KEY,
+  TransferConflictError: PARABOLA_ERROR_CODES.TRANSFER_CONFLICT,
+  TransferNotFoundError: PARABOLA_ERROR_CODES.TRANSFER_NOT_FOUND,
+  TransferEvidenceError: PARABOLA_ERROR_CODES.TRANSFER_EVIDENCE_CONFLICT,
+  TransferLeaseLostError: PARABOLA_ERROR_CODES.TRANSFER_LEASE_LOST,
+  TransferPersistenceError: PARABOLA_ERROR_CODES.TRANSFER_PERSISTENCE_FAILED,
+  RemoteStoreError: PARABOLA_ERROR_CODES.REMOTE_STORE_ERROR,
+};
+
+/**
+ * Extract the machine-readable Parabola error code from any thrown value,
+ * or `undefined` if the value is not a classified Parabola error.
+ */
+export function errorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) {
+    return undefined;
   }
+  const candidate = error as { code?: unknown; name?: unknown };
+  if (typeof candidate.code === "string" && candidate.code.length > 0) {
+    return candidate.code;
+  }
+  if (
+    typeof candidate.name === "string" &&
+    candidate.name in CLASS_NAME_TO_METADATA
+  ) {
+    return CLASS_NAME_TO_METADATA[candidate.name]?.code;
+  }
+  return undefined;
+}
+
+/**
+ * Determine whether a thrown error represents a retryable condition.
+ */
+export function isRetryable(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const candidate = error as { retryable?: unknown; name?: unknown };
+  if (typeof candidate.retryable === "boolean") {
+    return candidate.retryable;
+  }
+  if (
+    typeof candidate.name === "string" &&
+    candidate.name in CLASS_NAME_TO_METADATA
+  ) {
+    return CLASS_NAME_TO_METADATA[candidate.name]?.retryable ?? false;
+  }
+  return false;
 }

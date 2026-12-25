@@ -45,20 +45,30 @@ This rule is what makes the kernel testable with fake providers and lets the exe
 ## Transfer state machine
 
 - planned -> burning on BURN_STARTED.
+- planned -> burned on BURN_CONFIRMED, when the reconciler observes a burn.
+- planned -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - planned -> failed on BURN_FAILED.
 - burning -> burned on BURN_CONFIRMED.
+- burning -> recoverable on RECOVERY_REQUIRED, when a burn submission times out after a burn hash is known.
+- burning -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - burning -> failed on BURN_FAILED.
 - burned -> attesting on ATTESTATION_STARTED.
 - burned -> recoverable on RECOVERY_REQUIRED.
+- burned -> minted on MINT_CONFIRMED, when the reconciler or a mint indexer observes a mint.
 - attesting -> attested on ATTESTATION_READY.
 - attesting -> recoverable on RECOVERY_REQUIRED.
+- attesting -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - attested -> minting on MINT_STARTED.
 - attested -> pending on DEFERRED.
 - attested -> recoverable on RECOVERY_REQUIRED.
+- attested -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 - minting -> minted on MINT_CONFIRMED.
 - minting -> recoverable on RECOVERY_REQUIRED.
+- pending -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
+- recoverable -> attesting on ATTESTATION_STARTED, when a resume re-attests the burn.
+- recoverable -> minted on MINT_CONFIRMED, when the reconciler observes a mint.
 
-`minted`, `pending`, `recoverable`, and `failed` are terminal. An invalid transition throws `InvalidStateTransitionError` with the phase and event.
+`minted` and `failed` are terminal. `pending` and `recoverable` accept only the edges listed above, which the reconciler and the resume path use. An invalid transition throws `InvalidStateTransitionError` with the phase and event.
 
 `recoverable` means the source-chain burn exists but the transfer did not finish. The executor persists this phase and the recovery hashes.
 
@@ -80,7 +90,7 @@ The file store serializes claim operations with a short-lived lock directory and
 
 A record left in `burning` without a burn hash is indeterminate because the burn may have landed. A record left in `minting` is indeterminate because the mint may have landed. Neither is resumed automatically.
 
-`reconcileTransfer` applies externally observed evidence to those records under the same lease discipline as the executor. Burn evidence promotes `planned` or `burning` to `burned`. Mint evidence promotes any non-terminal, non-failed record that has a burn hash to `minted` and reconstructs the result. Evidence that contradicts a stored hash raises `TransferEvidenceError`, and `failed` records remain terminal. The reconciler does not scan chains or read Iris.
+`reconcileTransfer` applies externally observed evidence to those records under the same lease discipline as the executor. Burn evidence promotes `planned` or `burning` to `burned`. Mint evidence promotes any record that has a burn hash to `minted` and reconstructs the result, except `failed` records, which remain terminal. Evidence that contradicts a stored hash raises `TransferEvidenceError`, and `failed` records remain terminal. The reconciler does not scan chains or read Iris.
 
 ## Chain event indexing
 
@@ -110,7 +120,7 @@ The runtime is exported from `@asctp/parabola/runtime`. The execution and indexe
 
 `createIndexerWorker` drives the sync wrappers and optional per-stream Arc log watchers. It requires at least one configured Arc or Stellar stream, runs each polling stream independently with `Promise.allSettled`, and reports a cycle result with per-task success or failure. A failure in one stream does not stop the others. Arc streams configured with `"stream"` mode run through `watchArcBurns` / `watchArcMints` when a WebSocket URL (or custom transport) is available and fall back to range polling otherwise. `start()` loops until `stop()` or the caller's abort signal fires. The worker emits task, cycle, and stream metrics when a `SettlementMetrics` implementation is supplied.
 
-`createApiServer` exposes the runtime over HTTP. It uses Node's `http` module, bearer token authentication (`token` or `tokens`) when configured, JSON request bodies, and a shared error mapping. `/health` is public. Transfer reads, live Server-Sent Events streaming (`/events` with filtering, `Last-Event-ID` replay, keepalives, idle timeout, and per-token connection limits), the OpenAPI 3.1 document (`/openapi.json`), evidence reconciliation, range indexing, and cursor sync require a token. Request bodies are bounded, `bigint` values are serialized as strings, and every completed request emits metrics and an optional `onRequest` event. The API serves operators and belongs behind your ingress. See the README under Operational notes.
+`createApiServer` exposes the runtime over HTTP. It uses Node's `http` module, bearer token authentication (`token` or `tokens`) when configured, JSON request bodies, and a shared error mapping. `/health`, `/livez`, `/readyz`, and the OpenAPI 3.1 document (`/openapi.json`) are public. Transfer reads, live Server-Sent Events streaming (`/events` with filtering, `Last-Event-ID` replay, keepalives, idle timeout, and per-token connection limits), evidence reconciliation, range indexing, and cursor sync require a token. Request bodies are bounded, `bigint` values are serialized as strings, and every completed request emits metrics and an optional `onRequest` event. The API serves operators and belongs behind your ingress. See the README under Operational notes.
 
 The CLI wraps the runtime and worker with file-backed stores. `list`, `reconcile`, and `resolve` are one-shot commands. `sync` runs one cycle or watches on an interval (with optional `--arc-mode stream` and `--arc-ws-url`). `serve` starts the HTTP API and shuts down cleanly on `SIGINT` or `SIGTERM`. `--json` makes every command machine-readable.
 
