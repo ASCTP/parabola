@@ -53,10 +53,19 @@ export interface TransferOptionsBase {
    */
   stellarRpcUrl?: string;
   /**
+   * Maximum total Stellar fee in stroops tolerated after adding resource and inclusion fee headroom.
+   */
+  maxStellarFee?: number;
+  /**
    * Overrides the Arc RPC URL. Only used for reading receipts; the signer's own
    * client broadcasts. No effect on Stellar.
    */
   arcRpcUrl?: string;
+  /**
+   * Controls EIP-5792 atomic approve+burn batching on Arc smart-account signers.
+   * Default: "auto" (uses atomic batching when supported, falls back to two transactions).
+   */
+  batching?: "auto" | "off";
   /**
    * Optional destination-chain address permitted to submit the mint.
    * When omitted, CCTP sets destinationCaller to zero (any relayer may mint).
@@ -198,6 +207,10 @@ export interface CompleteMintOptions {
    * rate-limited; supply your own provider for real usage. No effect on Arc.
    */
   stellarRpcUrl?: string;
+  /**
+   * Maximum total Stellar fee in stroops tolerated after adding resource and inclusion fee headroom.
+   */
+  maxStellarFee?: number;
   /** Overrides the Arc RPC URL. No effect on Stellar. */
   arcRpcUrl?: string;
   /**
