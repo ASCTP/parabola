@@ -1,4 +1,8 @@
-export { defaultSettlementDependencies } from "./default.js";
+export {
+  createDefaultSettlementDependencies,
+  defaultSettlementDependencies,
+  type DefaultSettlementDependenciesOptions,
+} from "./default.js";
 export {
   ChainAdapterRegistry,
   ProviderRegistryError,
