@@ -90,6 +90,8 @@ export interface AttestationReadRequest {
 export interface AttestationPollRequest extends AttestationReadRequest {
   pollInterval?: number;
   pollTimeout?: number;
+  /** Stops polling between requests. A request already sent is allowed to finish. */
+  signal?: AbortSignal;
 }
 
 export interface AttestationReachabilityRequest {
@@ -138,6 +140,8 @@ export type TransferProgressHandler = (
 
 export interface TransferRunOptions {
   onProgress?: TransferProgressHandler;
+  /** Checked between phases. Takes precedence over `options.signal` on the params. */
+  signal?: AbortSignal;
   traceContext?: TraceContext;
   idempotencyKey?: string;
 }

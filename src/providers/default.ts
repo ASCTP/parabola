@@ -236,6 +236,7 @@ function createIrisAttestationAdapter(
         useSandbox: useSandbox(request.network),
         pollInterval: request.pollInterval,
         pollTimeout: request.pollTimeout,
+        signal: request.signal,
         ...(tracer
           ? {
               tracer,
