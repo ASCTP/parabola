@@ -11,9 +11,6 @@ import os from "node:os";
 import { dirname, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { fileURLToPath } from "node:url";
-import { createApiServer, createStoreServer } from "../dist/api.js";
-import { MemoryTransferStore } from "../dist/execution/index.js";
-import { MemoryIndexerCursorStore } from "../dist/indexer/index.js";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = join(__dirname, "..");
@@ -155,6 +152,9 @@ function runK6Scenarios({ apiUrl, apiToken, storeUrl, storeToken, seedCount }) {
 }
 
 async function main() {
+  const { createApiServer, createStoreServer } = await import("../dist/api.js");
+  const { MemoryTransferStore } = await import("../dist/execution/index.js");
+  const { MemoryIndexerCursorStore } = await import("../dist/indexer/index.js");
   const argv = process.argv.slice(2);
   const forceBuiltin = argv.includes("--builtin");
   const outIdx = argv.indexOf("--out");
