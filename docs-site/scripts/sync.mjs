@@ -4,6 +4,7 @@
 // is committed. It splits the README into task-sized pages, copies the other documents,
 // and rewrites links so they point at published pages or at the GitHub repository.
 
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -78,6 +79,7 @@ const publishedFiles = new Map(
   ["ARCHITECTURE.md", "/concepts/architecture"],
   ["COMPATIBILITY.md", "/reference/compatibility"],
   ["CHANGELOG.md", "/reference/changelog"],
+  ["src/cli-commands.ts", "/reference/cli"],
   ["docs/adr", "/reference/adr/"],
   ...adrFiles.map((name) => [`docs/adr/${name}`, `/reference/adr/${name.replace(/\.md$/, "")}`]),
 ].filter(([file]) => has(file)),
@@ -193,4 +195,11 @@ if (adrEntries.length > 0) write(
 );
 
 writeFileSync(join(site, "adr-entries.json"), JSON.stringify(adrEntries, null, 2));
+
+// The CLI reference comes from the command definitions the CLI itself parses with.
+if (has("scripts/cli-reference.mjs")) {
+  execFileSync(process.execPath, [join(root, "scripts", "cli-reference.mjs"), join(site, "reference", "cli.md")], {
+    stdio: "inherit",
+  });
+}
 console.log(`Synced ${guidePages} guide pages, ${documents.filter(([file]) => has(file)).length} documents, ${adrEntries.length} ADRs.`);
