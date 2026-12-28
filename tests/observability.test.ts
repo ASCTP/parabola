@@ -335,6 +335,11 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
+    metrics.counter("parabola_policy_decisions_total", 1, {
+      policy: "treasury",
+      decision: "denied",
+      rule: "daily-cap",
+    });
     metrics.counter("parabola_transfer_protocol_fees_total", 0.01, {
       chain: "arc",
     });
@@ -393,7 +398,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(22);
+    expect(fake.counterAdds).toHaveLength(23);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,

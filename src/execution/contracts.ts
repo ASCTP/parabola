@@ -1,3 +1,4 @@
+import type { TransferPolicyDecision } from "./policy.js";
 import type { TransferCosts } from "../costs.js";
 import type { TransferPhase } from "../kernel/state.js";
 import type { TraceContext } from "../observability.js";
@@ -77,6 +78,8 @@ export interface TransferRecord {
   metadata?: TransferMetadata;
   /** Caller tags. Stored and filtered in the transfer store, never placed on chain. */
   tags?: string[];
+  /** The transfer policy's decision, when the execution ran under one. */
+  policyDecision?: TransferPolicyDecision;
   timeline?: TransferTimelineEntry[];
   timelineTruncated?: boolean;
   timelineOmittedCount?: number;
