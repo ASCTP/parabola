@@ -141,51 +141,6 @@ function timeseriesPanel(
 export const PARABOLA_GRAFANA_DASHBOARDS: readonly GrafanaDashboardArtifact[] =
   [
     {
-      filename: "parabola-transfers.json",
-      dashboard: {
-        uid: "parabola-transfers",
-        title: "Parabola — Transfers & Settlement SLOs",
-        description:
-          "Transfer duration percentiles (p50, p95, p99) by speed tier.",
-        tags: ["parabola", "transfers", "cctp", "observability"],
-        timezone: "utc",
-        schemaVersion: 39,
-        version: 1,
-        refresh: "30s",
-        editable: true,
-        time: {
-          from: "now-1h",
-          to: "now",
-        },
-        panels: [
-          timeseriesPanel(
-            1,
-            "Transfer Duration Percentiles by Speed",
-            "p50, p95, and p99 end-to-end transfer duration grouped by speed tier.",
-            { h: 8, w: 24, x: 0, y: 0 },
-            [
-              {
-                refId: "A",
-                expr: "histogram_quantile(0.50, sum by (le, speed) (rate(parabola_transfer_duration_ms_bucket[5m])))",
-                legendFormat: "p50 ({{speed}})",
-              },
-              {
-                refId: "B",
-                expr: "histogram_quantile(0.95, sum by (le, speed) (rate(parabola_transfer_duration_ms_bucket[5m])))",
-                legendFormat: "p95 ({{speed}})",
-              },
-              {
-                refId: "C",
-                expr: "histogram_quantile(0.99, sum by (le, speed) (rate(parabola_transfer_duration_ms_bucket[5m])))",
-                legendFormat: "p99 ({{speed}})",
-              },
-            ],
-            "ms",
-          ),
-        ],
-      },
-    },
-    {
       filename: "parabola-operations.json",
       dashboard: {
         uid: "parabola-operations",

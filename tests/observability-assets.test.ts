@@ -78,10 +78,7 @@ describe("observability dashboards and alert rules", () => {
 
   it("includes all required Grafana dashboards and panels", () => {
     const filenames = PARABOLA_GRAFANA_DASHBOARDS.map((d) => d.filename);
-    expect(filenames).toEqual([
-      "parabola-transfers.json",
-      "parabola-operations.json",
-    ]);
+    expect(filenames).toEqual(["parabola-operations.json"]);
 
     for (const artifact of PARABOLA_GRAFANA_DASHBOARDS) {
       const { dashboard } = artifact;
