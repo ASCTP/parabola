@@ -10,10 +10,14 @@ export {
   type TransferRecord,
   type TransferRecordChange,
   type TransferStore,
+  type TransferTimelineEntry,
+  type TransferTimelineEvidence,
+  type TransferTimelineSource,
 } from "./contracts.js";
 export {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
+  PolicyDeniedError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,
@@ -45,6 +49,36 @@ export {
   TransferAwaitingApprovalError,
 } from "./approvals.js";
 export {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  SETTLEMENT_REPORT_CSV_COLUMNS,
+  type SettlementDurationSummary,
+  type SettlementInFlightTransfer,
+  type SettlementReport,
+  type SettlementReportGroup,
+  type SettlementReportOptions,
+  type SettlementReportPeriod,
+  type SettlementReportSpeed,
+  type SettlementRouteSummary,
+  settlementReportPeriod,
+} from "./report.js";
+export {
+  evaluateTransferPolicy,
+  InvalidTransferPolicyError,
+  loadTransferPolicyFile,
+  parseTransferPolicy,
+  POLICY_COUNTED_PHASES,
+  type PolicyTransfer,
+  type RollingLimitRule,
+  storeUsage,
+  type TransferPolicy,
+  type TransferPolicyContext,
+  type TransferPolicyDecision,
+  type TransferPolicyRule,
+  type TransferPolicyRuleType,
+  type TransferPolicyWindow,
+} from "./policy.js";
+export {
   RemoteTransferStore,
   type RemoteTransferStoreOptions,
 } from "./remote-store.js";
@@ -58,6 +92,24 @@ export {
   type ReconcileTransferOutcome,
   type TransferEvidence,
 } from "./reconciler.js";
+export {
+  DEFAULT_MAX_PHASE_ATTEMPTS,
+  DEFAULT_STUCK_THRESHOLDS,
+  applyPhaseFailure,
+  findStuckTransfers,
+  recordPhaseFailure,
+  resolveStuckThresholds,
+  unquarantineTransfer,
+  type FindStuckTransfersOptions,
+  type RecordPhaseFailureOptions,
+  type RecordPhaseFailureOutcome,
+  type StuckPhase,
+  type StuckReason,
+  type StuckThresholds,
+  type StuckTransfer,
+  type UnquarantineTransferOptions,
+  type UnquarantineTransferOutcome,
+} from "./stuck.js";
 export {
   DEFAULT_TRANSFER_PAGE_LIMIT,
   MAX_TRANSFER_PAGE_LIMIT,
@@ -105,7 +157,17 @@ export {
 export {
   extractRecentDurations,
   matchesTransferQuery,
-  migrateTransferRecord,
   parseTransferListQuery,
   resultFromRecord,
 } from "./record.js";
+export {
+  appendTimelineEntry,
+  compactTimeline,
+  DEFAULT_MAX_TIMELINE_ENTRIES,
+  migrateTransferRecord,
+  migrateTransferStore,
+  type AppendTimelineOptions,
+  type CompactTimelineEntry,
+  type MigrateTransferStoreOptions,
+  type MigrateTransferStoreResult,
+} from "./timeline.js";

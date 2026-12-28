@@ -1,3 +1,4 @@
+import type { SettlementTracer, TraceContext } from "../observability.js";
 import type {
   ChainId,
   CompleteMintParams,
@@ -12,6 +13,9 @@ import type {
   TransferParams,
   TransferResult,
 } from "../types.js";
+import type { SettlementMetrics } from "../observability.js";
+import type { RetryContext } from "../utils/retry.js";
+import type { CostReader, TransferCosts } from "../costs.js";
 import type { TransferPhase } from "./state.js";
 
 export interface BurnRequest {
@@ -24,6 +28,8 @@ export interface BurnRequest {
   minFinalityThreshold: number;
   signer: Signer;
   rpcUrl?: string;
+  /** Applies to the reads around the send (account, status), never to the send itself. */
+  retry?: RetryContext;
 }
 
 export interface BurnReceipt {
@@ -38,6 +44,8 @@ export interface MintRequest {
   attestation: `0x${string}`;
   signer: Signer;
   rpcUrl?: string;
+  /** Applies to the reads around the send (account, status), never to the send itself. */
+  retry?: RetryContext;
 }
 
 export interface MintReceipt {
@@ -48,18 +56,21 @@ export interface RecipientCheckRequest {
   recipient: string;
   network: Network;
   rpcUrl?: string;
+  retry?: RetryContext;
 }
 
 export interface BalanceCheckRequest {
   address: string;
   network: Network;
   rpcUrl?: string;
+  retry?: RetryContext;
 }
 
 export interface AllowanceCheckRequest {
   owner: string;
   network: Network;
   rpcUrl?: string;
+  retry?: RetryContext;
 }
 
 export interface ChainAdapter {
@@ -81,11 +92,17 @@ export interface AttestationReadRequest {
   source: ChainId;
   transactionHash: string;
   network: Network;
+  retry?: RetryContext;
+  traceContext?: TraceContext;
+  route?: string;
+  idempotencyKey?: string;
 }
 
 export interface AttestationPollRequest extends AttestationReadRequest {
   pollInterval?: number;
   pollTimeout?: number;
+  /** Stops polling between requests. A request already sent is allowed to finish. */
+  signal?: AbortSignal;
 }
 
 export interface AttestationReachabilityRequest {
@@ -104,6 +121,9 @@ export interface FeeRequest {
   from: ChainId;
   to: ChainId;
   network: Network;
+  retry?: RetryContext;
+  traceContext?: TraceContext;
+  idempotencyKey?: string;
 }
 
 export interface FeeAdapter {
@@ -114,6 +134,9 @@ export interface SettlementDependencies {
   chains: Record<ChainId, ChainAdapter>;
   attestations: AttestationAdapter;
   fees: FeeAdapter;
+  /** Reads what each confirmed step paid. Without it, records carry no `costs`. */
+  costs?: CostReader;
+  tracer?: SettlementTracer;
 }
 
 export interface TransferProgress {
@@ -123,6 +146,8 @@ export interface TransferProgress {
   mintTxHash?: string;
   transferMode?: TransferMode;
   fee?: string;
+  /** Costs learned so far. Merge into what the record already has. */
+  costs?: Partial<TransferCosts>;
 }
 
 export type TransferProgressHandler = (
@@ -131,6 +156,12 @@ export type TransferProgressHandler = (
 
 export interface TransferRunOptions {
   onProgress?: TransferProgressHandler;
+  /** Receives retry attempt and failure counts for the reads this run makes. */
+  metrics?: SettlementMetrics;
+  /** Checked between phases. Takes precedence over `options.signal` on the params. */
+  signal?: AbortSignal;
+  traceContext?: TraceContext;
+  idempotencyKey?: string;
 }
 
 export interface SettlementKernel {

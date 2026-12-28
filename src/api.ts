@@ -4,25 +4,31 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { ApiKeyNotFoundError, type ApiKeyStore } from "./api-keys.js";
+import {
+  apiRouteGroup,
+  handleApiKeysRequest,
+  hasApiScope,
+  requiredApiScope,
+  sendInsufficientScope,
+} from "./api-keys-http.js";
 import { CONSOLE_CSP_HEADER, renderOperatorConsoleHtml } from "./console.js";
 import {
   reportUnexpectedError,
   type ErrorReporter,
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
+import {
+  findStuckTransfers,
+  unquarantineTransfer,
+  type StuckThresholds,
+} from "./execution/stuck.js";
 import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
-  DEFAULT_MAX_BODY_BYTES,
-  HttpRequestError,
-  optionalBigInt,
-  optionalString,
-  readJson,
-  requireObject,
-  requiredBigInt,
-  requiredNumber,
-  requiredString,
-  sendJson,
-} from "./http-json.js";
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  settlementReportPeriod,
+} from "./execution/report.js";
 import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
@@ -31,6 +37,14 @@ import {
   TransferLeaseLostError,
   TransferNotFoundError,
 } from "./execution/errors.js";
+import {
+  DEFAULT_MAX_BODY_BYTES,
+  HttpRequestError,
+  readJson,
+  requiredString,
+  requireObject,
+  sendJson,
+} from "./http-json.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   InboxEventMismatchError,
@@ -79,11 +93,28 @@ import {
   sendAuthFailure,
 } from "./auth.js";
 import {
+  API_ROUTE_TABLE,
+  API_ROUTES,
+  type ApiOperationId,
+  arcIndexRequestSchema,
+  arcSyncRequestSchema,
   createApiOpenApiDocument,
-  type ApiOpenApiDocument,
+  createStoreOpenApiDocument,
+  decodeRouteParams,
+  matchRouteTable,
+  metricRouteFor,
+  type OpenApiDocument,
   type OpenApiDocumentOptions,
+  reconcileRequestSchema,
+  type RouteSignature,
+  STORE_ROUTES,
+  stellarIndexRequestSchema,
+  stellarSyncRequestSchema,
 } from "./openapi.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
+import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
+import { WebhookDeliveryNotFoundError } from "./webhooks/errors.js";
+import type { TransferWebhookEvent } from "./webhooks/contracts.js";
 import {
   TransferEventHub,
   type ApiEventsOptions,
@@ -95,7 +126,10 @@ import type {
   SimulateTransferParams,
   TransferSpeed,
 } from "./types.js";
-import type { InboxWebhookEvent } from "./webhooks/contracts.js";
+import type {
+  InboxWebhookEvent,
+  WebhookDeliveryStore,
+} from "./webhooks/contracts.js";
 
 const DEFAULT_HOST = "127.0.0.1";
 const DEFAULT_PORT = 8787;
@@ -126,12 +160,18 @@ export interface ApiServerOptions {
   cursorStore: IndexerCursorStore;
   inboxStore?: EventInboxStore;
   onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
+  webhookDeliveryStore?: WebhookDeliveryStore;
   runtime?: ApiRuntime;
   host?: string;
   port?: number;
   token?: string;
   /** Additional bearer tokens accepted alongside `token`. Each must meet the minimum token length. */
   tokens?: readonly string[];
+  /**
+   * Accepts managed API keys alongside the static tokens, enforces each key's scopes,
+   * counts its usage, and serves `/keys` for management with the operate scope.
+   */
+  apiKeys?: ApiKeyStore;
   /** Enable the read-only operator console at `/console`. Default: false. */
   console?: boolean;
   auth?: AuthOptions;
@@ -139,6 +179,10 @@ export interface ApiServerOptions {
   /** Options for the `GET /events` transfer change stream. */
   events?: ApiEventsOptions;
   metrics?: SettlementMetrics;
+  /** Per-phase thresholds used by `GET /transfers/stuck`. Defaults to `DEFAULT_STUCK_THRESHOLDS`. */
+  stuckThresholds?: StuckThresholds;
+  /** Receives `transfer.stuck` and `transfer.quarantined` events raised while listing stuck transfers. */
+  onEvent?: (event: TransferWebhookEvent) => void | Promise<void>;
   /** Optional indexer streams checked on `GET /health` for lag/freshness degradation. */
   indexerStreams?: readonly IndexerStreamConfig[];
   /** Lag and freshness thresholds used when evaluating `indexerStreams` on `GET /health`. */
@@ -168,13 +212,81 @@ export interface ApiServer {
   close(): Promise<void>;
 }
 
+interface ApiHandlerContext {
+  request: IncomingMessage;
+  response: ServerResponse;
+  options: ApiServerOptions;
+  runtime: ApiRuntime;
+  readiness: ReadinessProbeRunner;
+  authGuard: BearerAuthGuard | undefined;
+  params: Record<string, string>;
+  maxBodyBytes: number;
+  url: URL;
+  tokenBucket?: string;
+  eventHub?: TransferEventHub;
+  openApiDocument?: OpenApiDocument;
+}
+
+async function authorizeRequest(
+  context: Pick<
+    ApiHandlerContext,
+    "request" | "response" | "authGuard" | "options" | "url"
+  >,
+): Promise<string | undefined> {
+  if (context.authGuard === undefined) {
+    return "anonymous";
+  }
+  const auth = await context.authGuard.verify(
+    clientAddressFor(context.request),
+    context.request.headers.authorization,
+  );
+  if (!auth.ok) {
+    sendAuthFailure(context.response, auth);
+    return undefined;
+  }
+  if (!auth.apiKey) {
+    return `token:${auth.tokenIndex}`;
+  }
+  const bucket = `key:${auth.apiKey.id}`;
+  const apiKeys = context.options.apiKeys;
+  if (apiKeys) {
+    const path = context.url.pathname;
+    const scope = requiredApiScope(context.request.method, path);
+    if (!hasApiScope(auth.apiKey, scope)) {
+      sendInsufficientScope(context.response, scope);
+      return undefined;
+    }
+    const group = apiRouteGroup(path);
+    context.options.metrics?.counter("parabola_api_key_requests_total", 1, {
+      key_id: auth.apiKey.id,
+      route_group: group,
+    });
+    // Metering must never fail the request it is counting.
+    await apiKeys
+      .recordUsage(auth.apiKey.id, group, Date.now())
+      .catch(() => undefined);
+  }
+  return bucket;
+}
+
+function requireInboxStore(options: ApiServerOptions): EventInboxStore {
+  if (!options.inboxStore) {
+    throw new HttpRequestError(501, "Event inbox store is not configured");
+  }
+  return options.inboxStore;
+}
+
+type ApiRouteHandler = (context: ApiHandlerContext) => Promise<void>;
+
 function statusFor(error: unknown): number {
   if (error instanceof HttpRequestError) {
     return error.status;
   }
   if (
     error instanceof TransferNotFoundError ||
-    error instanceof InboxEventNotFoundError
+    error instanceof WebhookDeliveryNotFoundError ||
+    error instanceof InboxEventNotFoundError ||
+    error instanceof ApiKeyNotFoundError
   ) {
     return 404;
   }
@@ -207,51 +319,8 @@ function messageFor(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function requiredNetwork(body: Record<string, unknown>): Network {
-  const value = requiredString(body, "network");
-  if (value !== "mainnet" && value !== "testnet") {
-    throw new HttpRequestError(400, "network must be mainnet or testnet");
-  }
-  return value;
-}
-
 function methodNotAllowed(response: ServerResponse): void {
   sendJson(response, 405, { error: "Method not allowed" });
-}
-
-function routeFor(path: string): string {
-  if (
-    path === "/health" ||
-    path === "/openapi.json" ||
-    path === "/events" ||
-    path === "/livez" ||
-    path === "/readyz" ||
-    path === "/metrics" ||
-    path === "/transfers" ||
-    path === "/inbox" ||
-    path === "/simulate"
-  ) {
-    return path;
-  }
-  if (/^\/transfers\/[^/]+$/.test(path)) {
-    return "/transfers/:idempotencyKey";
-  }
-  if (/^\/transfers\/[^/]+\/reconcile$/.test(path)) {
-    return "/transfers/:idempotencyKey/reconcile";
-  }
-  if (/^\/inbox\/[^/]+$/.test(path)) {
-    return "/inbox/:eventId";
-  }
-  if (/^\/inbox\/[^/]+\/attach$/.test(path)) {
-    return "/inbox/:eventId/attach";
-  }
-  if (/^\/index\/(arc|stellar)\/(burns|mints)$/.test(path)) {
-    return "/index/:chain/:kind";
-  }
-  if (/^\/sync\/(arc|stellar)\/(burns|mints)$/.test(path)) {
-    return "/sync/:chain/:kind";
-  }
-  return "unknown";
 }
 
 function requiredQueryString(params: URLSearchParams, name: string): string {
@@ -323,7 +392,6 @@ function parseSimulateQuery(params: URLSearchParams): SimulateTransferParams {
     options,
   };
 }
-
 function requestPath(request: IncomingMessage): string {
   try {
     return new URL(
@@ -346,27 +414,8 @@ function resolveAllowedTokens(options: ApiServerOptions): string[] {
   return [...unique];
 }
 
-async function handle(
-  request: IncomingMessage,
-  response: ServerResponse,
-  options: ApiServerOptions,
-  runtime: ApiRuntime,
-  readiness: ReadinessProbeRunner,
-  authGuard: BearerAuthGuard | undefined,
-  eventHub: TransferEventHub,
-  openApiDocument: ApiOpenApiDocument,
-): Promise<void> {
-  const url = new URL(
-    request.url ?? "/",
-    `http://${request.headers.host ?? "localhost"}`,
-  );
-  const path = url.pathname;
-
-  if (path === "/health") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
+export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
+  async getApiHealth({ response, options }) {
     if (options.indexerStreams && options.indexerStreams.length > 0) {
       const indexer = await getIndexerStatus({
         cursorStore: options.cursorStore,
@@ -381,138 +430,28 @@ async function handle(
       return;
     }
     sendJson(response, 200, { status: "ok" });
-    return;
-  }
-
-  if (path === "/console" || path === "/console/") {
-    if (!options.console) {
-      sendJson(response, 404, { error: "Not found" });
+  },
+  async getApiOpenApiDocument({ response, openApiDocument }) {
+    sendJson(response, 200, openApiDocument ?? createApiOpenApiDocument());
+  },
+  async streamTransferEvents({
+    request,
+    response,
+    url,
+    tokenBucket,
+    eventHub,
+  }) {
+    if (!eventHub || !url) {
+      sendJson(response, 501, { error: "Event streaming is not configured" });
       return;
     }
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const html = renderOperatorConsoleHtml();
-    response.writeHead(200, {
-      "content-type": "text/html; charset=utf-8",
-      "content-length": Buffer.byteLength(html),
-      "content-security-policy": CONSOLE_CSP_HEADER,
-      "x-content-type-options": "nosniff",
-    });
-    response.end(html);
-    return;
-  }
-
-  if (path === "/livez") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    await checkEventLoopLiveness();
-    sendJson(response, 200, { status: "ok" });
-    return;
-  }
-
-  if (path === "/readyz") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const report = await readiness.run();
-    sendJson(response, report.status === "ok" ? 200 : 503, report);
-    return;
-  }
-
-  if (path === "/metrics" && options.metricsPublic === true) {
-    const body = renderMetricsForScrape(options.metrics);
-    if (body !== undefined) {
-      if (request.method !== "GET") {
-        methodNotAllowed(response);
-        return;
-      }
-      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
-      response.end(body);
-      return;
-    }
-  }
-
-  let tokenBucket = "anonymous";
-  if (authGuard !== undefined) {
-    const auth = await authGuard.verify(
-      clientAddressFor(request),
-      request.headers.authorization,
+    eventHub.connect(request, response, url, tokenBucket ?? "anonymous");
+  },
+  async listTransfers({ request, response, options }) {
+    const url = new URL(
+      request.url ?? "/",
+      `http://${request.headers.host ?? "localhost"}`,
     );
-    if (!auth.ok) {
-      sendAuthFailure(response, auth);
-      return;
-    }
-    tokenBucket = `token:${auth.tokenIndex}`;
-  }
-
-  if (path === "/openapi.json") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    sendJson(response, 200, openApiDocument);
-    return;
-  }
-
-  if (path === "/events") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    eventHub.connect(request, response, url, tokenBucket);
-    return;
-  }
-
-  if (path === "/metrics") {
-    const body = renderMetricsForScrape(options.metrics);
-    if (body !== undefined) {
-      if (request.method !== "GET") {
-        methodNotAllowed(response);
-        return;
-      }
-      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
-      response.end(body);
-      return;
-    }
-  }
-
-  if (path === "/simulate") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
-    const simulateParams = parseSimulateQuery(url.searchParams);
-    const simulate =
-      runtime.simulateTransfer ??
-      createSettlementRuntime(options.store).simulateTransfer;
-    const report = await simulate(simulateParams);
-    sendJson(response, 200, report);
-    return;
-  }
-
-  if (path === "/metrics") {
-    const body = renderMetricsForScrape(options.metrics);
-    if (body !== undefined) {
-      if (request.method !== "GET") {
-        methodNotAllowed(response);
-        return;
-      }
-      response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
-      response.end(body);
-      return;
-    }
-  }
-
-  if (path === "/transfers") {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
-      return;
-    }
     const parsed = parseTransferRequest(url.searchParams);
     if (parsed.hasQuery) {
       const page = await queryTransferStore(
@@ -526,80 +465,98 @@ async function handle(
     sendJson(response, 200, {
       transfers: await options.store.list(parsed.list),
     });
-    return;
-  }
-
-  const transferMatch = /^\/transfers\/([^/]+)$/.exec(path);
-  if (transferMatch) {
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
+  },
+  async getSettlementReport({ response, options, url }) {
+    const params = url.searchParams;
+    const format = params.get("format") ?? "json";
+    let period: ReturnType<typeof settlementReportPeriod>;
+    try {
+      if (format !== "json" && format !== "csv") {
+        throw new RangeError("format must be json or csv");
+      }
+      period = settlementReportPeriod(
+        params.get("from") ?? "",
+        params.get("to") ?? "",
+        params.get("tz") ?? "UTC",
+      );
+    } catch (error) {
+      if (error instanceof RangeError) {
+        sendJson(response, 400, { error: error.message });
+        return;
+      }
+      throw error;
+    }
+    const report = await buildSettlementReport(options.store, period);
+    if (format === "csv") {
+      response.writeHead(200, { "content-type": "text/csv; charset=utf-8" });
+      response.end(formatSettlementReportCsv(report));
       return;
     }
-    const idempotencyKey = decodeURIComponent(transferMatch[1] as string);
+    sendJson(response, 200, report);
+  },
+  async getTransfer({ response, options, params }) {
+    const idempotencyKey = params.idempotencyKey as string;
     const record = await options.store.get(idempotencyKey);
     if (!record) {
       throw new TransferNotFoundError(idempotencyKey);
     }
-    sendJson(response, 200, { transfer: record });
-    return;
-  }
-
-  const reconcileMatch = /^\/transfers\/([^/]+)\/reconcile$/.exec(path);
-  if (reconcileMatch) {
-    if (request.method !== "POST") {
-      methodNotAllowed(response);
-      return;
-    }
-    const idempotencyKey = decodeURIComponent(reconcileMatch[1] as string);
-    const body = requireObject(
-      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
-    );
-    const outcome = await runtime.reconcile({
-      idempotencyKey,
-      evidence: {
-        burnTxHash: optionalString(body, "burnTxHash"),
-        attestationHash: optionalString(body, "attestationHash"),
-        mintTxHash: optionalString(body, "mintTxHash"),
-      },
+    sendJson(response, 200, {
+      transfer: record,
+      timeline: record.timeline ?? [],
+      ...(record.timelineTruncated
+        ? {
+            timelineTruncated: true,
+            timelineOmittedCount: record.timelineOmittedCount,
+            timelineTruncationNote: record.timelineTruncationNote,
+          }
+        : {}),
     });
-    sendJson(response, 200, outcome);
-    return;
-  }
-
-  const indexMatch = /^\/index\/(arc|stellar)\/(burns|mints)$/.exec(path);
-  if (indexMatch) {
-    if (request.method !== "POST") {
-      methodNotAllowed(response);
-      return;
-    }
-    const chain = indexMatch[1] as "arc" | "stellar";
-    const kind = indexMatch[2] as "burns" | "mints";
-    const body = requireObject(
-      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
+  },
+  async reconcileTransfer({
+    request,
+    response,
+    runtime,
+    params,
+    maxBodyBytes,
+  }) {
+    const idempotencyKey = params.idempotencyKey as string;
+    const evidence = reconcileRequestSchema.parse(
+      await readJson(request, maxBodyBytes),
     );
-
-    if (chain === "arc") {
-      const indexOptions = {
-        network: requiredNetwork(body),
-        fromBlock: requiredBigInt(body, "fromBlock"),
-        toBlock: requiredBigInt(body, "toBlock"),
-        rpcUrl: optionalString(body, "rpcUrl"),
-        inboxStore: options.inboxStore,
-        onInboxEvent: options.onInboxEvent,
-      };
-      const summary =
-        kind === "burns"
-          ? await runtime.indexArcBurns(indexOptions)
-          : await runtime.indexArcMints(indexOptions);
-      sendJson(response, 200, { summary });
-      return;
-    }
-
+    const outcome = await runtime.reconcile({ idempotencyKey, evidence });
+    sendJson(response, 200, outcome);
+  },
+  async indexArcRange({
+    request,
+    response,
+    options,
+    runtime,
+    params,
+    maxBodyBytes,
+  }) {
+    const kind = params.kind as "burns" | "mints";
     const indexOptions = {
-      network: requiredNetwork(body),
-      startLedger: requiredNumber(body, "startLedger"),
-      endLedger: requiredNumber(body, "endLedger"),
-      rpcUrl: optionalString(body, "rpcUrl"),
+      ...arcIndexRequestSchema.parse(await readJson(request, maxBodyBytes)),
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
+    };
+    const summary =
+      kind === "burns"
+        ? await runtime.indexArcBurns(indexOptions)
+        : await runtime.indexArcMints(indexOptions);
+    sendJson(response, 200, { summary });
+  },
+  async indexStellarRange({
+    request,
+    response,
+    options,
+    runtime,
+    params,
+    maxBodyBytes,
+  }) {
+    const kind = params.kind as "burns" | "mints";
+    const indexOptions = {
+      ...stellarIndexRequestSchema.parse(await readJson(request, maxBodyBytes)),
       inboxStore: options.inboxStore,
       onInboxEvent: options.onInboxEvent,
     };
@@ -608,46 +565,39 @@ async function handle(
         ? await runtime.indexStellarBurns(indexOptions)
         : await runtime.indexStellarMints(indexOptions);
     sendJson(response, 200, { summary });
-    return;
-  }
-
-  const syncMatch = /^\/sync\/(arc|stellar)\/(burns|mints)$/.exec(path);
-  if (syncMatch) {
-    if (request.method !== "POST") {
-      methodNotAllowed(response);
-      return;
-    }
-    const chain = syncMatch[1] as "arc" | "stellar";
-    const kind = syncMatch[2] as "burns" | "mints";
-    const body = requireObject(
-      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
-    );
-
-    if (chain === "arc") {
-      const syncOptions = {
-        network: requiredNetwork(body),
-        startBlock: requiredBigInt(body, "startBlock"),
-        confirmations: requiredNumber(body, "confirmations"),
-        reorgWindow: optionalBigInt(body, "reorgWindow"),
-        rpcUrl: optionalString(body, "rpcUrl"),
-        stream: optionalString(body, "stream"),
-        cursorStore: options.cursorStore,
-        inboxStore: options.inboxStore,
-        onInboxEvent: options.onInboxEvent,
-      };
-      const result =
-        kind === "burns"
-          ? await runtime.syncArcBurns(syncOptions)
-          : await runtime.syncArcMints(syncOptions);
-      sendJson(response, 200, { result });
-      return;
-    }
-
+  },
+  async syncArcCursor({
+    request,
+    response,
+    options,
+    runtime,
+    params,
+    maxBodyBytes,
+  }) {
+    const kind = params.kind as "burns" | "mints";
     const syncOptions = {
-      network: requiredNetwork(body),
-      startLedger: requiredNumber(body, "startLedger"),
-      rpcUrl: optionalString(body, "rpcUrl"),
-      stream: optionalString(body, "stream"),
+      ...arcSyncRequestSchema.parse(await readJson(request, maxBodyBytes)),
+      cursorStore: options.cursorStore,
+      inboxStore: options.inboxStore,
+      onInboxEvent: options.onInboxEvent,
+    };
+    const result =
+      kind === "burns"
+        ? await runtime.syncArcBurns(syncOptions)
+        : await runtime.syncArcMints(syncOptions);
+    sendJson(response, 200, { result });
+  },
+  async syncStellarCursor({
+    request,
+    response,
+    options,
+    runtime,
+    params,
+    maxBodyBytes,
+  }) {
+    const kind = params.kind as "burns" | "mints";
+    const syncOptions = {
+      ...stellarSyncRequestSchema.parse(await readJson(request, maxBodyBytes)),
       cursorStore: options.cursorStore,
       inboxStore: options.inboxStore,
       onInboxEvent: options.onInboxEvent,
@@ -657,75 +607,238 @@ async function handle(
         ? await runtime.syncStellarBurns(syncOptions)
         : await runtime.syncStellarMints(syncOptions);
     sendJson(response, 200, { result });
-    return;
-  }
-
-  if (path === "/inbox") {
-    if (!options.inboxStore) {
-      sendJson(response, 501, { error: "Event inbox store is not configured" });
+  },
+  async getApiLiveness({ response }) {
+    await checkEventLoopLiveness();
+    sendJson(response, 200, { status: "ok" });
+  },
+  async getApiReadiness({ response, readiness }) {
+    const report = await readiness.run();
+    sendJson(response, report.status === "ok" ? 200 : 503, report);
+  },
+  async getApiMetrics({ request, response, options, authGuard, url }) {
+    if (options.metricsPublic !== true) {
+      const bucket = await authorizeRequest({
+        request,
+        response,
+        authGuard,
+        options,
+        url,
+      });
+      if (bucket === undefined) {
+        return;
+      }
+    }
+    const body = renderMetricsForScrape(options.metrics);
+    if (body === undefined) {
+      sendJson(response, 404, { error: "Not found" });
       return;
     }
-    if (request.method !== "GET") {
-      methodNotAllowed(response);
+    response.writeHead(200, { "content-type": PROMETHEUS_CONTENT_TYPE });
+    response.end(body);
+  },
+  async getApiOperatorConsole({ response, options }) {
+    if (!options.console) {
+      sendJson(response, 404, { error: "Not found" });
       return;
     }
-    const events = await options.inboxStore.list();
+    const html = renderOperatorConsoleHtml();
+    response.writeHead(200, {
+      "content-type": "text/html; charset=utf-8",
+      "content-length": Buffer.byteLength(html),
+      "content-security-policy": CONSOLE_CSP_HEADER,
+      "x-content-type-options": "nosniff",
+    });
+    response.end(html);
+  },
+  async simulateTransfer({ response, options, runtime, url }) {
+    const simulateParams = parseSimulateQuery(url.searchParams);
+    const simulate =
+      runtime.simulateTransfer ??
+      createSettlementRuntime(options.store).simulateTransfer;
+    const report = await simulate(simulateParams);
+    sendJson(response, 200, report);
+  },
+  async listInboxEvents({ response, options }) {
+    const inboxStore = requireInboxStore(options);
+    const events = await inboxStore.list();
     sendJson(response, 200, {
       events: events.map((entry) => serializeInboxEvent(entry)),
     });
-    return;
-  }
-
-  const inboxAttachMatch = /^\/inbox\/([^/]+)\/attach$/.exec(path);
-  if (inboxAttachMatch) {
-    if (!options.inboxStore) {
-      sendJson(response, 501, { error: "Event inbox store is not configured" });
-      return;
+  },
+  async getInboxEvent({ response, options, params }) {
+    const inboxStore = requireInboxStore(options);
+    const eventId = params.eventId as string;
+    const entry = await inboxStore.get(eventId);
+    if (!entry) {
+      throw new InboxEventNotFoundError(eventId);
     }
-    if (request.method !== "POST") {
-      methodNotAllowed(response);
-      return;
-    }
+    sendJson(response, 200, { event: serializeInboxEvent(entry) });
+  },
+  async attachInboxEventToTransfer({
+    request,
+    response,
+    options,
+    authGuard,
+    params,
+    maxBodyBytes,
+  }) {
+    const inboxStore = requireInboxStore(options);
     if (authGuard === undefined) {
       sendJson(response, 403, {
         error: "Inbox attach requires bearer token authentication",
       });
       return;
     }
-    const eventId = decodeURIComponent(inboxAttachMatch[1] as string);
-    const body = requireObject(
-      await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
-    );
+    const body = requireObject(await readJson(request, maxBodyBytes));
     const idempotencyKey = requiredString(body, "idempotencyKey");
     const attached = await attachInboxEvent({
       store: options.store,
-      inboxStore: options.inboxStore,
-      eventId,
+      inboxStore,
+      eventId: params.eventId as string,
       idempotencyKey,
     });
     sendJson(response, 200, {
       event: serializeInboxEvent(attached.event),
       outcome: attached.outcome,
     });
+  },
+};
+
+async function handle(
+  request: IncomingMessage,
+  response: ServerResponse,
+  options: ApiServerOptions,
+  runtime: ApiRuntime,
+  readiness: ReadinessProbeRunner,
+  authGuard: BearerAuthGuard | undefined,
+  eventHub: TransferEventHub,
+  openApiDocument: OpenApiDocument,
+): Promise<void> {
+  const url = new URL(
+    request.url ?? "/",
+    `http://${request.headers.host ?? "localhost"}`,
+  );
+  const method = request.method ?? "GET";
+  const matched = matchRouteTable(API_ROUTE_TABLE, url.pathname, method);
+  const base = {
+    request,
+    response,
+    options,
+    runtime,
+    readiness,
+    authGuard,
+    url,
+    eventHub,
+    openApiDocument,
+    maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
+  };
+
+  if (url.pathname === "/transfers/stuck") {
+    if ((await authorizeRequest(base)) === undefined) {
+      return;
+    }
+    if (method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const stuck = await findStuckTransfers(options.store, Date.now(), {
+      thresholds: options.stuckThresholds,
+      metrics: options.metrics,
+      onEvent: options.onEvent,
+    });
+    sendJson(response, 200, { stuck });
     return;
   }
 
-  const inboxMatch = /^\/inbox\/([^/]+)$/.exec(path);
-  if (inboxMatch) {
-    if (!options.inboxStore) {
-      sendJson(response, 501, { error: "Event inbox store is not configured" });
+  const unquarantineMatch = /^\/transfers\/([^/]+)\/unquarantine$/.exec(
+    url.pathname,
+  );
+  if (unquarantineMatch) {
+    if ((await authorizeRequest(base)) === undefined) {
       return;
     }
+    if (method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    const idempotencyKey = decodeURIComponent(unquarantineMatch[1] as string);
+    const outcome = await unquarantineTransfer(options.store, idempotencyKey);
+    sendJson(response, 200, outcome);
+    return;
+  }
+
+  if (matched.status === "matched") {
+    const tokenBucket = matched.route.authenticated
+      ? await authorizeRequest(base)
+      : "anonymous";
+    if (tokenBucket === undefined) {
+      return;
+    }
+    await API_HANDLERS[matched.route.operation.operationId]({
+      ...base,
+      params: decodeRouteParams(matched.params),
+      tokenBucket,
+    });
+    return;
+  }
+  if (matched.status === "method_not_allowed") {
+    if (matched.authenticated && (await authorizeRequest(base)) === undefined) {
+      return;
+    }
+    methodNotAllowed(response);
+    return;
+  }
+  if ((await authorizeRequest(base)) === undefined) {
+    return;
+  }
+
+  const path = url.pathname;
+  if (
+    options.apiKeys &&
+    authGuard !== undefined &&
+    (path === "/keys" || path.startsWith("/keys/")) &&
+    (await handleApiKeysRequest(
+      request,
+      response,
+      path,
+      options.apiKeys,
+      base.maxBodyBytes,
+    ))
+  ) {
+    return;
+  }
+
+  if (path === "/webhooks/deliveries" && options.webhookDeliveryStore) {
     if (request.method !== "GET") {
       methodNotAllowed(response);
       return;
     }
-    const eventId = decodeURIComponent(inboxMatch[1] as string);
-    const entry = await options.inboxStore.get(eventId);
-    if (!entry) {
-      throw new InboxEventNotFoundError(eventId);
+    const statusFilter = url.searchParams.get("status");
+    const deliveries =
+      statusFilter === "failed"
+        ? await options.webhookDeliveryStore.listFailed()
+        : (await options.webhookDeliveryStore.list()).filter((delivery) =>
+            statusFilter ? delivery.status === statusFilter : true,
+          );
+    sendJson(response, 200, {
+      deliveries: deliveries.map(migrateWebhookDelivery),
+    });
+    return;
+  }
+
+  const webhookDeliveryMatch = /^\/webhooks\/deliveries\/([^/]+)$/.exec(path);
+  if (webhookDeliveryMatch && options.webhookDeliveryStore) {
+    if (request.method !== "GET") {
+      methodNotAllowed(response);
+      return;
     }
-    sendJson(response, 200, { event: serializeInboxEvent(entry) });
+    const deliveryId = decodeURIComponent(webhookDeliveryMatch[1] as string);
+    const delivery = await options.webhookDeliveryStore.get(deliveryId);
+    if (!delivery) {
+      throw new WebhookDeliveryNotFoundError(deliveryId);
+    }
+    sendJson(response, 200, { delivery: migrateWebhookDelivery(delivery) });
     return;
   }
 
@@ -770,11 +883,38 @@ export {
   type AuthOptions,
 } from "./auth.js";
 export {
+  API_ROUTES as OPENAPI_API_ROUTES,
   createApiOpenApiDocument,
-  type ApiOpenApiDocument,
+  createStoreOpenApiDocument,
+  STORE_ROUTES,
+  type OpenApiDocument as ApiOpenApiDocument,
+  type OpenApiDocument as OpenApiSpecDocument,
   type OpenApiDocumentOptions,
+  type RouteSignature,
 };
 export type { ApiEventsOptions, TransferEventRoute };
+export {
+  API_KEY_PREFIX,
+  API_KEY_SCOPES,
+  API_KEY_SQL_SCHEMA,
+  type ApiKeyInfo,
+  ApiKeyNotFoundError,
+  type ApiKeyRecord,
+  type ApiKeyStore,
+  type ApiKeyUsage,
+  type ApiKeyVerification,
+  createApiKey,
+  type CreateApiKeyInput,
+  FileApiKeyStore,
+  MemoryApiKeyStore,
+  PARABOLA_OPERATE_SCOPE,
+  PARABOLA_READ_SCOPE,
+  revokeApiKey,
+  rotateApiKey,
+  type SqlClient,
+  SqlApiKeyStore,
+  verifyApiKey,
+} from "./api-keys.js";
 export {
   createStoreServer,
   type StoreAddress,
@@ -783,11 +923,36 @@ export {
   type StoreServerOptions,
 } from "./store-server.js";
 
+function transferKeyFromPath(path: string): string | undefined {
+  const match = /^\/transfers\/([^/]+)$/.exec(path);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function headerTraceId(request: IncomingMessage): string | undefined {
+  const raw = request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return raw.trim();
+  }
+  return undefined;
+}
+
 export function createApiServer(options: ApiServerOptions): ApiServer {
   const allowedTokens = resolveAllowedTokens(options);
   const authGuard =
-    allowedTokens.length > 0
-      ? new BearerAuthGuard(allowedTokens, options.auth, options.logger)
+    allowedTokens.length > 0 || options.apiKeys !== undefined
+      ? new BearerAuthGuard(
+          allowedTokens,
+          options.auth,
+          options.logger,
+          options.apiKeys,
+        )
       : undefined;
   const eventHub = new TransferEventHub(
     options.store,
@@ -815,9 +980,11 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
   const server = createServer((request, response) => {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
-    const route = routeFor(requestPath(request));
+    const route = metricRouteFor(API_ROUTE_TABLE, requestPath(request));
+    const transferKey = transferKeyFromPath(requestPath(request));
+    const traceId = headerTraceId(request);
 
-    const observe = () => {
+    const observe = (error?: unknown) => {
       const status = response.statusCode;
       const durationMs = Date.now() - startedAt;
       options.metrics?.counter("parabola_api_requests_total", 1, {
@@ -834,6 +1001,40 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           status: String(status),
         },
       );
+      if (error !== undefined) {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : "warn",
+          component: "api",
+          event: "api.request.failed",
+          message: `${method} ${route} failed with ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
+      } else {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+          component: "api",
+          event: "api.request.completed",
+          message: `${method} ${route} ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+          },
+        });
+      }
       options.onRequest?.({ method, route, status, durationMs });
     };
 
@@ -847,9 +1048,6 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       eventHub,
       openApiDocument,
     ).then(observe, (error) => {
-      const traceHeader =
-        request.headers["x-trace-id"] ?? request.headers["x-request-id"];
-      const traceId = Array.isArray(traceHeader) ? traceHeader[0] : traceHeader;
       reportUnexpectedError(options.errorReporter, error, {
         component: "api",
         phase: route,
@@ -858,7 +1056,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       });
       if (response.headersSent) {
         response.destroy();
-        observe();
+        observe(error);
         return;
       }
       const body =
@@ -866,7 +1064,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           ? { error: messageFor(error), differences: error.differences }
           : { error: messageFor(error) };
       sendJson(response, statusFor(error), body);
-      observe();
+      observe(error);
     });
   });
 

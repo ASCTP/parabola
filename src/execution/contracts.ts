@@ -1,5 +1,8 @@
 import type { TransferApprovalState } from "./approvals.js";
+import type { TransferPolicyDecision } from "./policy.js";
+import type { TransferCosts } from "../costs.js";
 import type { TransferPhase } from "../kernel/state.js";
+import type { TraceContext } from "../observability.js";
 import type {
   ChainId,
   Network,
@@ -12,9 +15,33 @@ import type {
   TransferQuery,
 } from "./query.js";
 
-export const TRANSFER_RECORD_SCHEMA_VERSION = 2;
+export const TRANSFER_RECORD_SCHEMA_VERSION = 3;
 
 export type TransferMetadata = Record<string, string>;
+
+export type TransferTimelineSource =
+  | "executor"
+  | "reconciler"
+  | "indexer:arc-burns"
+  | "indexer:arc-mints"
+  | "indexer:stellar-burns"
+  | "indexer:stellar-mints"
+  | (string & {});
+
+export interface TransferTimelineEvidence {
+  burnTxHash?: string;
+  attestationHash?: string;
+  mintTxHash?: string;
+}
+
+export interface TransferTimelineEntry {
+  from?: TransferPhase;
+  to: TransferPhase;
+  timestamp: number;
+  source: TransferTimelineSource;
+  evidence?: TransferTimelineEvidence;
+  note?: string;
+}
 
 export interface TransferRecord {
   /** Record schema version. Legacy v1 records omit this field and migrate on read. */
@@ -31,13 +58,22 @@ export interface TransferRecord {
   /** Optional destination-chain address restricted to submitting the mint. */
   destinationCaller?: string;
   transferMode?: TransferMode;
+  /** The quoted fast-transfer fee. `costs.protocolFee` is what was actually charged. */
   fee?: string;
+  /** What each confirmed step paid. Absent on records written before schema version 3. */
+  costs?: TransferCosts;
   burnTxHash?: string;
   attestationHash?: string;
   mintTxHash?: string;
   /** Observed end-to-end completion duration in milliseconds once the transfer reaches `minted`. */
   durationMs?: number;
   error?: string;
+  phaseAttempts?: Partial<Record<TransferPhase, number>>;
+  phaseLastErrors?: Partial<Record<TransferPhase, string>>;
+  quarantined?: boolean;
+  quarantinedAt?: number;
+  quarantineReason?: string;
+  stuckNotifiedAt?: number;
   result?: TransferResult;
   /** Caller metadata. Stored in the transfer store and sent to webhook receivers, never placed on chain. */
   metadata?: TransferMetadata;
@@ -45,6 +81,14 @@ export interface TransferRecord {
   tags?: string[];
   /** Present when the transfer was held for approval. */
   approval?: TransferApprovalState;
+  /** The transfer policy's decision, when the execution ran under one. */
+  policyDecision?: TransferPolicyDecision;
+  timeline?: TransferTimelineEntry[];
+  timelineTruncated?: boolean;
+  timelineOmittedCount?: number;
+  timelineTruncationNote?: string;
+  /** Trace context captured when the transfer started so resumed workers continue the same trace. */
+  traceContext?: TraceContext;
   createdAt: number;
   updatedAt: number;
 }

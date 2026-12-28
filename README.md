@@ -55,6 +55,19 @@ The network selects the contract addresses, RPC endpoints, and Circle Iris envir
 
 The Stellar Soroban RPC defaults to `https://mainnet.sorobanrpc.com` on mainnet and `https://soroban-testnet.stellar.org` on testnet. Override it per call with `options.stellarRpcUrl` (recommended on mainnet, where a dedicated or paid RPC is more reliable than the public default). `options.arcRpcUrl` does the same for the Arc endpoint Parabola uses to read transaction receipts; it does not replace the signer's own transport, which is what broadcasts.
 
+Reads are retried when they fail in a way a later attempt can fix: a dropped connection, a 408, a 429 or a 5xx. That covers the Iris fee quote and attestation read, balance, allowance and recipient checks, and the account and status reads around each send. A 4xx or a contract error is an answer and is returned at once. The wait doubles from `baseDelayMs` with jitter, honours `Retry-After` up to `maxDelayMs`, and stops at `maxAttempts` or once a wait would end past `totalTimeoutMs`. Sends are never retried, because a send that timed out may have landed. Override the defaults per transfer, or pass `false` to turn retries off:
+
+```typescript
+await transfer({
+  /* ... */
+  options: {
+    retry: { maxAttempts: 5, baseDelayMs: 250, maxDelayMs: 5_000, totalTimeoutMs: 60_000 },
+  },
+});
+```
+
+Attestation polling already waits out Iris failures on its own interval and is not changed by `retry`. If a Stellar status read keeps failing after a send, the transfer stops with `SubmissionTimeoutError` carrying the hash instead of a bare error.
+
 If you are wiring this into a long-running service, default your own configuration to testnet and make mainnet an explicit opt-in, then reject any request whose `network` disagrees with it. The mainnet default is convenient for a script and is the wrong failure mode for a process holding a funded key.
 
 ## Arc to Stellar
@@ -162,6 +175,15 @@ const estimate = await estimateFee({
 console.log(estimate);
 // { protocolFee: "0.01", estimatedDurationSeconds: 15, transferMode: "fast" }
 ```
+
+### What a transfer actually cost
+
+`fee` on a record is the quote. Once a step confirms, the record's `costs` holds what was paid:
+
+- `costs.protocolFee` is the CCTP fee the attestation executed (`feeExecuted` in the attested message), in source-chain USDC, with `burned` and `minted`. For a fast transfer, `burned - minted` is the fee. For a standard transfer it is `0`.
+- `costs.networkFees` has one entry per burn and mint transaction, in that chain's fee asset. Arc entries are USDC at 18 decimals from the receipt's `gasUsed × effectiveGasPrice`. Stellar entries are XLM from `getTransaction`'s `feeCharged`, with the Soroban `resourceFee` parts.
+
+The default dependencies read these over RPC (`rpcCostReader`). Custom dependencies get costs by passing `costs: CostReader`. Without one, records carry no `costs`. Records written before schema version 3 have no `costs`. Pass `costs` to `reconcileTransfer()` to fill fees for evidence it applies, and call `recordTransferCostMetrics(metrics, record.costs)` to count them. A fee that cannot be read never fails the transfer. The component is left out instead.
 
 ## Pre-flight simulation (`simulateTransfer`)
 
@@ -429,6 +451,31 @@ await runtime.execute(params, options); // burns now
 
 Approvers must be distinct and none can be the requester. One `rejectTransfer()` fails the transfer. Run `expireApprovals(store)` on a schedule to fail requests past `expiresInMs`. A retry or a decision on an expired request also fails it. Operators can use `parabola approvals list`, `parabola approvals approve <key> --approver <id>` and `parabola approvals reject <key> --approver <id> --reason <text>`.
 
+### Transfer policies
+
+A policy runs after the record is created and before the burn. Rules run in order and the first that denies decides. A denied transfer makes no chain call, ends `failed` with the decision in `policyDecision`, and throws `PolicyDeniedError`.
+
+```ts
+import { parseTransferPolicy } from "@asctp/parabola/execution";
+
+const runtime = createSettlementRuntime(store, {
+  policy: parseTransferPolicy({
+    id: "treasury",
+    rules: [
+      { id: "per-transfer", type: "max_amount", maxAmount: "10000" },
+      {
+        id: "daily",
+        type: "rolling_limit",
+        maxAmount: "50000",
+        window: { kind: "calendar_day", timeZone: "America/New_York" },
+      },
+    ],
+  }),
+});
+```
+
+Rule types are `max_amount`, `recipient_allowlist`, `source_allowlist`, `route_allowlist`, and `rolling_limit`. A rolling limit counts transfers created inside its window that got past the policy, optionally `per` source or recipient. It holds a store lease on the policy while it counts and starts the transfer, so concurrent executions cannot jointly pass the cap. Pass a function as `policy` to load it on every execution. `simulateTransfer()` adds a `policy` check, and `parabola policy check --policy policy.json ...` tests a file without moving funds.
+
 ## Operations API and CLI
 
 The runtime ships with an HTTP server and a terminal client. Both use the same store and cursor contracts as the embedded runtime, so an operator can inspect and repair records without writing a second application.
@@ -449,12 +496,19 @@ const api = createApiServer({
 await api.listen();
 ```
 
-`GET /health` is unauthenticated and returns `{ "status": "ok" }`. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
+`GET /health` is unauthenticated and returns `{ "status": "ok" }`. `GET /livez` and `GET /readyz` are unauthenticated probes. `GET /openapi.json` is unauthenticated on both the operations API and the store server, and returns the OpenAPI 3.1.0 description generated from that server's request and response schemas. `GET /metrics` requires `Authorization: Bearer <token>` unless `metricsPublic` is set. Every other route requires `Authorization: Bearer <token>` when a token is configured. The operations routes are:
 
 | Route | Method | Purpose |
 | --- | --- | --- |
 | `/events` | `GET` | Stream live `TransferWebhookEvent` phase updates via Server-Sent Events (`idempotencyKey`, `phase`, `route` filters and `Last-Event-ID` resumption) |
-| `/openapi.json` | `GET` | Read the OpenAPI 3.1 specification for the operations API |
+| `/openapi.json` | `GET` | Read the OpenAPI 3.1.0 description of the HTTP API |
+| `/livez` | `GET` | Event loop liveness probe |
+| `/readyz` | `GET` | Dependency readiness probe (`503` when a required check fails) |
+| `/metrics` | `GET` | Prometheus text exposition |
+| `/inbox` | `GET` | List chain events held for reconciliation (requires an inbox store) |
+| `/inbox/:eventId` | `GET` | Read one held chain event |
+| `/inbox/:eventId/attach` | `POST` | Attach a held chain event to a transfer by `idempotencyKey` (requires bearer token authentication) |
+| `/reports/settlement` | `GET` | Settlement report for transfers created from `from` to `to` (`YYYY-MM-DD`, inclusive) in `tz` (default `UTC`), as JSON or `format=csv`. See [Settlement reports](#settlement-reports) |
 | `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
@@ -482,10 +536,40 @@ Generate a strong bearer token from the CLI:
 parabola token generate
 ```
 
+### API keys
+
+Managed API keys give each consumer its own credential, with scopes, expiry, revocation and usage counts. Pass an `ApiKeyStore` as `apiKeys` and the API accepts keys alongside the static token:
+
+```ts
+import { createApiServer, FileApiKeyStore } from "@asctp/parabola/api";
+
+const api = createApiServer({ store, cursorStore, token, apiKeys: new FileApiKeyStore(".parabola/api-keys.json") });
+```
+
+Keys look like `pbk_<16 hex id>_<32 random bytes, base64url>`. The full value is returned once, by create and rotate. Stores keep only a salted SHA-256 hash, and verification looks the key up by id and compares hashes in constant time. A key with `parabola:read` can call `GET` routes. Every other method and all of `/keys` need `parabola:operate`, which the static token has. A missing scope returns `403` with `WWW-Authenticate: Bearer error="insufficient_scope"`. Failed key attempts go through the same backoff as tokens.
+
+| Route | Method | Purpose |
+| --- | --- | --- |
+| `/keys` | `GET` | List keys without their hashes |
+| `/keys` | `POST` | Create a key from `owner`, `scopes`, optional `name` and `expiresAt` |
+| `/keys/:id/revoke` | `POST` | Revoke a key now |
+| `/keys/:id/rotate` | `POST` | Issue a replacement. The old key keeps working for `overlapMs`, then expires |
+| `/keys/usage` | `GET` | Request counts per key and route group |
+
+`MemoryApiKeyStore`, `FileApiKeyStore` and `SqlApiKeyStore` are included. The SQL store takes any client with `query(text, params)`, such as a `pg` `Pool`, and `API_KEY_SQL_SCHEMA` creates its tables on PostgreSQL or SQLite. The file store serializes writes within one process, so use SQL when several processes share keys. Check another implementation with `assertApiKeyStoreConforms()` from `@asctp/parabola/conformance`. Each request made with a key adds to `parabola_api_key_requests_total {key_id, route_group}`.
+
+```bash
+parabola keys create --owner billing --scope parabola:read --expires-in 2592000
+parabola keys rotate 3f2a9c0e7b1d4e65 --overlap 86400
+parabola serve --token "$PARABOLA_API_TOKEN" --api-keys-file .parabola/api-keys.json
+```
+
 The CLI is published as the `parabola` bin:
 
 ```bash
 parabola list --store-dir .parabola/transfers
+parabola list --store-dir .parabola/transfers --show
+parabola report --from 2026-12-01 --to 2026-12-31 --tz Africa/Lagos --format csv
 parabola reconcile --key order-123 --mint-tx 0x...
 parabola resolve --from arc --burn-tx 0x...
 parabola simulate --from arc --to stellar --amount 10 --recipient GBZX... --speed fast --source-address 0x...
@@ -494,9 +578,11 @@ parabola sync --stellar-start-ledger 500000 --watch --interval 15000
 parabola serve --token "$PARABOLA_API_TOKEN" --port 8787
 parabola store --token "$PARABOLA_STORE_TOKEN" --port 8788
 parabola list --store-url "$PARABOLA_STORE_URL" --store-token "$PARABOLA_STORE_TOKEN"
+parabola openapi --server api
+parabola openapi --server store
 ```
 
-Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`. `list`, `reconcile`, `resolve`, `sync`, and `serve` accept `--store-url`/`--store-token` or `PARABOLA_STORE_URL`/`PARABOLA_STORE_TOKEN` to use a remote store server instead of local directories. The Helm chart in [`deploy/helm/parabola`](deploy/helm/parabola/README.md) deploys these roles with file, PostgreSQL, or remote store configuration.
+Every command accepts `--output table|json|ndjson` (default: `table`) and `--json` as an alias for `--output json`. Results are always written to standard output, and diagnostics and errors are written to standard error, so standard output never contains diagnostics in `json` or `ndjson` modes. `sync --watch` runs the indexer worker on an interval and stops cleanly on `SIGINT` or `SIGTERM`. `serve` and `store` use the same shutdown behavior. `store` starts the remote store server over file backed transfer and cursor stores, and reads its bearer token from `--token` or `PARABOLA_STORE_TOKEN`. `report` also accepts `--format csv`. `list`, `report`, `reconcile`, `resolve`, `sync`, and `serve` accept `--store-url`/`--store-token` or `PARABOLA_STORE_URL`/`PARABOLA_STORE_TOKEN` to use a remote store server instead of local directories. The Helm chart in [`deploy/helm/parabola`](deploy/helm/parabola/README.md) deploys these roles with file, PostgreSQL, or remote store configuration.
 
 Errors are printed to standard error in the chosen format: `error [<CODE>]: <message>` in `table` mode, and `{"error":{"code":"...","message":"...","context":{...}}}` in `json` (pretty-printed) and `ndjson` (single-line) modes.
 
@@ -540,7 +626,7 @@ logger.log({
 });
 ```
 
-The API records `parabola_api_requests_total` and `parabola_api_request_duration_ms` with method, route, and status labels, and can call `onRequest` for every completed request. The store server records `parabola_store_requests_total` and `parabola_store_request_duration_ms` with the same shape. The indexer worker records `parabola_indexer_task_total`, `parabola_indexer_task_duration_ms`, `parabola_indexer_cycle_total`, and `parabola_indexer_cycle_duration_ms`. The webhook dispatcher records `parabola_webhook_enqueued_total`, `parabola_webhook_delivery_attempt_total`, `parabola_webhook_delivery_total`, `parabola_webhook_delivery_duration_ms`, and `parabola_webhook_replay_total`. Pass `metrics` to `createApiServer`, `createStoreServer`, `createIndexerWorker`, or `WebhookDispatcher` to connect a collector.
+The API records `parabola_api_requests_total` and `parabola_api_request_duration_ms` with method, route, and status labels, and can call `onRequest` for every completed request. The store server records `parabola_store_requests_total` and `parabola_store_request_duration_ms` with the same shape. The indexer worker records `parabola_indexer_task_total`, `parabola_indexer_task_duration_ms`, `parabola_indexer_cycle_total`, and `parabola_indexer_cycle_duration_ms`. The webhook dispatcher records `parabola_webhook_enqueued_total`, `parabola_webhook_delivery_attempt_total`, `parabola_webhook_delivery_total`, `parabola_webhook_delivery_duration_ms`, and `parabola_webhook_replay_total`. Transfers record `parabola_retry_attempts_total` and `parabola_retry_failures_total` (`reason` is `exhausted`, `timeout` or `not_retryable`) for their RPC and Iris reads. Pass `metrics` to `createApiServer`, `createStoreServer`, `createIndexerWorker`, `WebhookDispatcher`, or `createSettlementRuntime` to connect a collector.
 
 To export directly through `@opentelemetry/api` without adding an OpenTelemetry runtime dependency to Parabola, pass any OpenTelemetry `Meter` into `createOpenTelemetryMetrics(meter)`:
 
@@ -576,6 +662,8 @@ Each instrument is created once per metric name with its unit, description, and 
 | `parabola_webhook_delivery_total` | counter | `{delivery}` | `outcome` | none |
 | `parabola_webhook_delivery_duration_ms` | histogram | `ms` | `outcome` | `5, 10, 25, 50, 100, 250, 500, 1000, 2500, 5000, 10000, 30000` |
 | `parabola_webhook_replay_total` | counter | `{replay}` | `endpoint_id` | none |
+| `parabola_retry_attempts_total` | counter | `{attempt}` | `operation` | none |
+| `parabola_retry_failures_total` | counter | `{failure}` | `operation`, `reason` | none |
 
 ## Webhooks
 
@@ -643,7 +731,50 @@ app.post("/parabola/events", async (request, response) => {
 
 Delivery is at least once. The dispatcher retries `408`, `429`, and `5xx` responses with exponential backoff, honors `Retry-After`, and stops after `maxAttempts`. Other `4xx` responses are terminal. Use `x-parabola-event-id` with `WebhookReplayGuard` to reject duplicates. `MemoryWebhookDeliveryStore` is for tests and single-process use. `FileWebhookDeliveryStore` coordinates one host. `dispatchDue()` sends one batch of due deliveries, so call it on a timer or from your worker loop. `transferWebhookEvent()` maps a stored transfer record to `transfer.updated`, `transfer.minted`, `transfer.pending`, `transfer.recoverable`, or `transfer.failed`.
 
-**Payload change:** the `data` object of each transfer webhook event is the stored record, and now includes `schemaVersion`, `metadata`, and `tags` when present. `metadata` and `tags` are stored in the transfer store and sent to webhook receivers, never placed on chain. Receivers that validate a strict payload shape must accept these additive fields.
+**Payload change:** the `data` object of each transfer webhook event is the stored record, and now includes `schemaVersion`, `metadata`, and `tags` when present. `metadata` and `tags` are stored in the transfer store and sent to webhook receivers, never placed on chain. Receivers that validate a strict payload shape must accept these additive fields. Transfer webhook events also carry a `traceContext` object (`traceId`, `spanId`, `traceFlags`, and `traceState` when set) at `event.traceContext` and inside `data`, so receivers can join their own telemetry to the transfer trace. It is omitted when the record has no trace.
+
+Endpoints default to the built-in `http` transport (`HttpWebhookTransport`), and `WebhookDispatcher` accepts custom `WebhookTransport` implementations by name (matching the `send(message)` contract used by `SqsWebhookTransport`) so signed events can be delivered to queues or streams with the same retry, dead-letter, and replay lifecycle:
+
+```typescript
+import {
+  WebhookConfigurationError,
+  WebhookDispatcher,
+  type WebhookTransport,
+} from "@asctp/parabola/webhooks";
+
+const queueTransport: WebhookTransport = {
+  name: "queue",
+  validateDestination(destination, endpointId) {
+    if (!destination.startsWith("queue://")) {
+      throw new WebhookConfigurationError(
+        "Queue endpoints must use queue://<topic>",
+        endpointId,
+      );
+    }
+  },
+  async send({ endpoint, headers, payload }) {
+    await broker.publish(
+      endpoint.url.slice("queue://".length),
+      payload,
+      headers,
+    );
+    return { ok: true };
+  },
+};
+
+const queueDispatcher = new WebhookDispatcher({
+  endpoints: [
+    {
+      id: "orders-stream",
+      url: "queue://orders",
+      secret: process.env.PARABOLA_WEBHOOK_SECRET!,
+      transport: "queue",
+    },
+  ],
+  store,
+  transports: { queue: queueTransport },
+});
+```
 
 Endpoints are read from the store on each enqueue and delivery, so a change applies without rebuilding the dispatcher. `WebhookEndpointManager` validates URLs and secrets, rejects duplicate ids, and reports missing endpoints. `listFailed()` returns terminal deliveries, and `redeliver(id)` resets a failed delivery to pending with a fresh attempt budget:
 
@@ -654,6 +785,26 @@ if (failed[0]) {
   await dispatcher.dispatchDue();
 }
 ```
+
+### Rotating a signing secret
+
+`rotate(endpointId, { overlapMs })` replaces an endpoint's secret without a window where deliveries fail. The new secret becomes active and signs every delivery; the one it replaces becomes retiring and keeps signing alongside it for `overlapMs`, after which it is dropped. Pass `secret` and `id` to choose them, or let the manager generate both. `expireSecrets()` removes retiring secrets whose overlap has ended from storage.
+
+```typescript
+const manager = new WebhookEndpointManager(endpointStore);
+const endpoint = await manager.rotate("orders", { overlapMs: 24 * 60 * 60_000 });
+// hand endpoint.secret to the receiver; until the overlap ends both secrets verify
+```
+
+During an overlap the header carries one signature per secret. It extends the format above, so a receiver that reads only `t` and `v1` keeps verifying against the newest active secret:
+
+```
+t=<unix-seconds>,v1=<hex>,kid=<active-id>,v1.<retiring-id>=<hex>
+```
+
+`v1` is always the newest active secret's signature and `kid` names it; each `v1.<id>` is a retiring secret's. A receiver changing secrets can pass every secret it holds, with or without ids: `verifyWebhookSignature({ secret: [newSecret, oldSecret], header, body })` accepts the request if any signature matches a secret, comparing a signature only with the secret of the same id when the receiver gave one.
+
+Each endpoint now keeps its secrets in `secrets` (an id, the value, a creation time and a state of `active` or `retiring`), and `secret` stays as a read alias for the newest active one. Endpoints stored with only `secret` keep working unchanged: they sign with that secret under the id `legacy`, and the first `rotate` writes them in the new shape. `migrateWebhookEndpoint()` does the same conversion for your own storage.
 
 ## Provider conformance
 
@@ -696,6 +847,7 @@ The distinction that matters most in a service is between a transfer that is mer
 | `TransferError` without a code | A real failure after the burn, for example the mint step was rejected. | Stop, typically `502` |
 | `SubmissionTimeoutError` | A transaction was broadcast but not confirmed in time. `hash` names it. | Reconcile against the chain |
 | `IrisRequestError` | Circle's Iris API returned a non-OK response or the request failed. `status` holds the HTTP status when there was a response. | Treat as an upstream outage |
+| `TransferAbortedError` | Your `AbortSignal` stopped the transfer. `phase` says where. `burnTxHash` is set when the burn is on chain. | See [Cancelling a transfer](#cancelling-a-transfer) |
 
 `transfer()` burns on the source chain before it polls for an attestation, so a rejection does not mean nothing happened. Any failure after the burn is thrown as a `TransferError` carrying `burnTxHash`, so you always keep the hash you need to recover:
 
@@ -717,6 +869,29 @@ try {
 
 A `404` from Iris is not an error. It means the burn has not been indexed yet, and `pollForAttestation` keeps polling through it. A persistent `5xx` is different: after five consecutive failures, polling stops with an `IrisRequestError` rather than running out the clock, so an Iris outage is distinguishable from a slow attestation instead of looking identical to one.
 
+## Cancelling a transfer
+
+Pass an `AbortSignal` as `options.signal` to `transfer()` and `completeMint()`, or as `signal` to `runtime.execute()` and `runtime.reconcile()`. The indexer worker already takes one.
+
+```typescript
+const controller = new AbortController();
+req.on("close", () => controller.abort());
+
+await runtime.execute(params, {
+  idempotencyKey: "order-123",
+  signal: controller.signal,
+});
+```
+
+The signal is checked between steps: before the fee quote, the recipient check, the burn, attestation polling and the mint. It also ends the wait between attestation polls at once. A request or transaction that was already sent is never cut off, because that would leave its outcome unknown. So an abort while a send is in flight takes effect when it returns.
+
+The result is a `TransferAbortedError`, and what it means depends on `burnTxHash`:
+
+- **No `burnTxHash`.** Nothing was sent. `execute()` removes the record, so the same idempotency key can run again from the start.
+- **`burnTxHash` set.** The burn is on chain. `execute()` leaves the record in the last phase it confirmed and releases the lease. Call `execute()` again with the same key and a `destinationSigner` to resume it from attestation, or use `completeMint()` with the burn hash.
+
+A custom `AttestationAdapter` receives the signal on `poll()` and should stop waiting when it aborts.
+
 ## Environment variables
 
 Parabola's contract addresses, RPC URLs, and Iris endpoints are baked in for both mainnet and testnet, selected by the `network` parameter (see [Choosing a network](#choosing-a-network)). The examples read keys from your environment:
@@ -737,6 +912,36 @@ Network configuration used internally:
 | Arc RPC | `https://rpc.mainnet.arc.io` (chain ID `5042`) | `https://rpc.testnet.arc.io` (chain ID `5042002`) |
 | Stellar Soroban RPC | `https://mainnet.sorobanrpc.com` | `https://soroban-testnet.stellar.org` |
 | Iris API | `https://iris-api.circle.com/v2/` | `https://iris-api-sandbox.circle.com/v2/` |
+
+### Settlement reports
+
+`buildSettlementReport(store, period, options)` from `@asctp/parabola/execution` summarizes the transfers created in a period. `parabola report` and `GET /reports/settlement` return the same report.
+
+```typescript
+import {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  settlementReportPeriod,
+} from "@asctp/parabola/execution";
+
+const period = settlementReportPeriod("2026-12-01", "2026-12-31", "Africa/Lagos");
+const report = await buildSettlementReport(store, period);
+const csv = formatSettlementReportCsv(report);
+```
+
+How each figure is defined:
+
+- **Period.** A transfer is in the period when its `createdAt` is at or after the start of day `from` and before the start of the day after `to`, both in `tz`. Days follow the zone's daylight saving rules, so a day can be 23 or 25 hours long.
+- **Phase.** Each transfer's phase at the end of the period, read from its timeline: the `to` of the last transition at or before the period end. A transfer created in the period and minted after the end is in flight for that period, so the figures do not change with the day the report is run. A record whose timeline does not show its phase at the end, for example one without timeline entries that changed after the end, makes the report fail rather than guess.
+- **Speed.** `transferMode` on the record, or `unknown` when it was never set, for example a transfer still `planned`.
+- **`amount`.** The sum of the records' `amount` in USDC. Arc amounts have 6 decimals and Stellar amounts 7, so sums are exact integers at 7 decimals, formatted without trailing zeros.
+- **`fee`.** The sum of the records' `fee`, the quoted fast transfer fee. It is `0` for standard transfers, and it is not the fee the attestation charged.
+- **`settled`, `failed`, `inFlight`.** Transfers in the phase `minted` at the period end, in `failed`, and in any other phase.
+- **`successRatio`.** `settled / (settled + failed)`. Transfers still in flight are left out. `null` when none ended.
+- **`durationMs`.** Nearest-rank p50, p90 and p99 of the completion durations of settled transfers on the route. `null` when none settled.
+- **`inFlight`.** Every transfer in the period that is not `minted` or `failed` at the period end. One is `stuck` when it is `recoverable` at the period end or has not been updated for `stuckAfterMs` (default one hour, measured when the report is built).
+
+`groups` has one row per route, network, speed and phase. `routes` sums the groups of a route, network and speed, and `totals` sums all of them. The CSV has a header and one line per group, with the columns `from,to,network,speed,phase,count,amount,fee` in that order, so the totals equal the sum of its rows.
 
 ## Operational notes
 

@@ -1,6 +1,15 @@
+import {
+  type CostReader,
+  mergeTransferCosts,
+  readNetworkFee,
+} from "../costs.js";
 import { randomUUID } from "node:crypto";
 import type { TransferResult } from "../types.js";
-import type { TransferRecord, TransferStore } from "./contracts.js";
+import type {
+  TransferRecord,
+  TransferStore,
+  TransferTimelineSource,
+} from "./contracts.js";
 import {
   InvalidIdempotencyKeyError,
   TransferConflictError,
@@ -9,6 +18,8 @@ import {
   TransferPersistenceError,
 } from "./errors.js";
 import { resultFromRecord } from "./record.js";
+import { throwIfAborted } from "../utils/abort.js";
+import { appendTransitionEntry } from "./timeline.js";
 
 const DEFAULT_LEASE_MS = 60_000;
 
@@ -21,8 +32,13 @@ export interface TransferEvidence {
 export interface ReconcileTransferOptions {
   idempotencyKey: string;
   evidence: TransferEvidence;
+  source?: TransferTimelineSource;
   owner?: string;
   leaseMs?: number;
+  /** Reads the network fee of burn and mint transactions the record has no cost for yet. */
+  costs?: CostReader;
+  /** Checked once the lease is held and before anything is written. The lease is released. */
+  signal?: AbortSignal;
 }
 
 export interface ReconcileTransferOutcome {
@@ -93,6 +109,7 @@ function assertMatches(
 function reconcileRecord(
   record: TransferRecord,
   evidence: TransferEvidence,
+  source: TransferTimelineSource,
 ): boolean {
   if (record.phase === "failed") {
     throw new TransferEvidenceError(
@@ -128,6 +145,7 @@ function reconcileRecord(
       );
     }
 
+    const previousPhase = record.phase;
     let changed = false;
     if (record.burnTxHash === undefined && evidence.burnTxHash !== undefined) {
       record.burnTxHash = evidence.burnTxHash;
@@ -146,6 +164,7 @@ function reconcileRecord(
     }
     if (record.phase !== "minted") {
       record.phase = "minted";
+      delete record.stuckNotifiedAt;
       changed = true;
     }
     if (record.error !== undefined) {
@@ -154,9 +173,17 @@ function reconcileRecord(
     }
 
     if (changed) {
-      record.updatedAt = Date.now();
+      const now = Date.now();
+      record.updatedAt = now;
       delete record.result;
       record.result = resultFromRecord(record);
+      appendTransitionEntry(record, {
+        from: previousPhase,
+        to: record.phase,
+        timestamp: now,
+        source,
+        evidence,
+      });
     }
     return changed;
   }
@@ -165,6 +192,7 @@ function reconcileRecord(
     return false;
   }
 
+  const previousPhase = record.phase;
   let changed = false;
   if (record.burnTxHash === undefined) {
     record.burnTxHash = evidence.burnTxHash;
@@ -181,15 +209,57 @@ function reconcileRecord(
   if (record.phase === "planned" || record.phase === "burning") {
     record.phase = "burned";
     delete record.error;
+    delete record.stuckNotifiedAt;
     changed = true;
   }
 
   if (changed) {
-    record.updatedAt = Date.now();
+    const now = Date.now();
+    record.updatedAt = now;
     delete record.result;
     record.result = resultFromRecord(record);
+    appendTransitionEntry(record, {
+      from: previousPhase,
+      to: record.phase,
+      timestamp: now,
+      source,
+      evidence,
+    });
   }
   return changed;
+}
+
+async function addMissingNetworkFees(
+  record: TransferRecord,
+  reader: CostReader,
+): Promise<boolean> {
+  const steps = [
+    { step: "burn" as const, chain: record.from, hash: record.burnTxHash },
+    { step: "mint" as const, chain: record.to, hash: record.mintTxHash },
+  ];
+  let added = false;
+  for (const { step, chain, hash } of steps) {
+    const known = record.costs?.networkFees.some(
+      (fee) => fee.step === step && fee.transactionHash === hash,
+    );
+    if (hash === undefined || known) {
+      continue;
+    }
+    const fee = await readNetworkFee(reader, {
+      step,
+      chain,
+      transactionHash: hash,
+      network: record.network,
+    });
+    if (fee) {
+      record.costs = mergeTransferCosts(record.costs, { networkFees: [fee] });
+      added = true;
+    }
+  }
+  if (added) {
+    record.updatedAt = Date.now();
+  }
+  return added;
 }
 
 export async function reconcileTransfer(
@@ -218,8 +288,22 @@ export async function reconcileTransfer(
     if (!record) {
       throw new TransferNotFoundError(idempotencyKey);
     }
+    throwIfAborted(options.signal, record.phase, record.burnTxHash);
 
-    const changed = reconcileRecord(record, evidence);
+    if (record.quarantined === true) {
+      return { record, result: resultFromRecord(record), changed: false };
+    }
+
+    let changed = reconcileRecord(
+      record,
+      evidence,
+      options.source ?? "reconciler",
+    );
+    if (options.costs && (await addMissingNetworkFees(record, options.costs))) {
+      changed = true;
+      delete record.result;
+      record.result = resultFromRecord(record);
+    }
     if (changed) {
       try {
         await store.put(record);

@@ -10,6 +10,12 @@ import {
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
+  evaluateTransferPolicy,
+  storeUsage,
+  type TransferPolicy,
+} from "./execution/policy.js";
+import type { SettlementMetrics } from "./observability.js";
+import {
   executeTransfer,
   type ExecuteTransferOptions,
   type ExecuteTransferOutcome,
@@ -50,7 +56,11 @@ import {
 } from "./indexer/stellar-sync.js";
 import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
-import { defaultSettlementDependencies } from "./providers/default.js";
+import type { SettlementTracer } from "./observability.js";
+import {
+  createDefaultSettlementDependencies,
+  defaultSettlementDependencies,
+} from "./providers/default.js";
 import type {
   EstimateFeeParams,
   FeeEstimate,
@@ -79,8 +89,16 @@ export {
 
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  /**
+   * Applied to every `execute()` that does not pass its own, and reported as the `policy`
+   * check of `simulateTransfer()`.
+   */
+  policy?: ExecuteTransferOptions["policy"];
   durationEstimator?: DurationEstimatorOptions;
   errorReporter?: ErrorReporter;
+  /** Receives retry attempt and failure counts for every transfer's reads. */
+  metrics?: SettlementMetrics;
+  tracer?: SettlementTracer;
 }
 
 export interface SettlementRuntime {
@@ -106,6 +124,8 @@ export interface SettlementRuntime {
   watchArcMints(options: ArcWatchOptions): ArcLogWatcher;
   syncStellarBurns(options: StellarSyncOptions): Promise<StellarSyncResult>;
   syncStellarMints(options: StellarSyncOptions): Promise<StellarSyncResult>;
+  /** Tracer used by runtime operations when a call does not supply its own. */
+  readonly tracer?: SettlementTracer;
 }
 
 const defaultKernel = createSettlementKernel(defaultSettlementDependencies);
@@ -114,12 +134,21 @@ export function createSettlementRuntime(
   store: TransferStore,
   options: SettlementRuntimeOptions = {},
 ): SettlementRuntime {
-  const kernel = options.kernel ?? defaultKernel;
+  const tracer = options.tracer;
+  const kernel =
+    options.kernel ??
+    (tracer
+      ? createSettlementKernel(createDefaultSettlementDependencies({ tracer }))
+      : defaultKernel);
   const durationEstimator = createDurationEstimator(
     store,
     options.durationEstimator,
   );
   const errorReporter = options.errorReporter ?? noopErrorReporter;
+  // An explicit undefined tracer on a call would otherwise hide the runtime tracer.
+  const withTracer = <T extends { tracer?: SettlementTracer }>(
+    callOptions: T,
+  ): T => ({ ...callOptions, tracer: callOptions.tracer ?? tracer });
 
   const capture = async <T>(
     phase: string,
@@ -139,6 +168,7 @@ export function createSettlementRuntime(
   };
 
   return {
+    tracer,
     estimateFee(params) {
       return estimateFee({
         ...params,
@@ -147,7 +177,16 @@ export function createSettlementRuntime(
     },
     execute(params, executeOptions) {
       return capture("execute", executeOptions.idempotencyKey, () =>
-        executeTransfer(kernel, store, params, executeOptions),
+        executeTransfer(
+          kernel,
+          store,
+          params,
+          withTracer({
+            ...executeOptions,
+            policy: executeOptions.policy ?? options.policy,
+            metrics: executeOptions.metrics ?? options.metrics,
+          }),
+        ),
       );
     },
     reconcile(reconcileOptions) {
@@ -160,39 +199,69 @@ export function createSettlementRuntime(
         kernel.resolveBurn(params),
       );
     },
-    simulateTransfer(params) {
-      return kernel.simulateTransfer
+    async simulateTransfer(params) {
+      const report = await (kernel.simulateTransfer
         ? kernel.simulateTransfer(params)
-        : defaultKernel.simulateTransfer(params);
+        : defaultKernel.simulateTransfer(params));
+      if (!options.policy) {
+        return report;
+      }
+      const policy: TransferPolicy =
+        typeof options.policy === "function"
+          ? await options.policy()
+          : options.policy;
+      const decision = await evaluateTransferPolicy(
+        policy,
+        {
+          from: params.from,
+          to: params.to,
+          network: params.network ?? "mainnet",
+          amount: params.amount,
+          recipient: params.recipient,
+          sourceAddress: params.sourceAddress,
+        },
+        { usage: storeUsage(store, policy.id) },
+      );
+      const checks = [
+        ...report.checks,
+        {
+          name: "policy" as const,
+          status: decision.allowed ? ("pass" as const) : ("fail" as const),
+          reason: decision.allowed
+            ? `allowed by policy ${policy.id}`
+            : `rule ${decision.ruleId}: ${decision.reason}`,
+        },
+      ];
+      return { ...report, ok: report.ok && decision.allowed, checks };
     },
     indexArcBurns(indexOptions) {
       return capture("indexArcBurns", undefined, () =>
-        indexArcBurns(store, indexOptions),
+        indexArcBurns(store, withTracer(indexOptions)),
       );
     },
     indexArcMints(indexOptions) {
       return capture("indexArcMints", undefined, () =>
-        indexArcMints(store, indexOptions),
+        indexArcMints(store, withTracer(indexOptions)),
       );
     },
     indexStellarBurns(indexOptions) {
       return capture("indexStellarBurns", undefined, () =>
-        indexStellarBurns(store, indexOptions),
+        indexStellarBurns(store, withTracer(indexOptions)),
       );
     },
     indexStellarMints(indexOptions) {
       return capture("indexStellarMints", undefined, () =>
-        indexStellarMints(store, indexOptions),
+        indexStellarMints(store, withTracer(indexOptions)),
       );
     },
     syncArcBurns(syncOptions) {
       return capture("syncArcBurns", undefined, () =>
-        syncArcBurns(store, syncOptions),
+        syncArcBurns(store, withTracer(syncOptions)),
       );
     },
     syncArcMints(syncOptions) {
       return capture("syncArcMints", undefined, () =>
-        syncArcMints(store, syncOptions),
+        syncArcMints(store, withTracer(syncOptions)),
       );
     },
     watchArcBurns(watchOptions) {
@@ -203,12 +272,12 @@ export function createSettlementRuntime(
     },
     syncStellarBurns(syncOptions) {
       return capture("syncStellarBurns", undefined, () =>
-        syncStellarBurns(store, syncOptions),
+        syncStellarBurns(store, withTracer(syncOptions)),
       );
     },
     syncStellarMints(syncOptions) {
       return capture("syncStellarMints", undefined, () =>
-        syncStellarMints(store, syncOptions),
+        syncStellarMints(store, withTracer(syncOptions)),
       );
     },
   };

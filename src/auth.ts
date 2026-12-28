@@ -1,5 +1,11 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import {
+  type ApiKeyInfo,
+  type ApiKeyStore,
+  isApiKey,
+  verifyApiKey,
+} from "./api-keys.js";
 import type { SettlementLogger } from "./observability.js";
 
 export const DEFAULT_MIN_TOKEN_LENGTH = 32;
@@ -49,7 +55,8 @@ interface FailureEntry {
 }
 
 export type AuthCheckResult =
-  | { ok: true; tokenIndex: number }
+  /** `tokenIndex` is -1 and `apiKey` is set when a managed API key matched. */
+  | { ok: true; tokenIndex: number; apiKey?: ApiKeyInfo }
   | { ok: false; status: 401; error: string }
   | { ok: false; status: 429; error: string; retryAfterSeconds: number };
 
@@ -157,10 +164,11 @@ export class BearerAuthGuard {
     tokens: string | readonly string[],
     options: AuthOptions = {},
     logger?: SettlementLogger,
+    private readonly apiKeys?: ApiKeyStore,
   ) {
     const minTokenLength = options.minTokenLength ?? DEFAULT_MIN_TOKEN_LENGTH;
     const unique = [...new Set(typeof tokens === "string" ? [tokens] : tokens)];
-    if (unique.length === 0) {
+    if (unique.length === 0 && apiKeys === undefined) {
       throw new RangeError("At least one bearer token must be configured");
     }
     for (const token of unique) {
@@ -225,6 +233,13 @@ export class BearerAuthGuard {
     }
 
     const presented = extractBearerToken(authorization);
+    if (this.apiKeys && presented !== undefined && isApiKey(presented)) {
+      const verified = await verifyApiKey(this.apiKeys, presented, timestamp);
+      if (verified.ok) {
+        this.entries.delete(address);
+        return { ok: true, tokenIndex: -1, apiKey: verified.key };
+      }
+    }
     // Compare against every configured token, even after a match, so the
     // timing does not reveal which token (or how many) matched.
     let matchIndex = -1;
