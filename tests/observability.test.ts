@@ -335,6 +335,10 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
+    metrics.counter("parabola_api_key_requests_total", 1, {
+      key_id: "0123456789abcdef",
+      route_group: "transfers",
+    });
     metrics.counter("parabola_retry_attempts_total", 1, {
       operation: "iris.fees",
     });
@@ -405,7 +409,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(25);
+    expect(fake.counterAdds).toHaveLength(26);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
