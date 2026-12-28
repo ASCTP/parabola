@@ -3,11 +3,13 @@
 // flag cannot be accepted by one and missing from another.
 
 import { DEFAULT_GENERATED_TOKEN_BYTES } from "./auth.js";
+import { API_KEY_SCOPES } from "./api-keys.js";
 import { MAX_TRANSFER_PAGE_LIMIT } from "./execution/query.js";
 
 export const DEFAULT_STORE_DIR = ".parabola/transfers";
 export const DEFAULT_CURSOR_DIR = ".parabola/cursors";
 export const DEFAULT_INBOX_DIR = ".parabola/inbox";
+export const DEFAULT_API_KEYS_FILE = ".parabola/api-keys.json";
 export const DEFAULT_WEBHOOK_DIR = ".parabola/webhooks/deliveries";
 export const DEFAULT_ARC_CONFIRMATIONS = 12;
 export const DEFAULT_INTERVAL_MS = 15_000;
@@ -263,6 +265,11 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       HOST,
       flag("port", "Bind port", { value: "n", default: 8787 }),
       optional("token", "value", "Bearer token, or set PARABOLA_API_TOKEN"),
+      optional(
+        "api-keys-file",
+        "path",
+        "Also accept API keys from this file (see parabola keys)",
+      ),
       optional("webhook-dir", "path", "Webhook delivery store directory"),
       optional("health-streams", "list", "Streams for /health (arc:burns,...)"),
       flag("arc-max-lag", "Arc block lag before /health is degraded", {
@@ -390,6 +397,37 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       required("key", "idempotencyKey", "Transfer to unquarantine"),
     ],
     examples: ["parabola unquarantine --key order-123"],
+  },
+  {
+    name: "keys",
+    args: "create | list | revoke <id> | rotate <id> | usage",
+    summary: "Create, list, revoke, and rotate API keys",
+    flags: [
+      ...CLI_OUTPUT_FLAGS,
+      flag("keys-file", "API key file", {
+        value: "path",
+        default: DEFAULT_API_KEYS_FILE,
+      }),
+      optional("owner", "name", "Who the key belongs to (required for create)"),
+      flag(
+        "scope",
+        "Scope granted to the key, repeatable (required for create)",
+        {
+          value: "scope",
+          choices: API_KEY_SCOPES,
+          repeatable: true,
+        },
+      ),
+      optional("name", "text", "Label for create"),
+      optional("expires-in", "secs", "Expiry for create"),
+      flag("overlap", "For rotate: seconds the old key keeps working", {
+        value: "secs",
+        default: 0,
+      }),
+    ],
+    examples: [
+      "parabola keys create --owner ops --scope parabola:read --expires-in 86400",
+    ],
   },
   {
     name: "policy check",

@@ -14,6 +14,7 @@ import type { EventInboxStore } from "./indexer/inbox.js";
 import type { StellarSyncResult } from "./indexer/stellar-sync.js";
 import {
   runInSpan,
+  type SettlementLogger,
   type SettlementMetrics,
   type SettlementTracer,
   type TraceContext,
@@ -118,6 +119,8 @@ export interface IndexerWorkerOptions {
   /** Optional clock override. Defaults to Date.now. */
   now?: () => number;
   errorReporter?: ErrorReporter;
+  /** Optional structured logger; task failures are logged with redacted context. */
+  logger?: SettlementLogger;
   /**
    * Tracer for worker cycle and task spans. Defaults to `runtime.tracer`, so a
    * tracer configured only on the runtime still produces indexer spans.
@@ -672,6 +675,17 @@ export function createIndexerWorker(
               reportUnexpectedError(options.errorReporter, error, {
                 component: "worker",
                 phase: task.name,
+              });
+              options.logger?.log({
+                time: new Date(failedAt).toISOString(),
+                level: "error",
+                component: "worker",
+                event: "worker.task.failed",
+                message: `Indexer task ${task.name} failed`,
+                context: {
+                  task: task.name,
+                  error: error instanceof Error ? error.message : String(error),
+                },
               });
               options.onError?.(error, task.name);
               return { task: task.name, ok: false, error };

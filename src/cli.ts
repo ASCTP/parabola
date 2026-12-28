@@ -5,6 +5,7 @@ import {
 } from "./api.js";
 import {
   CLI_COMMANDS,
+  DEFAULT_API_KEYS_FILE,
   DEFAULT_ARC_CONFIRMATIONS,
   DEFAULT_CURSOR_DIR,
   DEFAULT_DRAIN_DEADLINE_MS,
@@ -22,6 +23,14 @@ import {
 } from "./cli-reference.js";
 import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
 import { FileWebhookDeliveryStore } from "./webhooks/file-store.js";
+import {
+  API_KEY_SCOPES,
+  apiKeyInfo,
+  createApiKey,
+  FileApiKeyStore,
+  revokeApiKey,
+  rotateApiKey,
+} from "./api-keys.js";
 import {
   evaluateTransferPolicy,
   loadTransferPolicyFile,
@@ -1281,6 +1290,7 @@ async function serveCommand(
   const indexerThresholds = parseIndexerThresholdsFlags(parsed);
 
   const { store, cursorStore, inboxStore } = openStores(parsed);
+  const apiKeysFile = stringFlag(parsed, "api-keys-file");
   const api = createApiServer({
     store,
     cursorStore,
@@ -1289,6 +1299,7 @@ async function serveCommand(
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
+    ...(apiKeysFile ? { apiKeys: new FileApiKeyStore(apiKeysFile) } : {}),
     ...(indexerStreams ? { indexerStreams } : {}),
     ...(indexerThresholds ? { indexerThresholds } : {}),
   });
@@ -1447,6 +1458,101 @@ async function storeCommand(
     token: stringFlag(parsed, "token", process.env.PARABOLA_STORE_TOKEN),
   });
   return await runUntilSignal(server, io, format);
+}
+
+async function keysCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  const [action, id, ...extra] = parsed.positionals;
+  const needsId = action === "revoke" || action === "rotate";
+  if (
+    !["create", "list", "revoke", "rotate", "usage"].includes(action ?? "") ||
+    (needsId ? id === undefined : id !== undefined) ||
+    extra.length > 0
+  ) {
+    throw new CliUsageError(
+      "Usage: parabola keys create --owner <name> --scope <scope> | list | revoke <id> | rotate <id> | usage",
+      { command: "keys" },
+    );
+  }
+  assertKnownFlags(parsed, "keys");
+  const store = new FileApiKeyStore(
+    stringFlag(parsed, "keys-file", DEFAULT_API_KEYS_FILE) as string,
+  );
+  const seconds = (name: string) => {
+    const value = integerFlag(parsed, name);
+    return value === undefined ? undefined : value * 1000;
+  };
+  const created = (key: string, record: { id: string; owner: string }) =>
+    `${key}\nkey id ${record.id} for ${record.owner}. Store the key now: it is not shown again.`;
+
+  if (action === "create") {
+    const expiresIn = seconds("expires-in");
+    const name = stringFlag(parsed, "name");
+    const result = await createApiKey(store, {
+      owner: requiredStringFlag(parsed, "owner"),
+      scopes: repeatedStringFlag(parsed, "scope"),
+      ...(name === undefined ? {} : { name }),
+      ...(expiresIn === undefined ? {} : { expiresAt: Date.now() + expiresIn }),
+    });
+    write(
+      io,
+      formatOutput(format, result, () => created(result.key, result.record)),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if (action === "rotate") {
+    const overlapMs = seconds("overlap");
+    const result = await rotateApiKey(store, id as string, {
+      ...(overlapMs === undefined ? {} : { overlapMs }),
+    });
+    write(
+      io,
+      formatOutput(format, result, () => created(result.key, result.record)),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if (action === "revoke") {
+    const record = await revokeApiKey(store, id as string);
+    write(
+      io,
+      formatOutput(format, record, () => `revoked ${record.id}`),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if (action === "usage") {
+    const usage = await store.usage();
+    write(
+      io,
+      formatOutput(format, usage, () =>
+        usage
+          .map((entry) => `${entry.keyId}  ${entry.routeGroup}  ${entry.count}`)
+          .join("\n"),
+      ),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  const keys = (await store.list()).map(apiKeyInfo);
+  const now = Date.now();
+  write(
+    io,
+    formatOutput(format, keys, () =>
+      keys
+        .map((key) => {
+          const state =
+            key.revokedAt !== undefined && key.revokedAt <= now
+              ? "revoked"
+              : key.expiresAt !== undefined && key.expiresAt <= now
+                ? "expired"
+                : "active";
+          return `${key.id}  ${key.owner}  ${key.scopes.join(",")}  ${state}`;
+        })
+        .join("\n"),
+    ),
+  );
+  return CLI_EXIT_CODES.OK;
 }
 
 async function policyCommand(
@@ -1682,6 +1788,10 @@ async function runCli(
     if (command === "token") {
       format = outputFormatFlag(parsed);
       return await tokenCommand(parsed, io, format);
+    }
+    if (command === "keys") {
+      format = outputFormatFlag(parsed);
+      return await keysCommand(parsed, io, format);
     }
     if (command === "policy") {
       format = outputFormatFlag(parsed);
