@@ -10,6 +10,8 @@ export interface RetryPolicy {
   maxDelayMs: number;
   /** No retry starts once its wait would end past this budget, counted from the first attempt. */
   totalTimeoutMs: number;
+  /** Upper bound on one attempt, from its request until the response is read. A stalled attempt is aborted and retried. */
+  attemptTimeoutMs: number;
 }
 
 /** The `retry` transfer option: a partial policy merged over the defaults, or `false` to turn retries off. */
@@ -21,11 +23,15 @@ export interface RetryContext {
   metrics?: SettlementMetrics;
 }
 
+/** Default bound on one attempt. Long enough for a slow but healthy RPC or Iris response, short enough that a stalled connection is retried. */
+export const DEFAULT_RETRY_ATTEMPT_TIMEOUT_MS = 10_000;
+
 export const DEFAULT_RETRY_POLICY: Readonly<RetryPolicy> = Object.freeze({
   maxAttempts: 3,
   baseDelayMs: 500,
   maxDelayMs: 5_000,
   totalTimeoutMs: 30_000,
+  attemptTimeoutMs: DEFAULT_RETRY_ATTEMPT_TIMEOUT_MS,
 });
 
 export interface RetryHooks {
@@ -51,7 +57,7 @@ const TRANSIENT_ERROR_CODES = new Set([
 ]);
 
 function assertPolicyField(name: keyof RetryPolicy, value: number): void {
-  const min = name === "maxAttempts" ? 1 : 0;
+  const min = name === "maxAttempts" || name === "attemptTimeoutMs" ? 1 : 0;
   if (!Number.isInteger(value) || value < min) {
     throw new RangeError(
       `retry.${name} must be an integer of at least ${min}, got ${value}`,
@@ -169,7 +175,7 @@ function defaultSleep(ms: number): Promise<void> {
  * for reads: a send that timed out may have landed, so repeating it is not safe.
  */
 export async function retry<T>(
-  fn: (attempt: number) => Promise<T>,
+  fn: (attempt: number, signal: AbortSignal) => Promise<T>,
   policy: RetryPolicy,
   hooks: RetryHooks,
 ): Promise<T> {
@@ -182,7 +188,7 @@ export async function retry<T>(
 
   for (let attempt = 1; ; attempt += 1) {
     try {
-      return await fn(attempt);
+      return await fn(attempt, AbortSignal.timeout(policy.attemptTimeoutMs));
     } catch (error) {
       let reason: string | undefined;
       let delay = 0;
@@ -228,7 +234,7 @@ export function retryContext(
 /** `retry` with the policy and metrics a caller passed through a RetryContext. */
 export function retryRead<T>(
   operation: string,
-  fn: () => Promise<T>,
+  fn: (attempt: number, signal: AbortSignal) => Promise<T>,
   context: RetryContext = {},
   isRetryable: (error: unknown) => boolean = isTransientError,
 ): Promise<T> {

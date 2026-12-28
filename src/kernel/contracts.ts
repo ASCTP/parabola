@@ -1,3 +1,4 @@
+import type { SettlementTracer, TraceContext } from "../observability.js";
 import type {
   ChainId,
   CompleteMintParams,
@@ -91,6 +92,9 @@ export interface AttestationReadRequest {
   transactionHash: string;
   network: Network;
   retry?: RetryContext;
+  traceContext?: TraceContext;
+  route?: string;
+  idempotencyKey?: string;
 }
 
 export interface AttestationPollRequest extends AttestationReadRequest {
@@ -115,6 +119,8 @@ export interface FeeRequest {
   to: ChainId;
   network: Network;
   retry?: RetryContext;
+  traceContext?: TraceContext;
+  idempotencyKey?: string;
 }
 
 export interface FeeAdapter {
@@ -125,6 +131,7 @@ export interface SettlementDependencies {
   chains: Record<ChainId, ChainAdapter>;
   attestations: AttestationAdapter;
   fees: FeeAdapter;
+  tracer?: SettlementTracer;
 }
 
 export interface TransferProgress {
@@ -144,6 +151,8 @@ export interface TransferRunOptions {
   onProgress?: TransferProgressHandler;
   /** Receives retry attempt and failure counts for the reads this run makes. */
   metrics?: SettlementMetrics;
+  traceContext?: TraceContext;
+  idempotencyKey?: string;
 }
 
 export interface SettlementKernel {

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { Account, Keypair, rpc } from "@stellar/stellar-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
@@ -69,6 +70,7 @@ const POLICY: RetryPolicy = {
   baseDelayMs: 100,
   maxDelayMs: 1_000,
   totalTimeoutMs: 10_000,
+  attemptTimeoutMs: 10_000,
 };
 
 const NO_WAIT = { baseDelayMs: 0, maxDelayMs: 0 };
@@ -315,6 +317,18 @@ describe("retry", () => {
   });
 });
 
+const IRIS_COMPLETE_MESSAGE = (
+  JSON.parse(
+    readFileSync(
+      new URL(
+        "./fixtures/iris/testnet-messages-complete.json",
+        import.meta.url,
+      ),
+      "utf8",
+    ),
+  ) as { body: { messages: Array<Record<string, unknown>> } }
+).body.messages[0];
+
 describe("Iris reads", () => {
   const response = (status: number, body?: unknown, retryAfter?: string) => ({
     ok: status >= 200 && status < 300,
@@ -351,22 +365,48 @@ describe("Iris reads", () => {
     );
 
     await expect(
-      fetchFastTransferFeeBps(26, 27, true, { option: NO_WAIT }),
+      fetchFastTransferFeeBps(26, 27, true, undefined, { option: NO_WAIT }),
     ).resolves.toBe(1);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("aborts a stalled first attempt and returns the retried response", async () => {
+    let calls = 0;
+    const fetchMock = vi.fn((_url: string, init?: { signal?: AbortSignal }) => {
+      calls += 1;
+      if (calls === 1) {
+        // The server accepts the connection and never answers. Only the attempt signal ends it.
+        return new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(init.signal?.reason),
+          );
+        });
+      }
+      return Promise.resolve(
+        response(200, [{ finalityThreshold: 1000, minimumFee: 1 }]),
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(
+      fetchFastTransferFeeBps(26, 27, true, undefined, {
+        option: { ...NO_WAIT, attemptTimeoutMs: 20 },
+      }),
+    ).resolves.toBe(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("does not retry a 400 from the fee endpoint", async () => {
     const fetchMock = scriptFetch(response(400));
     await expect(
-      fetchFastTransferFeeBps(26, 27, true, { option: NO_WAIT }),
+      fetchFastTransferFeeBps(26, 27, true, undefined, { option: NO_WAIT }),
     ).rejects.toThrow("Iris fees request failed: 400");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("carries Iris's Retry-After on the error it throws", async () => {
     scriptFetch(response(429, undefined, "2"));
-    const error = await fetchFastTransferFeeBps(26, 27, true, {
+    const error = await fetchFastTransferFeeBps(26, 27, true, undefined, {
       option: false,
     }).catch((e) => e);
     expect(error).toBeInstanceOf(IrisRequestError);
@@ -376,13 +416,13 @@ describe("Iris reads", () => {
   it("makes one request when retries are turned off", async () => {
     const fetchMock = scriptFetch(response(503), response(200, []));
     await expect(
-      fetchFastTransferFeeBps(26, 27, true, { option: false }),
+      fetchFastTransferFeeBps(26, 27, true, undefined, { option: false }),
     ).rejects.toThrow("Iris fees request failed: 503");
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("retries an attestation read through an unreachable Iris", async () => {
-    const message = { status: "complete", attestation: "0xa", message: "0xm" };
+    const message = IRIS_COMPLETE_MESSAGE;
     const fetchMock = scriptFetch(
       new TypeError("fetch failed"),
       response(502),
