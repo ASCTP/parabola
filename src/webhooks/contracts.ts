@@ -165,6 +165,8 @@ export type TransferWebhookEventType =
   | "transfer.pending"
   | "transfer.recoverable"
   | "transfer.failed"
+  | "transfer.approval_requested"
+  | "transfer.approved"
   | "transfer.stuck"
   | "transfer.quarantined";
 

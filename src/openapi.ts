@@ -747,11 +747,14 @@ const TRANSFER_WEBHOOK_EVENT_TYPES = [
   "transfer.pending",
   "transfer.recoverable",
   "transfer.failed",
+  "transfer.approval_requested",
+  "transfer.approved",
 ] as const;
 
 const TRANSFER_ROUTES = ["arc->stellar", "stellar->arc"] as const;
 
 const TRANSFER_PHASES = [
+  "awaiting_approval",
   "planned",
   "burning",
   "burned",

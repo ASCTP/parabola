@@ -18,6 +18,7 @@ const DEFAULT_MAX_CONNECTIONS_PER_TOKEN = 10;
 export type TransferEventRoute = "arc->stellar" | "stellar->arc";
 
 const VALID_PHASES: ReadonlySet<TransferPhase> = new Set<TransferPhase>([
+  "awaiting_approval",
   "planned",
   "burning",
   "burned",

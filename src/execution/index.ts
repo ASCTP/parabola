@@ -36,6 +36,19 @@ export {
 } from "./file-store.js";
 export { MemoryTransferStore } from "./memory-store.js";
 export {
+  ApprovalError,
+  type ApprovalDecisionInput,
+  type ApprovalErrorReason,
+  type ApprovalRequirement,
+  approveTransfer,
+  expireApprovals,
+  listPendingApprovals,
+  rejectTransfer,
+  type TransferApproval,
+  type TransferApprovalState,
+  TransferAwaitingApprovalError,
+} from "./approvals.js";
+export {
   buildSettlementReport,
   formatSettlementReportCsv,
   SETTLEMENT_REPORT_CSV_COLUMNS,

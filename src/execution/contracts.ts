@@ -1,3 +1,4 @@
+import type { TransferApprovalState } from "./approvals.js";
 import type { TransferPolicyDecision } from "./policy.js";
 import type { TransferCosts } from "../costs.js";
 import type { TransferPhase } from "../kernel/state.js";
@@ -78,6 +79,8 @@ export interface TransferRecord {
   metadata?: TransferMetadata;
   /** Caller tags. Stored and filtered in the transfer store, never placed on chain. */
   tags?: string[];
+  /** Present when the transfer was held for approval. */
+  approval?: TransferApprovalState;
   /** The transfer policy's decision, when the execution ran under one. */
   policyDecision?: TransferPolicyDecision;
   timeline?: TransferTimelineEntry[];

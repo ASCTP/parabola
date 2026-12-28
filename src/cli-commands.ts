@@ -430,6 +430,44 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     ],
   },
   {
+    name: "approvals list",
+    summary: "List transfers held for approval",
+    flags: [...STORE, ...CLI_OUTPUT_FLAGS],
+    examples: ["parabola approvals list --output json"],
+  },
+  {
+    name: "approvals approve",
+    args: "<key>",
+    summary: "Record an approval for a transfer held for approval",
+    flags: [
+      ...STORE,
+      ...CLI_OUTPUT_FLAGS,
+      required(
+        "approver",
+        "id",
+        "Approver identity, must differ from the requester",
+      ),
+      optional("reason", "text", "Reason recorded with the decision"),
+    ],
+    examples: ["parabola approvals approve order-123 --approver ops-lead"],
+  },
+  {
+    name: "approvals reject",
+    args: "<key>",
+    summary: "Reject a transfer held for approval",
+    flags: [
+      ...STORE,
+      ...CLI_OUTPUT_FLAGS,
+      required(
+        "approver",
+        "id",
+        "Approver identity, must differ from the requester",
+      ),
+      optional("reason", "text", "Reason recorded with the decision"),
+    ],
+    examples: ["parabola approvals reject order-123 --approver ops-lead"],
+  },
+  {
     name: "policy check",
     summary: "Test a transfer policy against a hypothetical transfer",
     flags: [
