@@ -13,6 +13,10 @@ import {
   revokeApiKey,
   rotateApiKey,
 } from "./api-keys.js";
+  evaluateTransferPolicy,
+  loadTransferPolicyFile,
+  storeUsage,
+} from "./execution/policy.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
 import { formatDoctorReport, runDoctor } from "./doctor.js";
 import {
@@ -27,6 +31,7 @@ import {
 } from "./cli-format.js";
 import type { TransferStore } from "./execution/contracts.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import { findStuckTransfers, unquarantineTransfer } from "./execution/stuck.js";
 import { RemoteTransferStore } from "./execution/remote-store.js";
 import {
   MAX_TRANSFER_PAGE_LIMIT,
@@ -104,6 +109,8 @@ const USAGE = `Usage: parabola <command> [options]
 
 Commands:
   list       List stored transfer records (--tag, --metadata key=value, --search)
+  stuck      List stuck or quarantined transfer records
+  unquarantine  Clear quarantine on a transfer record
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
   inbox      Inspect and attach unmatched or ambiguous indexed events
@@ -113,6 +120,7 @@ Commands:
   store      Start the HTTP store and lease server
   token      Generate strong bearer tokens
   keys       Create, list, revoke, and rotate API keys
+  policy     Test a transfer policy against a hypothetical transfer
   openapi    Print the OpenAPI 3.1 JSON description
   doctor     Check deployment prerequisites (RPCs, Iris, store, ports, signers)
   webhooks   Inspect webhook delivery history
@@ -142,6 +150,9 @@ list:
   --order <asc|desc>      Sort order by creation time (default: asc)
   --cursor <token>        Opaque pagination cursor from a previous page
   --show [key]            Include phase-transition timelines (optionally for one key)
+
+unquarantine:
+  --key <idempotencyKey>  Required
 
 reconcile:
   --key <idempotencyKey>  Required
@@ -231,6 +242,18 @@ keys create | list | revoke <id> | rotate <id> | usage:
   --expires-in <secs>     Expiry for create
   --overlap <secs>        For rotate: how long the old key keeps working (default: 0)
   The full key is printed once, by create and rotate. Only a salted hash is stored.
+
+policy check:
+  --policy <file>         Required. Policy JSON file
+  --from <arc|stellar>    Required
+  --to <arc|stellar>      Required
+  --amount <usdc>         Required
+  --recipient <address>   Required
+  --source-address <addr> Source address, for source allowlists and per-source limits
+  --network <name>        mainnet or testnet (default: mainnet)
+  --at <time>             Evaluate as of epoch ms or ISO time (default: now)
+  Rolling limits count transfers in the store selected by --store-dir or --store-url.
+  Exits 0 when allowed and 4 when denied.
 
 token generate:
   --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
@@ -744,6 +767,59 @@ async function listCommand(
   if (rendered !== "") {
     write(io, rendered);
   }
+  return CLI_EXIT_CODES.OK;
+}
+
+async function stuckCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [...STORE_OPTIONS, "output", "json"]);
+  const { store } = openStores(parsed);
+  const stuck = await findStuckTransfers(store);
+
+  write(
+    io,
+    formatOutput(format, stuck, () => {
+      if (stuck.length === 0) {
+        return "No stuck transfers.";
+      }
+      const rows = stuck.map((entry) =>
+        [
+          entry.record.idempotencyKey,
+          entry.record.phase,
+          String(entry.ageMs),
+          String(entry.thresholdMs),
+          String(entry.attempts),
+          entry.reason,
+        ].join("\t"),
+      );
+      return [
+        "KEY\tPHASE\tAGE_MS\tTHRESHOLD_MS\tATTEMPTS\tREASON",
+        ...rows,
+      ].join("\n");
+    }),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
+async function unquarantineCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [...STORE_OPTIONS, "output", "json", "key"]);
+  const idempotencyKey = requiredStringFlag(parsed, "key");
+  const { store } = openStores(parsed);
+  const outcome = await unquarantineTransfer(store, idempotencyKey);
+
+  write(
+    io,
+    formatOutput(format, outcome, () => {
+      return `${outcome.record.idempotencyKey}: ${outcome.cleared ? "unquarantined" : "not quarantined"} (${outcome.record.phase})`;
+    }),
+  );
   return CLI_EXIT_CODES.OK;
 }
 
@@ -1650,6 +1726,79 @@ async function keysCommand(
   return CLI_EXIT_CODES.OK;
 }
 
+async function policyCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  if (parsed.positionals.length !== 1 || parsed.positionals[0] !== "check") {
+    throw new CliUsageError(
+      "Usage: parabola policy check --policy <file> --from <chain> --to <chain> --amount <usdc> --recipient <address>",
+      { command: "policy" },
+    );
+  }
+  assertKnownFlags(parsed, [
+    ...STORE_OPTIONS,
+    "policy",
+    "from",
+    "to",
+    "amount",
+    "recipient",
+    "source-address",
+    "network",
+    "at",
+    "output",
+    "json",
+  ]);
+  const chain = (name: "from" | "to"): ChainId => {
+    const value = requiredStringFlag(parsed, name);
+    if (value !== "arc" && value !== "stellar") {
+      throw new CliUsageError(`--${name} must be arc or stellar`, {
+        option: name,
+        value,
+      });
+    }
+    return value;
+  };
+  const at = stringFlag(parsed, "at");
+  const now =
+    at === undefined
+      ? Date.now()
+      : /^\d+$/.test(at)
+        ? Number(at)
+        : Date.parse(at);
+  if (Number.isNaN(now)) {
+    throw new CliUsageError("--at must be epoch ms or an ISO time", {
+      option: "at",
+      value: at,
+    });
+  }
+  const file = requiredStringFlag(parsed, "policy");
+  const policy = await loadTransferPolicyFile(file);
+  const transfer = {
+    from: chain("from"),
+    to: chain("to"),
+    network: networkFlag(parsed),
+    amount: requiredStringFlag(parsed, "amount"),
+    recipient: requiredStringFlag(parsed, "recipient"),
+    sourceAddress: stringFlag(parsed, "source-address"),
+  };
+  const { store } = openStores(parsed);
+  const decision = await evaluateTransferPolicy(policy, transfer, {
+    now,
+    usage: storeUsage(store, policy.id),
+  });
+  write(
+    io,
+    formatOutput(format, decision, () =>
+      decision.allowed
+        ? `allowed by policy ${policy.id}`
+        : `denied by policy ${policy.id}, rule ${decision.ruleId} (${decision.ruleType}): ${decision.reason}`,
+    ),
+  );
+  return decision.allowed ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.CONFLICT;
+}
+
 async function tokenCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -1800,6 +1949,10 @@ async function runCli(
       format = outputFormatFlag(parsed);
       return await keysCommand(parsed, io, format);
     }
+    if (command === "policy") {
+      format = outputFormatFlag(parsed);
+      return await policyCommand(parsed, io, format);
+    }
     if (command === "inbox") {
       format = outputFormatFlag(parsed);
       return await inboxCommand(parsed, io, format);
@@ -1831,6 +1984,10 @@ async function runCli(
         return await doctorCommand(parsed, io, format);
       case "list":
         return await listCommand(parsed, io, format);
+      case "stuck":
+        return await stuckCommand(parsed, io, format);
+      case "unquarantine":
+        return await unquarantineCommand(parsed, io, format);
       case "reconcile":
         return await reconcileCommand(parsed, io, format, deps);
       case "resolve":

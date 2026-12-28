@@ -14,6 +14,16 @@ describe("package subpath exports", () => {
     expect(root.simulateTransfer).toBeTypeOf("function");
   });
 
+  it("exposes TransferAbortedError from the package root", () => {
+    const error = new root.TransferAbortedError("burned", "0xburn");
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      name: "TransferAbortedError",
+      phase: "burned",
+      burnTxHash: "0xburn",
+    });
+  });
+
   it("exposes the durable execution surface", () => {
     expect(execution.executeTransfer).toBeTypeOf("function");
     expect(execution.reconcileTransfer).toBeTypeOf("function");
@@ -21,7 +31,7 @@ describe("package subpath exports", () => {
     expect(execution.compactTimeline).toBeTypeOf("function");
     expect(execution.migrateTransferRecord).toBeTypeOf("function");
     expect(execution.migrateTransferStore).toBeTypeOf("function");
-    expect(execution.TRANSFER_RECORD_SCHEMA_VERSION).toBe(2);
+    expect(execution.TRANSFER_RECORD_SCHEMA_VERSION).toBe(3);
     expect(execution.MemoryTransferStore).toBeTypeOf("function");
     expect(execution.FileTransferStore).toBeTypeOf("function");
     expect(execution.RemoteTransferStore).toBeTypeOf("function");
@@ -32,7 +42,7 @@ describe("package subpath exports", () => {
     expect(execution.SchemaMigrationRegistry).toBeTypeOf("function");
     expect(execution.UnsupportedSchemaVersionError).toBeTypeOf("function");
     expect(execution.migrateFileStoreDirectory).toBeTypeOf("function");
-    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(2);
+    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(3);
   });
 
   it("exposes the indexer surface", () => {

@@ -163,6 +163,15 @@ console.log(estimate);
 // { protocolFee: "0.01", estimatedDurationSeconds: 15, transferMode: "fast" }
 ```
 
+### What a transfer actually cost
+
+`fee` on a record is the quote. Once a step confirms, the record's `costs` holds what was paid:
+
+- `costs.protocolFee` is the CCTP fee the attestation executed (`feeExecuted` in the attested message), in source-chain USDC, with `burned` and `minted`. For a fast transfer, `burned - minted` is the fee. For a standard transfer it is `0`.
+- `costs.networkFees` has one entry per burn and mint transaction, in that chain's fee asset. Arc entries are USDC at 18 decimals from the receipt's `gasUsed × effectiveGasPrice`. Stellar entries are XLM from `getTransaction`'s `feeCharged`, with the Soroban `resourceFee` parts.
+
+The default dependencies read these over RPC (`rpcCostReader`). Custom dependencies get costs by passing `costs: CostReader`. Without one, records carry no `costs`. Records written before schema version 3 have no `costs`. Pass `costs` to `reconcileTransfer()` to fill fees for evidence it applies, and call `recordTransferCostMetrics(metrics, record.costs)` to count them. A fee that cannot be read never fails the transfer. The component is left out instead.
+
 ## Pre-flight simulation (`simulateTransfer`)
 
 `simulateTransfer()` runs every pre-flight check for a transfer and reports whether it will work and what it will cost, without calling any signing method or broadcasting any transaction. It accepts the same parameters as `transfer()` (or `sourceAddress` when simulating without a signer, as the CLI and HTTP API do):
@@ -400,6 +409,31 @@ const cursors = new RemoteIndexerCursorStore({
 The store server centralizes record access and lease claims, so every client observes the same lease. Run one server per store authority, or wrap a shared backend with the same `TransferStore` and `IndexerCursorStore` contracts. It defaults to `127.0.0.1:8788`. See [Operational notes](#operational-notes) for how to deploy it.
 
 The sync wrappers advance a cursor even when no candidates exist, so a transfer created after its burn block was scanned needs an explicit cursor reset or backfill.
+
+### Transfer policies
+
+A policy runs after the record is created and before the burn. Rules run in order and the first that denies decides. A denied transfer makes no chain call, ends `failed` with the decision in `policyDecision`, and throws `PolicyDeniedError`.
+
+```ts
+import { parseTransferPolicy } from "@asctp/parabola/execution";
+
+const runtime = createSettlementRuntime(store, {
+  policy: parseTransferPolicy({
+    id: "treasury",
+    rules: [
+      { id: "per-transfer", type: "max_amount", maxAmount: "10000" },
+      {
+        id: "daily",
+        type: "rolling_limit",
+        maxAmount: "50000",
+        window: { kind: "calendar_day", timeZone: "America/New_York" },
+      },
+    ],
+  }),
+});
+```
+
+Rule types are `max_amount`, `recipient_allowlist`, `source_allowlist`, `route_allowlist`, and `rolling_limit`. A rolling limit counts transfers created inside its window that got past the policy, optionally `per` source or recipient. It holds a store lease on the policy while it counts and starts the transfer, so concurrent executions cannot jointly pass the cap. Pass a function as `policy` to load it on every execution. `simulateTransfer()` adds a `policy` check, and `parabola policy check --policy policy.json ...` tests a file without moving funds.
 
 ## Operations API and CLI
 
@@ -768,6 +802,7 @@ The distinction that matters most in a service is between a transfer that is mer
 | `TransferError` without a code | A real failure after the burn, for example the mint step was rejected. | Stop, typically `502` |
 | `SubmissionTimeoutError` | A transaction was broadcast but not confirmed in time. `hash` names it. | Reconcile against the chain |
 | `IrisRequestError` | Circle's Iris API returned a non-OK response or the request failed. `status` holds the HTTP status when there was a response. | Treat as an upstream outage |
+| `TransferAbortedError` | Your `AbortSignal` stopped the transfer. `phase` says where. `burnTxHash` is set when the burn is on chain. | See [Cancelling a transfer](#cancelling-a-transfer) |
 
 `transfer()` burns on the source chain before it polls for an attestation, so a rejection does not mean nothing happened. Any failure after the burn is thrown as a `TransferError` carrying `burnTxHash`, so you always keep the hash you need to recover:
 
@@ -788,6 +823,29 @@ try {
 ```
 
 A `404` from Iris is not an error. It means the burn has not been indexed yet, and `pollForAttestation` keeps polling through it. A persistent `5xx` is different: after five consecutive failures, polling stops with an `IrisRequestError` rather than running out the clock, so an Iris outage is distinguishable from a slow attestation instead of looking identical to one.
+
+## Cancelling a transfer
+
+Pass an `AbortSignal` as `options.signal` to `transfer()` and `completeMint()`, or as `signal` to `runtime.execute()` and `runtime.reconcile()`. The indexer worker already takes one.
+
+```typescript
+const controller = new AbortController();
+req.on("close", () => controller.abort());
+
+await runtime.execute(params, {
+  idempotencyKey: "order-123",
+  signal: controller.signal,
+});
+```
+
+The signal is checked between steps: before the fee quote, the recipient check, the burn, attestation polling and the mint. It also ends the wait between attestation polls at once. A request or transaction that was already sent is never cut off, because that would leave its outcome unknown. So an abort while a send is in flight takes effect when it returns.
+
+The result is a `TransferAbortedError`, and what it means depends on `burnTxHash`:
+
+- **No `burnTxHash`.** Nothing was sent. `execute()` removes the record, so the same idempotency key can run again from the start.
+- **`burnTxHash` set.** The burn is on chain. `execute()` leaves the record in the last phase it confirmed and releases the lease. Call `execute()` again with the same key and a `destinationSigner` to resume it from attestation, or use `completeMint()` with the burn hash.
+
+A custom `AttestationAdapter` receives the signal on `poll()` and should stop waiting when it aborts.
 
 ## Environment variables
 

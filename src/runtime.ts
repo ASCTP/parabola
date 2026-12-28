@@ -10,6 +10,12 @@ import {
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
+  evaluateTransferPolicy,
+  storeUsage,
+  type TransferPolicy,
+} from "./execution/policy.js";
+import type { SettlementMetrics } from "./observability.js";
+import {
   executeTransfer,
   type ExecuteTransferOptions,
   type ExecuteTransferOutcome,
@@ -83,6 +89,12 @@ export {
 
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  /**
+   * Applied to every `execute()` that does not pass its own, and reported as the `policy`
+   * check of `simulateTransfer()`.
+   */
+  policy?: ExecuteTransferOptions["policy"];
+  metrics?: SettlementMetrics;
   durationEstimator?: DurationEstimatorOptions;
   errorReporter?: ErrorReporter;
   tracer?: SettlementTracer;
@@ -164,7 +176,16 @@ export function createSettlementRuntime(
     },
     execute(params, executeOptions) {
       return capture("execute", executeOptions.idempotencyKey, () =>
-        executeTransfer(kernel, store, params, withTracer(executeOptions)),
+        executeTransfer(
+          kernel,
+          store,
+          params,
+          withTracer({
+            ...executeOptions,
+            policy: executeOptions.policy ?? options.policy,
+            metrics: executeOptions.metrics ?? options.metrics,
+          }),
+        ),
       );
     },
     reconcile(reconcileOptions) {
@@ -177,10 +198,40 @@ export function createSettlementRuntime(
         kernel.resolveBurn(params),
       );
     },
-    simulateTransfer(params) {
-      return kernel.simulateTransfer
+    async simulateTransfer(params) {
+      const report = await (kernel.simulateTransfer
         ? kernel.simulateTransfer(params)
-        : defaultKernel.simulateTransfer(params);
+        : defaultKernel.simulateTransfer(params));
+      if (!options.policy) {
+        return report;
+      }
+      const policy: TransferPolicy =
+        typeof options.policy === "function"
+          ? await options.policy()
+          : options.policy;
+      const decision = await evaluateTransferPolicy(
+        policy,
+        {
+          from: params.from,
+          to: params.to,
+          network: params.network ?? "mainnet",
+          amount: params.amount,
+          recipient: params.recipient,
+          sourceAddress: params.sourceAddress,
+        },
+        { usage: storeUsage(store, policy.id) },
+      );
+      const checks = [
+        ...report.checks,
+        {
+          name: "policy" as const,
+          status: decision.allowed ? ("pass" as const) : ("fail" as const),
+          reason: decision.allowed
+            ? `allowed by policy ${policy.id}`
+            : `rule ${decision.ruleId}: ${decision.reason}`,
+        },
+      ];
+      return { ...report, ok: report.ok && decision.allowed, checks };
     },
     indexArcBurns(indexOptions) {
       return capture("indexArcBurns", undefined, () =>

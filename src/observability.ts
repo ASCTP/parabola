@@ -11,6 +11,7 @@ export {
   type ErrorReportContext,
   type ErrorReporter,
 } from "./error-reporting.js";
+export * from "./observability-assets.js";
 
 export type MetricKind = "counter" | "gauge" | "histogram";
 
@@ -148,6 +149,10 @@ export const RECOMMENDED_HISTOGRAM_BOUNDARIES = {
   ],
   webhookDeliveryDurationMs: [
     5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000,
+  ],
+  transferDurationMs: [
+    1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000, 600_000,
+    1_800_000,
   ],
 } as const;
 
@@ -411,6 +416,44 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description:
       "Total API requests authenticated by a managed key, by key and route group.",
     labels: ["key_id", "route_group"],
+  },
+  parabola_policy_decisions_total: {
+    name: "parabola_policy_decisions_total",
+    kind: "counter",
+    unit: "{decision}",
+    description:
+      "Total transfer policy decisions, by policy, outcome, and deciding rule.",
+    labels: ["policy", "decision", "rule"],
+  },
+  parabola_transfer_protocol_fees_total: {
+    name: "parabola_transfer_protocol_fees_total",
+    kind: "counter",
+    unit: "USDC",
+    description: "Total CCTP protocol fees charged, from attested messages.",
+    labels: ["chain"],
+  },
+  parabola_transfer_network_fees_total: {
+    name: "parabola_transfer_network_fees_total",
+    kind: "counter",
+    unit: "{asset}",
+    description:
+      "Total network fees paid by burn and mint transactions, in the chain's fee asset.",
+    labels: ["chain", "asset", "step"],
+  },
+  parabola_transfer_stuck_total: {
+    name: "parabola_transfer_stuck_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description: "Total transfers newly detected as stuck.",
+    labels: ["phase", "reason"],
+  },
+  parabola_transfer_quarantined_total: {
+    name: "parabola_transfer_quarantined_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description:
+      "Total transfers moved into quarantine after repeated failures.",
+    labels: ["phase"],
   },
   parabola_webhook_in_flight: {
     name: "parabola_webhook_in_flight",
