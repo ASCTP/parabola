@@ -5,6 +5,25 @@ import { defineConfig } from "vitepress";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 
+// A release snapshot sets these through scripts/docs-versions.mjs. A plain build is the
+// main branch served at /docs/.
+const base = process.env.PARABOLA_DOCS_BASE ?? "/docs/";
+const outDir = process.env.PARABOLA_DOCS_OUT_DIR ?? "../website/dist/docs";
+const version = process.env.PARABOLA_DOCS_VERSION;
+const manifest = process.env.PARABOLA_DOCS_MANIFEST ?? `${base}versions.json`;
+
+type Item = { text: string; link?: string; items?: Item[] };
+
+// Older releases lack some pages, so their snapshots link only to pages that were synced.
+const exists = (link: string) =>
+  /^https?:/.test(link) || existsSync(join(root, `${link.replace(/\/$/, "/index")}.md`));
+
+function present(items: Item[]): Item[] {
+  return items
+    .map((item) => (item.items ? { ...item, items: present(item.items) } : item))
+    .filter((item) => (item.link ? exists(item.link) : (item.items?.length ?? 0) > 0));
+}
+
 const moduleLabels: Record<string, string> = {
   index: "@asctp/parabola",
   execution: "execution",
@@ -60,7 +79,7 @@ function adrSidebar() {
   }));
 }
 
-const guide = [
+const guide = present([
   {
     text: "Start here",
     items: [
@@ -89,51 +108,61 @@ const guide = [
       { text: "Configuration and operations", link: "/guide/configuration" },
     ],
   },
-];
+]);
+
+const reference = present([
+  {
+    text: "Reference",
+    items: [
+      { text: "Compatibility policy", link: "/reference/compatibility" },
+      { text: "Changelog", link: "/reference/changelog" },
+    ],
+  },
+  {
+    text: "Architecture decisions",
+    link: "/reference/adr/",
+    items: adrSidebar(),
+  },
+]);
 
 export default defineConfig({
   title: "Parabola",
   description:
     "Documentation for Parabola, settlement infrastructure for native USDC across chains on Circle's CCTP V2.",
-  base: "/docs/",
+  base,
   cleanUrls: false,
   lastUpdated: false,
-  outDir: "../website/dist/docs",
+  outDir,
   srcExclude: ["node_modules/**", "README.md"],
+  transformPageData(pageData) {
+    const { features, hero } = pageData.frontmatter;
+    const linked = (entry: { link?: string }) => !entry.link || exists(entry.link);
+    if (Array.isArray(features)) pageData.frontmatter.features = features.filter(linked);
+    if (Array.isArray(hero?.actions)) hero.actions = hero.actions.filter(linked);
+  },
   ignoreDeadLinks: [/^\/api\//],
   head: [
-    ["link", { rel: "icon", type: "image/svg+xml", href: "/docs/favicon.svg" }],
+    ["link", { rel: "icon", type: "image/svg+xml", href: `${base}favicon.svg` }],
     ["meta", { name: "theme-color", content: "#0e1218" }],
   ],
   themeConfig: {
-    nav: [
+    nav: present([
       { text: "Guide", link: "/guide/getting-started", activeMatch: "/guide/" },
       { text: "Concepts", link: "/concepts/architecture", activeMatch: "/concepts/" },
       { text: "API", link: "/api/", activeMatch: "/api/" },
-      { text: "Reference", link: "/reference/compatibility", activeMatch: "/reference/" },
+      { text: "Reference", link: reference[0]?.items?.[0]?.link, activeMatch: "/reference/" },
       { text: "npm", link: "https://www.npmjs.com/package/@asctp/parabola" },
-    ],
+    ] as Item[]),
     sidebar: {
       "/guide/": guide,
       "/concepts/": [
         { text: "Concepts", items: [{ text: "Architecture", link: "/concepts/architecture" }] },
       ],
       "/api/": [{ text: "API reference", link: "/api/", items: apiSidebar() }],
-      "/reference/": [
-        {
-          text: "Reference",
-          items: [
-            { text: "Compatibility policy", link: "/reference/compatibility" },
-            { text: "Changelog", link: "/reference/changelog" },
-          ],
-        },
-        {
-          text: "Architecture decisions",
-          link: "/reference/adr/",
-          items: adrSidebar(),
-        },
-      ],
+      "/reference/": reference,
     },
+    // Read by the version selector and banner in theme/Versions.vue.
+    versions: { current: version, manifest },
     socialLinks: [{ icon: "github", link: "https://github.com/ASCTP/parabola" }],
     search: { provider: "local" },
     outline: { level: [2, 3] },

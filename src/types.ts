@@ -1,3 +1,4 @@
+import type { TransferCosts } from "./costs.js";
 import type { WalletClient } from "viem";
 import type { Keypair } from "@stellar/stellar-sdk";
 import type { TransferMetadata } from "./execution/contracts.js";
@@ -71,6 +72,11 @@ export interface TransferOptionsBase {
    * When omitted, CCTP sets destinationCaller to zero (any relayer may mint).
    */
   destinationCaller?: string;
+  /**
+   * Stops the transfer between steps with a TransferAbortedError. A request or
+   * transaction already sent is allowed to finish, so the outcome is always known.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -150,6 +156,8 @@ export interface TransferResult {
   mintTxHash: string;
   fee: string;
   durationMs: number;
+  /** What the transfer actually paid, when the dependencies can read it. */
+  costs?: TransferCosts;
 }
 
 export type EstimatedDurationSource = "default" | "observed";
@@ -213,6 +221,8 @@ export interface CompleteMintOptions {
   maxStellarFee?: number;
   /** Overrides the Arc RPC URL. No effect on Stellar. */
   arcRpcUrl?: string;
+  /** Stops the completion between steps. See TransferOptionsBase.signal. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -245,6 +255,7 @@ interface CompleteMintParamsBase {
 export interface CompleteMintResult {
   mintTxHash: string;
   attestationHash: string;
+  costs?: TransferCosts;
 }
 
 export interface ResolveBurnParams {
@@ -275,7 +286,8 @@ export type SimulationCheckName =
   | "source_balance"
   | "allowance"
   | "destination_recipient"
-  | "destination_signer";
+  | "destination_signer"
+  | "policy";
 
 export interface SimulationCheck {
   name: SimulationCheckName;
