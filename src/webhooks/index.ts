@@ -80,6 +80,19 @@ export type {
   KafkaRecordMessage,
   KafkaWebhookTransportOptions,
 } from "./kafka-transport.js";
+export {
+  assertPubSubTopicName,
+  classifyPubSubError,
+  PUBSUB_WEBHOOK_TRANSPORT,
+  PubSubWebhookTransport,
+  pubSubOrderingKey,
+} from "./pubsub-transport.js";
+export type {
+  PubSubErrorClassification,
+  PubSubMessage,
+  PubSubPublisherLike,
+  PubSubWebhookTransportOptions,
+} from "./pubsub-transport.js";
 export { WebhookEndpointManager } from "./endpoint-manager.js";
 export type {
   RotateWebhookEndpointOptions,
