@@ -328,6 +328,10 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.histogram("parabola_webhook_delivery_duration_ms", 95, {
       outcome: "delivered",
     });
+    metrics.histogram("parabola_webhook_attempt_latency_ms", 95, {
+      endpoint_id: "orders",
+      outcome: "delivered",
+    });
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
@@ -338,6 +342,14 @@ describe("OpenTelemetry metrics adapter", () => {
       chain: "stellar",
       asset: "XLM",
       step: "mint",
+    });
+    metrics.gauge("parabola_webhook_in_flight", 2);
+    metrics.gauge("parabola_webhook_queue_depth", 5, {
+      endpoint_id: "orders",
+    });
+    metrics.counter("parabola_webhook_throttled_total", 1, {
+      endpoint_id: "orders",
+      reason: "rate_limit",
     });
     metrics.gauge("parabola_probe_check_ok", 1, {
       check: "store",
@@ -374,7 +386,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(19);
+    expect(fake.counterAdds).toHaveLength(20);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
@@ -385,7 +397,7 @@ describe("OpenTelemetry metrics adapter", () => {
       value: 1,
       attributes: { method: "GET", route: "/transfers", status: "200" },
     });
-    expect(fake.histogramRecords).toHaveLength(6);
+    expect(fake.histogramRecords).toHaveLength(7);
     expect(fake.collectGauges()).toEqual([
       {
         name: "parabola_api_sse_connections_active",
@@ -431,6 +443,16 @@ describe("OpenTelemetry metrics adapter", () => {
         name: "parabola_indexer_cursor_age_seconds",
         value: 2,
         attributes: { chain: "arc", kind: "burns", network: "mainnet" },
+      },
+      {
+        name: "parabola_webhook_in_flight",
+        value: 2,
+        attributes: undefined,
+      },
+      {
+        name: "parabola_webhook_queue_depth",
+        value: 5,
+        attributes: { endpoint_id: "orders" },
       },
       {
         name: "parabola_probe_check_ok",
