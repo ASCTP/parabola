@@ -8,6 +8,13 @@ export type TransferConflictReason =
   | "quarantined"
   | "mismatch";
 
+export class InvalidTransferMetadataError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
+
 export class InvalidIdempotencyKeyError extends Error {
   constructor() {
     super("idempotencyKey must be a non-empty string");

@@ -6,22 +6,37 @@ import type {
   TransferRunOptions,
 } from "../kernel/contracts.js";
 import { TransferProgressError } from "../kernel/errors.js";
-import type { SettlementMetrics } from "../observability.js";
+import type { TransferPhase } from "../kernel/state.js";
+import {
+  isValidTraceContext,
+  noopTracer,
+  runInSpan,
+  type SettlementMetrics,
+  type SettlementTracer,
+  type SpanAttributes,
+  type TraceContext,
+} from "../observability.js";
 import type {
   CompleteMintParams,
   TransferParams,
   TransferResult,
 } from "../types.js";
 import type { TransferWebhookEvent } from "../webhooks/contracts.js";
-import type { TransferRecord, TransferStore } from "./contracts.js";
+import {
+  TRANSFER_RECORD_SCHEMA_VERSION,
+  type TransferRecord,
+  type TransferStore,
+} from "./contracts.js";
 import {
   InvalidIdempotencyKeyError,
   TransferConflictError,
   TransferLeaseLostError,
   TransferPersistenceError,
 } from "./errors.js";
+import { validateTransferMetadataAndTags } from "./metadata.js";
 import { resultFromRecord } from "./record.js";
 import { applyPhaseFailure, emitQuarantineTransition } from "./stuck.js";
+import { appendTimelineEntry, appendTransitionEntry } from "./timeline.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
 
@@ -29,9 +44,37 @@ export interface ExecuteTransferOptions {
   idempotencyKey: string;
   owner?: string;
   leaseMs?: number;
+  tracer?: SettlementTracer;
+  parentTraceContext?: TraceContext;
   maxPhaseAttempts?: number;
   metrics?: SettlementMetrics;
   onEvent?: (event: TransferWebhookEvent) => void | Promise<void>;
+}
+
+function recordTraceAttributes(
+  record: Pick<
+    TransferRecord,
+    "from" | "to" | "network" | "idempotencyKey" | "burnTxHash" | "mintTxHash"
+  >,
+  extra?: SpanAttributes,
+): SpanAttributes {
+  const attributes: SpanAttributes = {
+    "parabola.route": `${record.from}->${record.to}`,
+    "parabola.from": record.from,
+    "parabola.to": record.to,
+    "parabola.network": record.network,
+    "parabola.idempotency_key": record.idempotencyKey,
+  };
+  if (record.burnTxHash) {
+    attributes["parabola.tx.burn"] = record.burnTxHash;
+  }
+  if (record.mintTxHash) {
+    attributes["parabola.tx.mint"] = record.mintTxHash;
+  }
+  if (extra) {
+    Object.assign(attributes, extra);
+  }
+  return attributes;
 }
 
 export interface ExecuteTransferOutcome {
@@ -116,6 +159,7 @@ function applyProgress(
   record: TransferRecord,
   progress: TransferProgress,
 ): void {
+  const previousPhase = record.phase;
   if (record.phase !== progress.phase) {
     delete record.stuckNotifiedAt;
   }
@@ -135,7 +179,19 @@ function applyProgress(
   if (progress.fee !== undefined) {
     record.fee = progress.fee;
   }
-  record.updatedAt = Date.now();
+  const now = Date.now();
+  record.updatedAt = now;
+  appendTransitionEntry(record, {
+    from: previousPhase,
+    to: progress.phase,
+    timestamp: now,
+    source: "executor",
+    evidence: {
+      burnTxHash: progress.burnTxHash,
+      attestationHash: progress.attestationHash,
+      mintTxHash: progress.mintTxHash,
+    },
+  });
 }
 
 function progressWriter(
@@ -204,6 +260,8 @@ async function resumeTransfer(
   params: TransferParams,
   owner: string,
   leaseMs: number,
+  tracer: SettlementTracer,
+  parentTraceContext: TraceContext | undefined,
   options: ExecuteTransferOptions,
 ): Promise<ExecuteTransferOutcome> {
   const destinationSigner = params.options?.destinationSigner;
@@ -211,71 +269,120 @@ async function resumeTransfer(
     throw new TransferConflictError("recoverable", record);
   }
 
-  const resumeParams = {
-    from: record.from,
-    to: record.to,
-    burnTxHash: record.burnTxHash,
-    network: record.network,
-    signer: destinationSigner,
-    options: params.options,
-  } as unknown as CompleteMintParams;
+  const resumeParent = record.traceContext ?? parentTraceContext;
+  return runInSpan(
+    tracer,
+    "parabola.transfer.resume",
+    recordTraceAttributes(record, { "parabola.transfer.resumed": true }),
+    resumeParent,
+    async (span) => {
+      const spanContext = isValidTraceContext(span.context)
+        ? span.context
+        : record.traceContext;
+      if (!record.traceContext && spanContext) {
+        record.traceContext = spanContext;
+      }
 
-  let completed: Awaited<ReturnType<typeof kernel.completeMint>>;
-  try {
-    completed = await kernel.completeMint(resumeParams, {
-      onProgress: progressWriter(store, record, owner, leaseMs),
-    });
-  } catch (err) {
-    rethrowProgressError(err, record);
-    const failedAt = Date.now();
-    record.phase = "recoverable";
-    const { transitionedToQuarantined } = applyPhaseFailure(record, err, {
-      phase: "recoverable",
-      maxPhaseAttempts: options.maxPhaseAttempts,
-      now: failedAt,
-    });
-    await persistFailure(store, record);
-    if (transitionedToQuarantined) {
-      await emitQuarantineTransition(
-        record,
-        "recoverable",
-        failedAt,
-        options.metrics,
-        options.onEvent,
-      );
-    }
-    throw err;
-  }
+      const resumeParams = {
+        from: record.from,
+        to: record.to,
+        burnTxHash: record.burnTxHash,
+        network: record.network,
+        signer: destinationSigner,
+        options: params.options,
+      } as unknown as CompleteMintParams;
 
-  const result: TransferResult = {
-    status: "success",
-    transferMode: record.transferMode ?? "standard",
-    burnTxHash: record.burnTxHash ?? "",
-    attestationHash: completed.attestationHash,
-    mintTxHash: completed.mintTxHash,
-    fee: record.fee ?? "0",
-    durationMs: Date.now() - record.createdAt,
-  };
-  record.phase = "minted";
-  record.attestationHash = completed.attestationHash;
-  record.mintTxHash = completed.mintTxHash;
-  record.result = result;
-  delete record.error;
-  delete record.stuckNotifiedAt;
-  record.updatedAt = Date.now();
+      let completed: Awaited<ReturnType<typeof kernel.completeMint>>;
+      try {
+        completed = await kernel.completeMint(resumeParams, {
+          onProgress: progressWriter(store, record, owner, leaseMs),
+          traceContext: spanContext,
+          idempotencyKey: record.idempotencyKey,
+        });
+      } catch (err) {
+        rethrowProgressError(err, record);
+        const previousPhase = record.phase;
+        const message = err instanceof Error ? err.message : String(err);
+        const failedAt = Date.now();
+        record.phase = "recoverable";
+        const { transitionedToQuarantined } = applyPhaseFailure(record, err, {
+          phase: "recoverable",
+          maxPhaseAttempts: options.maxPhaseAttempts,
+          now: failedAt,
+        });
+        appendTransitionEntry(record, {
+          from: previousPhase,
+          to: "recoverable",
+          timestamp: failedAt,
+          source: "executor",
+          evidence: {
+            burnTxHash: record.burnTxHash,
+            attestationHash: record.attestationHash,
+          },
+          note: message,
+        });
+        await persistFailure(store, record);
+        if (transitionedToQuarantined) {
+          await emitQuarantineTransition(
+            record,
+            "recoverable",
+            failedAt,
+            options.metrics,
+            options.onEvent,
+          );
+        }
+        throw err;
+      }
 
-  try {
-    await store.put(record);
-  } catch (err) {
-    throw new TransferPersistenceError(
-      "Failed to persist recovered transfer state",
-      record,
-      result,
-      { cause: err },
-    );
-  }
+      const result: TransferResult = {
+        status: "success",
+        transferMode: record.transferMode ?? "standard",
+        burnTxHash: record.burnTxHash ?? "",
+        attestationHash: completed.attestationHash,
+        mintTxHash: completed.mintTxHash,
+        fee: record.fee ?? "0",
+        durationMs: Date.now() - record.createdAt,
+      };
+      const previousPhase = record.phase;
+      const completedAt = Date.now();
+      record.phase = "minted";
+      record.attestationHash = completed.attestationHash;
+      record.mintTxHash = completed.mintTxHash;
+      record.durationMs = result.durationMs;
+      record.result = result;
+      delete record.error;
+      delete record.stuckNotifiedAt;
+      record.updatedAt = completedAt;
+      if (previousPhase !== "minted") {
+        appendTransitionEntry(record, {
+          from: previousPhase,
+          to: "minted",
+          timestamp: completedAt,
+          source: "executor",
+          evidence: {
+            burnTxHash: record.burnTxHash,
+            attestationHash: completed.attestationHash,
+            mintTxHash: completed.mintTxHash,
+          },
+        });
+      }
+      span.setAttribute("parabola.tx.mint", completed.mintTxHash);
+      span.setAttribute("parabola.phase", record.phase);
 
-  return { record, result };
+      try {
+        await store.put(record);
+      } catch (err) {
+        throw new TransferPersistenceError(
+          "Failed to persist recovered transfer state",
+          record,
+          result,
+          { cause: err },
+        );
+      }
+
+      return { record, result };
+    },
+  );
 }
 
 async function resolveClaimedRecord(
@@ -285,6 +392,8 @@ async function resolveClaimedRecord(
   params: TransferParams,
   owner: string,
   leaseMs: number,
+  tracer: SettlementTracer,
+  parentTraceContext: TraceContext | undefined,
   options: ExecuteTransferOptions,
 ): Promise<ExecuteTransferOutcome> {
   assertSameTransfer(record, params);
@@ -303,6 +412,8 @@ async function resolveClaimedRecord(
       params,
       owner,
       leaseMs,
+      tracer,
+      parentTraceContext,
       options,
     );
   }
@@ -325,10 +436,15 @@ export async function executeTransfer(
   if (!idempotencyKey) {
     throw new InvalidIdempotencyKeyError();
   }
+  const { metadata, tags } = validateTransferMetadataAndTags(
+    params.metadata,
+    params.tags,
+  );
   const owner = options.owner ?? randomUUID();
   const leaseMs =
     options.leaseMs ??
     Math.max(DEFAULT_LEASE_MS, (params.options?.pollTimeout ?? 0) + 60_000);
+  const tracer = options.tracer ?? noopTracer;
 
   const observed = await store.get(idempotencyKey);
   if (observed) {
@@ -367,111 +483,200 @@ export async function executeTransfer(
         params,
         owner,
         leaseMs,
+        tracer,
+        options.parentTraceContext,
         options,
       );
     }
 
     const now = Date.now();
-    const record: TransferRecord = {
-      idempotencyKey,
-      phase: "planned",
-      from: params.from,
-      to: params.to,
-      network: params.network ?? "mainnet",
-      amount: params.amount,
-      recipient: params.recipient,
-      sourceAddress: sourceAddressFor(params),
-      createdAt: now,
-      updatedAt: now,
-    };
+    const network = params.network ?? "mainnet";
+    return await runInSpan(
+      tracer,
+      "parabola.transfer",
+      {
+        "parabola.route": `${params.from}->${params.to}`,
+        "parabola.from": params.from,
+        "parabola.to": params.to,
+        "parabola.network": network,
+        "parabola.idempotency_key": idempotencyKey,
+      },
+      options.parentTraceContext,
+      async (rootSpan) => {
+        const traceContext = isValidTraceContext(rootSpan.context)
+          ? rootSpan.context
+          : undefined;
+        const record: TransferRecord = {
+          schemaVersion: TRANSFER_RECORD_SCHEMA_VERSION,
+          idempotencyKey,
+          phase: "planned",
+          from: params.from,
+          to: params.to,
+          network,
+          amount: params.amount,
+          recipient: params.recipient,
+          sourceAddress: sourceAddressFor(params),
+          ...(metadata === undefined ? {} : { metadata }),
+          ...(tags === undefined ? {} : { tags }),
+          ...(traceContext ? { traceContext } : {}),
+          createdAt: now,
+          updatedAt: now,
+        };
+        appendTimelineEntry(record, {
+          to: "planned",
+          timestamp: now,
+          source: "executor",
+        });
 
-    if (!(await store.create(record))) {
-      const raced = await store.get(idempotencyKey);
-      if (!raced) {
-        throw new Error(
-          `Transfer ${idempotencyKey} disappeared from the store`,
-        );
-      }
-      return await resolveClaimedRecord(
-        kernel,
-        store,
-        raced,
-        params,
-        owner,
-        leaseMs,
-        options,
-      );
-    }
-
-    record.phase = "burning";
-    record.updatedAt = Date.now();
-    try {
-      await store.put(record);
-    } catch (err) {
-      throw new TransferPersistenceError(
-        "Failed to persist transfer start",
-        record,
-        undefined,
-        { cause: err },
-      );
-    }
-
-    let result: TransferResult;
-    try {
-      result = await kernel.transfer(params, {
-        onProgress: progressWriter(store, record, owner, leaseMs),
-      });
-    } catch (err) {
-      rethrowProgressError(err, record);
-      const failedAt = Date.now();
-      if (err instanceof TransferError) {
-        record.phase = "recoverable";
-        record.burnTxHash = err.burnTxHash;
-        if (err.attestationHash !== undefined) {
-          record.attestationHash = err.attestationHash;
+        if (!(await store.create(record))) {
+          const raced = await store.get(idempotencyKey);
+          if (!raced) {
+            throw new Error(
+              `Transfer ${idempotencyKey} disappeared from the store`,
+            );
+          }
+          return await resolveClaimedRecord(
+            kernel,
+            store,
+            raced,
+            params,
+            owner,
+            leaseMs,
+            tracer,
+            options.parentTraceContext,
+            options,
+          );
         }
-      } else {
-        record.phase = "failed";
-      }
-      const { transitionedToQuarantined } = applyPhaseFailure(record, err, {
-        phase: record.phase,
-        maxPhaseAttempts: options.maxPhaseAttempts,
-        now: failedAt,
-      });
-      await persistFailure(store, record);
-      if (transitionedToQuarantined) {
-        await emitQuarantineTransition(
-          record,
-          record.phase,
-          failedAt,
-          options.metrics,
-          options.onEvent,
-        );
-      }
-      throw err;
-    }
 
-    record.phase = result.status === "success" ? "minted" : "pending";
-    record.result = result;
-    record.burnTxHash = result.burnTxHash;
-    record.attestationHash = result.attestationHash || undefined;
-    record.mintTxHash = result.mintTxHash || undefined;
-    record.updatedAt = Date.now();
-    delete record.error;
-    delete record.stuckNotifiedAt;
+        const burnStartedAt = Date.now();
+        record.phase = "burning";
+        record.updatedAt = burnStartedAt;
+        appendTransitionEntry(record, {
+          from: "planned",
+          to: "burning",
+          timestamp: burnStartedAt,
+          source: "executor",
+        });
+        try {
+          await store.put(record);
+        } catch (err) {
+          throw new TransferPersistenceError(
+            "Failed to persist transfer start",
+            record,
+            undefined,
+            { cause: err },
+          );
+        }
 
-    try {
-      await store.put(record);
-    } catch (err) {
-      throw new TransferPersistenceError(
-        "Failed to persist completed transfer state",
-        record,
-        result,
-        { cause: err },
-      );
-    }
+        let result: TransferResult;
+        try {
+          result = await kernel.transfer(params, {
+            onProgress: progressWriter(store, record, owner, leaseMs),
+            traceContext,
+            idempotencyKey,
+          });
+        } catch (err) {
+          rethrowProgressError(err, record);
+          const previousPhase = record.phase;
+          const failedAt = Date.now();
+          let failurePhase: TransferPhase;
+          if (err instanceof TransferError) {
+            failurePhase = "recoverable";
+            record.phase = failurePhase;
+            record.burnTxHash = err.burnTxHash;
+            rootSpan.setAttribute("parabola.tx.burn", err.burnTxHash);
+            if (err.attestationHash !== undefined) {
+              record.attestationHash = err.attestationHash;
+            }
+            appendTransitionEntry(record, {
+              from: previousPhase,
+              to: "recoverable",
+              timestamp: failedAt,
+              source: "executor",
+              evidence: {
+                burnTxHash: err.burnTxHash,
+                attestationHash: err.attestationHash,
+              },
+              note: err.message,
+            });
+          } else {
+            const message = err instanceof Error ? err.message : String(err);
+            failurePhase = "failed";
+            record.phase = failurePhase;
+            appendTransitionEntry(record, {
+              from: previousPhase,
+              to: "failed",
+              timestamp: failedAt,
+              source: "executor",
+              note: message,
+            });
+          }
+          const { transitionedToQuarantined } = applyPhaseFailure(record, err, {
+            phase: failurePhase,
+            maxPhaseAttempts: options.maxPhaseAttempts,
+            now: failedAt,
+          });
+          rootSpan.setAttribute("parabola.phase", record.phase);
+          await persistFailure(store, record);
+          if (transitionedToQuarantined) {
+            await emitQuarantineTransition(
+              record,
+              failurePhase,
+              failedAt,
+              options.metrics,
+              options.onEvent,
+            );
+          }
+          throw err;
+        }
 
-    return { record, result };
+        const previousPhase = record.phase as TransferPhase;
+        const finishedAt = Date.now();
+        const targetPhase = result.status === "success" ? "minted" : "pending";
+        record.phase = targetPhase;
+        record.result = result;
+        record.burnTxHash = result.burnTxHash;
+        record.attestationHash = result.attestationHash || undefined;
+        record.mintTxHash = result.mintTxHash || undefined;
+        if (result.status === "success") {
+          record.durationMs = result.durationMs;
+        }
+        record.updatedAt = finishedAt;
+        delete record.error;
+        delete record.stuckNotifiedAt;
+        if (previousPhase !== targetPhase) {
+          appendTransitionEntry(record, {
+            from: previousPhase,
+            to: targetPhase,
+            timestamp: finishedAt,
+            source: "executor",
+            evidence: {
+              burnTxHash: result.burnTxHash,
+              attestationHash: result.attestationHash || undefined,
+              mintTxHash: result.mintTxHash || undefined,
+            },
+          });
+        }
+        rootSpan.setAttribute("parabola.tx.burn", result.burnTxHash);
+        if (result.mintTxHash) {
+          rootSpan.setAttribute("parabola.tx.mint", result.mintTxHash);
+        }
+        rootSpan.setAttribute("parabola.phase", record.phase);
+
+        try {
+          await store.put(record);
+        } catch (err) {
+          throw new TransferPersistenceError(
+            "Failed to persist completed transfer state",
+            record,
+            result,
+            { cause: err },
+          );
+        }
+
+        return { record, result };
+      },
+    );
   } finally {
     await store.release(idempotencyKey, owner).catch(() => undefined);
   }
