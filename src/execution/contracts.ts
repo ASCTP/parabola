@@ -1,5 +1,6 @@
 import type { TransferPolicyDecision } from "./policy.js";
 import type { TransferPhase } from "../kernel/state.js";
+import type { TraceContext } from "../observability.js";
 import type {
   ChainId,
   Network,
@@ -15,6 +16,30 @@ import type {
 export const TRANSFER_RECORD_SCHEMA_VERSION = 2;
 
 export type TransferMetadata = Record<string, string>;
+
+export type TransferTimelineSource =
+  | "executor"
+  | "reconciler"
+  | "indexer:arc-burns"
+  | "indexer:arc-mints"
+  | "indexer:stellar-burns"
+  | "indexer:stellar-mints"
+  | (string & {});
+
+export interface TransferTimelineEvidence {
+  burnTxHash?: string;
+  attestationHash?: string;
+  mintTxHash?: string;
+}
+
+export interface TransferTimelineEntry {
+  from?: TransferPhase;
+  to: TransferPhase;
+  timestamp: number;
+  source: TransferTimelineSource;
+  evidence?: TransferTimelineEvidence;
+  note?: string;
+}
 
 export interface TransferRecord {
   /** Record schema version. Legacy v1 records omit this field and migrate on read. */
@@ -45,6 +70,12 @@ export interface TransferRecord {
   tags?: string[];
   /** The transfer policy's decision, when the execution ran under one. */
   policyDecision?: TransferPolicyDecision;
+  timeline?: TransferTimelineEntry[];
+  timelineTruncated?: boolean;
+  timelineOmittedCount?: number;
+  timelineTruncationNote?: string;
+  /** Trace context captured when the transfer started so resumed workers continue the same trace. */
+  traceContext?: TraceContext;
   createdAt: number;
   updatedAt: number;
 }
