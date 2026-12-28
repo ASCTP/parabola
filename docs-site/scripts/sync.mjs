@@ -197,7 +197,9 @@ if (adrEntries.length > 0) write(
 writeFileSync(join(site, "adr-entries.json"), JSON.stringify(adrEntries, null, 2));
 
 // The CLI reference comes from the command definitions the CLI itself parses with.
-execFileSync(process.execPath, [join(root, "scripts", "cli-reference.mjs"), join(site, "reference", "cli.md")], {
-  stdio: "inherit",
-});
+if (has("scripts/cli-reference.mjs")) {
+  execFileSync(process.execPath, [join(root, "scripts", "cli-reference.mjs"), join(site, "reference", "cli.md")], {
+    stdio: "inherit",
+  });
+}
 console.log(`Synced ${guidePages} guide pages, ${documents.filter(([file]) => has(file)).length} documents, ${adrEntries.length} ADRs.`);

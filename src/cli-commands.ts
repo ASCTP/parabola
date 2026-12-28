@@ -357,7 +357,8 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
   },
   {
     name: "report",
-    summary: "Summarize transfers created in a period by route, speed and phase",
+    summary:
+      "Summarize transfers created in a period by route, speed and phase",
     flags: [
       ...STORE,
       ...CLI_OUTPUT_FLAGS,
@@ -407,7 +408,11 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         "Source address, for source allowlists and per-source limits",
       ),
       NETWORK,
-      optional("at", "time", "Evaluate as of epoch ms or ISO time (default: now)"),
+      optional(
+        "at",
+        "time",
+        "Evaluate as of epoch ms or ISO time (default: now)",
+      ),
     ],
     examples: [
       "parabola policy check --policy policy.json --from arc --to stellar --amount 10 --recipient G...",
