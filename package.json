@@ -71,6 +71,11 @@
       "import": "./dist/webhooks/index.js",
       "require": "./dist/webhooks/index.cjs"
     },
+    "./postgres": {
+      "types": "./dist/postgres/index.d.ts",
+      "import": "./dist/postgres/index.js",
+      "require": "./dist/postgres/index.cjs"
+    },
     "./redis": {
       "types": "./dist/redis/index.d.ts",
       "import": "./dist/redis/index.js",
