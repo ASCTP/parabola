@@ -71,6 +71,11 @@ export interface TransferOptionsBase {
    * When omitted, CCTP sets destinationCaller to zero (any relayer may mint).
    */
   destinationCaller?: string;
+  /**
+   * Stops the transfer between steps with a TransferAbortedError. A request or
+   * transaction already sent is allowed to finish, so the outcome is always known.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -213,6 +218,8 @@ export interface CompleteMintOptions {
   maxStellarFee?: number;
   /** Overrides the Arc RPC URL. No effect on Stellar. */
   arcRpcUrl?: string;
+  /** Stops the completion between steps. See TransferOptionsBase.signal. */
+  signal?: AbortSignal;
 }
 
 /**
