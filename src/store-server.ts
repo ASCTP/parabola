@@ -223,6 +223,26 @@ function requestPath(request: IncomingMessage): string {
   return requestUrl(request).pathname;
 }
 
+function transferKeyFromPath(path: string): string | undefined {
+  const match = /^\/transfers\/([^/]+)$/.exec(path);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function headerTraceId(request: IncomingMessage): string | undefined {
+  const raw = request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return raw.trim();
+  }
+  return undefined;
+}
+
 function methodNotAllowed(response: ServerResponse): void {
   sendJson(response, 405, { error: "Method not allowed" });
 }
@@ -746,8 +766,10 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
     const route = metricRouteFor(STORE_ROUTE_TABLE, requestPath(request));
+    const transferKey = transferKeyFromPath(requestPath(request));
+    const traceId = headerTraceId(request);
 
-    const observe = () => {
+    const observe = (error?: unknown) => {
       const status = response.statusCode;
       const durationMs = Date.now() - startedAt;
       options.metrics?.counter("parabola_store_requests_total", 1, {
@@ -809,9 +831,6 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       readiness,
       authGuard,
     ).then(observe, (error) => {
-      const traceHeader =
-        request.headers["x-trace-id"] ?? request.headers["x-request-id"];
-      const traceId = Array.isArray(traceHeader) ? traceHeader[0] : traceHeader;
       reportUnexpectedError(options.errorReporter, error, {
         component: "store-server",
         phase: route,
@@ -820,13 +839,13 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       });
       if (response.headersSent) {
         response.destroy();
-        observe();
+        observe(error);
         return;
       }
       sendJson(response, statusFor(error), {
         error: messageFor(error),
       });
-      observe();
+      observe(error);
     });
   });
 

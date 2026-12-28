@@ -817,6 +817,8 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
     const route = metricRouteFor(API_ROUTE_TABLE, requestPath(request));
+    const transferKey = transferKeyFromPath(requestPath(request));
+    const traceId = headerTraceId(request);
 
     const observe = (error?: unknown) => {
       const status = response.statusCode;
@@ -882,9 +884,6 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       eventHub,
       openApiDocument,
     ).then(observe, (error) => {
-      const traceHeader =
-        request.headers["x-trace-id"] ?? request.headers["x-request-id"];
-      const traceId = Array.isArray(traceHeader) ? traceHeader[0] : traceHeader;
       reportUnexpectedError(options.errorReporter, error, {
         component: "api",
         phase: route,
@@ -893,7 +892,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       });
       if (response.headersSent) {
         response.destroy();
-        observe();
+        observe(error);
         return;
       }
       const body =
@@ -901,7 +900,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           ? { error: messageFor(error), differences: error.differences }
           : { error: messageFor(error) };
       sendJson(response, statusFor(error), body);
-      observe();
+      observe(error);
     });
   });
 
