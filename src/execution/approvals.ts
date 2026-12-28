@@ -67,6 +67,9 @@ export interface ApprovalDecisionInput {
 
 const units = (amount: string) => parseUsdcAmount(amount, 18);
 
+/** Identities match ignoring surrounding whitespace and letter case. */
+const identityKey = (value: string) => value.trim().toLowerCase();
+
 function approvedCount(record: TransferRecord): number {
   return (record.approval?.approvals ?? []).filter(
     (entry) => entry.decision === "approved",
@@ -187,10 +190,19 @@ async function decide(
       throw new ApprovalError("expired", idempotencyKey, record);
     }
     // The requester may withdraw their own request, but never approve it.
-    if (decision === "approved" && approver === state.requestedBy) {
+    const approverKey = identityKey(approver);
+    if (
+      decision === "approved" &&
+      state.requestedBy !== undefined &&
+      approverKey === identityKey(state.requestedBy)
+    ) {
       throw new ApprovalError("self_approval", idempotencyKey, record);
     }
-    if (state.approvals.some((entry) => entry.approver === approver)) {
+    if (
+      state.approvals.some(
+        (entry) => identityKey(entry.approver) === approverKey,
+      )
+    ) {
       throw new ApprovalError("duplicate_approver", idempotencyKey, record);
     }
     state.approvals.push({

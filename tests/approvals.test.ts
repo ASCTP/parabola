@@ -176,6 +176,61 @@ describe("transfers held for approval", () => {
     expect((await store.get("payout-1"))?.approval?.approvals).toHaveLength(1);
   });
 
+  it("refuses a requester who approves under different letter case", async () => {
+    const { store, execute } = setup();
+    await rejection(execute());
+
+    expect(
+      await rejection(
+        approveTransfer(store, "payout-1", { approver: "Alice" }),
+      ),
+    ).toMatchObject({ reason: "self_approval" });
+    expect(
+      await rejection(
+        approveTransfer(store, "payout-1", { approver: " alice " }),
+      ),
+    ).toMatchObject({ reason: "self_approval" });
+    expect((await store.get("payout-1"))?.approval?.approvals).toHaveLength(0);
+  });
+
+  it("counts approvers that differ only by letter case once", async () => {
+    const { store, execute } = setup();
+    await rejection(execute());
+
+    await approveTransfer(store, "payout-1", { approver: "Bob" });
+    expect(
+      await rejection(approveTransfer(store, "payout-1", { approver: "bob" })),
+    ).toMatchObject({ reason: "duplicate_approver" });
+    expect(
+      await rejection(
+        approveTransfer(store, "payout-1", { approver: " BOB " }),
+      ),
+    ).toMatchObject({ reason: "duplicate_approver" });
+
+    const record = await store.get("payout-1");
+    expect(record?.approval?.approvals.map((entry) => entry.approver)).toEqual([
+      "Bob",
+    ]);
+    expect(record?.phase).toBe("awaiting_approval");
+  });
+
+  it("moves to planned once two distinct approvers agree", async () => {
+    const { store, execute } = setup();
+    await rejection(execute());
+
+    await approveTransfer(store, "payout-1", { approver: "Bob" });
+    const approved = await approveTransfer(store, "payout-1", {
+      approver: "carol",
+    });
+    expect(approved).toMatchObject({
+      phase: "planned",
+      approval: { status: "approved" },
+    });
+    expect(approved.approval?.approvals.map((entry) => entry.approver)).toEqual(
+      ["Bob", "carol"],
+    );
+  });
+
   it("fails the transfer on one rejection and never burns", async () => {
     const { store, calls, execute } = setup();
     await rejection(execute());
