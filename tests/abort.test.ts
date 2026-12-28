@@ -173,6 +173,25 @@ describe("kernel.transfer with a signal", () => {
     expect(calls).toEqual(["check", "burn", "poll"]);
   });
 
+  it("reports an adapter's own error thrown after abort as TransferAbortedError", async () => {
+    const { deps, calls, controller, signal } = harness();
+    const adapterError = new Error("adapter stopped its own poll");
+    deps.attestations.poll = async () => {
+      calls.push("poll");
+      controller.abort();
+      throw adapterError;
+    };
+
+    const error = await aborted(
+      createSettlementKernel(deps).transfer(params(signal)),
+    );
+
+    expect(error).not.toBeInstanceOf(TransferError);
+    expect(error).toMatchObject({ phase: "attesting", burnTxHash: "arc-burn" });
+    expect(error.cause).toBe(adapterError);
+    expect(calls).toEqual(["check", "burn", "poll"]);
+  });
+
   it("does not mint when the signal fires once the attestation is in", async () => {
     const { deps, calls, controller, signal } = harness();
     const poll = deps.attestations.poll;

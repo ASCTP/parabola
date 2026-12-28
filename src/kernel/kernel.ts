@@ -72,7 +72,7 @@ async function abortablePoll<T>(
   try {
     return await poll;
   } catch (err) {
-    if (signal?.aborted && err === signal.reason) {
+    if (signal?.aborted) {
       throw new TransferAbortedError(phase, burnTxHash, err);
     }
     throw err;
