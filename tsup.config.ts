@@ -12,6 +12,8 @@ export default defineConfig({
     "src/conformance/index.ts",
     "src/providers/index.ts",
     "src/webhooks/index.ts",
+    "src/postgres/index.ts",
+    "src/redis/index.ts",
     "src/cli-entry.ts",
   ],
   format: ["esm", "cjs"],

@@ -41,6 +41,12 @@ const entrypoints = [
     subpath: "./providers",
   },
   { name: "webhooks", source: "src/webhooks/index.ts", subpath: "./webhooks" },
+  { name: "redis", source: "src/redis/index.ts", subpath: "./redis" },
+  {
+    name: "postgres",
+    source: "src/postgres/index.ts",
+    subpath: "./postgres",
+  },
   { name: "cli", source: "src/cli-entry.ts", subpath: "bin.parabola" },
 ];
 

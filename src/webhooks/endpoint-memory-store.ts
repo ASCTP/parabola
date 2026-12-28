@@ -4,6 +4,9 @@ function cloneEndpoint(endpoint: WebhookEndpoint): WebhookEndpoint {
   return {
     ...endpoint,
     events: endpoint.events ? [...endpoint.events] : undefined,
+    secrets: endpoint.secrets
+      ? endpoint.secrets.map((secret) => ({ ...secret }))
+      : undefined,
   };
 }
 
