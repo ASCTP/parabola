@@ -40,8 +40,8 @@ describe("canary secret redaction across components", () => {
   });
 
   it("never leaks canary secrets through API, store server, worker, or webhook dispatcher", async () => {
-    const apiCanary = "CANARY_API_TOKEN_987654321";
-    const storeCanary = "CANARY_STORE_TOKEN_123456789";
+    const apiCanary = "CANARY_API_TOKEN_987654321_ABCDEFGH";
+    const storeCanary = "CANARY_STORE_TOKEN_123456789_ABCDEFG";
     const webhookCanary = "CANARY_WEBHOOK_SECRET_ABCDEF";
     const workerCanary = "CANARY_WORKER_SECRET_XYZ789";
     registerLogSecret(workerCanary);
@@ -127,6 +127,7 @@ describe("canary secret redaction across components", () => {
       store: deliveryStore,
       logger,
       maxAttempts: 1,
+      now: () => 1_700_000_000_000,
       http: async () => {
         throw new Error(`upstream rejected secret ${webhookCanary}`);
       },
