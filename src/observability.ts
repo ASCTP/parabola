@@ -11,6 +11,7 @@ export {
   type ErrorReportContext,
   type ErrorReporter,
 } from "./error-reporting.js";
+export * from "./observability-assets.js";
 
 export type MetricKind = "counter" | "gauge" | "histogram";
 
@@ -148,6 +149,10 @@ export const RECOMMENDED_HISTOGRAM_BOUNDARIES = {
   ],
   webhookDeliveryDurationMs: [
     5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000,
+  ],
+  transferDurationMs: [
+    1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000, 600_000,
+    1_800_000,
   ],
 } as const;
 
