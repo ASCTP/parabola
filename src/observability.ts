@@ -11,6 +11,7 @@ export {
   type ErrorReportContext,
   type ErrorReporter,
 } from "./error-reporting.js";
+export * from "./observability-assets.js";
 
 export type MetricKind = "counter" | "gauge" | "histogram";
 
