@@ -18,6 +18,7 @@ export const REQUIRED_ENTRY_POINTS = [
   "@asctp/parabola/conformance",
   "@asctp/parabola/providers",
   "@asctp/parabola/webhooks",
+  "@asctp/parabola/postgres",
   "@asctp/parabola/redis",
 ];
 
@@ -47,6 +48,7 @@ export async function runRuntimeSmoke() {
     conformance,
     providers,
     webhooks,
+    postgres,
     redis,
   ] = await Promise.all(
     REQUIRED_ENTRY_POINTS.map((specifier) => import(specifier)),
@@ -99,6 +101,11 @@ export async function runRuntimeSmoke() {
     typeof otel.createOpenTelemetryMetrics,
     "function",
     "otel.createOpenTelemetryMetrics",
+  );
+  assert.equal(
+    typeof postgres.PostgresTransferStore,
+    "function",
+    "postgres.PostgresTransferStore",
   );
   assert.equal(
     typeof redis.RedisTransferStore,
