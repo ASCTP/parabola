@@ -1,6 +1,13 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   isManifest,
@@ -66,6 +73,17 @@ describe("documentation versions manifest", () => {
         versions: [{ version: "1.0.0", path: "/elsewhere/" }],
       }),
     ).toEqual(["/elsewhere/"]);
+  });
+});
+
+describe("site build", () => {
+  it("runs the versioning step so every snapshot and versions.json reach the site", () => {
+    const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+    const website = JSON.parse(
+      readFileSync(join(root, "website", "package.json"), "utf8"),
+    ) as { scripts: Record<string, string> };
+    expect(website.scripts.build).toMatch(/docs-versions\.mjs build/);
+    expect(website.scripts.build).not.toMatch(/parabola-docs build/);
   });
 });
 
