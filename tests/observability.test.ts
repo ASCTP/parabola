@@ -338,6 +338,12 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_api_key_requests_total", 1, {
       key_id: "0123456789abcdef",
       route_group: "transfers",
+    metrics.counter("parabola_retry_attempts_total", 1, {
+      operation: "iris.fees",
+    });
+    metrics.counter("parabola_retry_failures_total", 1, {
+      operation: "iris.fees",
+      reason: "exhausted",
     });
     metrics.counter("parabola_policy_decisions_total", 1, {
       policy: "treasury",
@@ -402,7 +408,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(24);
+    expect(fake.counterAdds).toHaveLength(26);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,

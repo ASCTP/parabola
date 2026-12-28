@@ -64,6 +64,11 @@ export {
   encodeDestinationCaller,
 } from "./utils/destination-caller.js";
 export { decimalsForChain } from "./utils/amount.js";
+export {
+  DEFAULT_RETRY_POLICY,
+  type RetryOption,
+  type RetryPolicy,
+} from "./utils/retry.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
 export {
   ArcFeeCeilingExceededError,
