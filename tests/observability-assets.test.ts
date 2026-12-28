@@ -55,17 +55,17 @@ describe("observability dashboards and alert rules", () => {
   });
 
   it("fails validation when a referenced metric is renamed in the catalog", () => {
-    const { parabola_transfers_stuck: stuck, ...rest } =
+    const { parabola_webhook_delivery_total: deliveryTotal, ...rest } =
       PARABOLA_METRIC_DEFINITIONS;
-    expect(stuck).toBeDefined();
-    if (!stuck) {
-      throw new Error("Expected parabola_transfers_stuck in catalog");
+    expect(deliveryTotal).toBeDefined();
+    if (!deliveryTotal) {
+      throw new Error("Expected parabola_webhook_delivery_total in catalog");
     }
     const renamedCatalog = {
       ...rest,
-      parabola_transfers_stuck_renamed: {
-        ...stuck,
-        name: "parabola_transfers_stuck_renamed",
+      parabola_webhook_delivery_total_renamed: {
+        ...deliveryTotal,
+        name: "parabola_webhook_delivery_total_renamed",
       },
     };
 
@@ -73,7 +73,7 @@ describe("observability dashboards and alert rules", () => {
     expect(result.valid).toBe(false);
     expect(
       result.issues.some(
-        (issue) => issue.metric === "parabola_transfers_stuck",
+        (issue) => issue.metric === "parabola_webhook_delivery_total",
       ),
     ).toBe(true);
   });
@@ -110,8 +110,6 @@ describe("observability dashboards and alert rules", () => {
     );
     expect(alertNames).toEqual([
       "ParabolaIndexerLagHigh",
-      "ParabolaStuckTransfers",
-      "ParabolaTransferFailureRatioHigh",
       "ParabolaWebhookDeadLetterGrowth",
       "ParabolaStoreServerErrorsHigh",
       "ParabolaWorkerStoppedCycling",

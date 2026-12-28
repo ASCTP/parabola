@@ -138,32 +138,6 @@ function timeseriesPanel(
   };
 }
 
-function statPanel(
-  id: number,
-  title: string,
-  description: string,
-  gridPos: GrafanaGridPos,
-  targets: readonly GrafanaTarget[],
-  unit?: string,
-): GrafanaPanel {
-  return {
-    id,
-    type: "stat",
-    title,
-    description,
-    datasource: PROMETHEUS_DATASOURCE,
-    gridPos,
-    targets: targets.map((target) => ({
-      ...target,
-      datasource: PROMETHEUS_DATASOURCE,
-    })),
-    fieldConfig: {
-      defaults: unit ? { unit, min: 0 } : { min: 0 },
-      overrides: [],
-    },
-  };
-}
-
 export const PARABOLA_GRAFANA_DASHBOARDS: readonly GrafanaDashboardArtifact[] =
   [
     {
@@ -172,7 +146,7 @@ export const PARABOLA_GRAFANA_DASHBOARDS: readonly GrafanaDashboardArtifact[] =
         uid: "parabola-transfers",
         title: "Parabola — Transfers & Settlement SLOs",
         description:
-          "Transfer throughput, outcomes by route, duration percentiles by speed, phase occupancy, and stuck transfers.",
+          "Transfer duration percentiles (p50, p95, p99) by speed tier.",
         tags: ["parabola", "transfers", "cctp", "observability"],
         timezone: "utc",
         schemaVersion: 39,
@@ -186,37 +160,9 @@ export const PARABOLA_GRAFANA_DASHBOARDS: readonly GrafanaDashboardArtifact[] =
         panels: [
           timeseriesPanel(
             1,
-            "Transfer Throughput by Route & Outcome",
-            "Rate of completed and failed transfers grouped by source chain, destination chain, and outcome.",
-            { h: 8, w: 12, x: 0, y: 0 },
-            [
-              {
-                refId: "A",
-                expr: "sum by (from, to, outcome) (rate(parabola_transfers_total[5m]))",
-                legendFormat: "{{from}} -> {{to}} ({{outcome}})",
-              },
-            ],
-            "ops",
-          ),
-          timeseriesPanel(
-            2,
-            "Transfer Failure Ratio",
-            "Share of transfers ending in a failed outcome over a 15-minute window.",
-            { h: 8, w: 12, x: 12, y: 0 },
-            [
-              {
-                refId: "A",
-                expr: 'sum(rate(parabola_transfers_total{outcome="failed"}[15m])) / clamp_min(sum(rate(parabola_transfers_total[15m])), 1e-9)',
-                legendFormat: "failure ratio",
-              },
-            ],
-            "percentunit",
-          ),
-          timeseriesPanel(
-            3,
             "Transfer Duration Percentiles by Speed",
             "p50, p95, and p99 end-to-end transfer duration grouped by speed tier.",
-            { h: 8, w: 24, x: 0, y: 8 },
+            { h: 8, w: 24, x: 0, y: 0 },
             [
               {
                 refId: "A",
@@ -235,34 +181,6 @@ export const PARABOLA_GRAFANA_DASHBOARDS: readonly GrafanaDashboardArtifact[] =
               },
             ],
             "ms",
-          ),
-          timeseriesPanel(
-            4,
-            "Transfer Phase Occupancy",
-            "Current number of active transfers in each settlement lifecycle phase.",
-            { h: 8, w: 16, x: 0, y: 16 },
-            [
-              {
-                refId: "A",
-                expr: "sum by (phase) (parabola_transfers_in_phase)",
-                legendFormat: "{{phase}}",
-              },
-            ],
-            "short",
-          ),
-          statPanel(
-            5,
-            "Stuck Transfers",
-            "Transfers currently exceeding the stuck threshold across all phases.",
-            { h: 8, w: 8, x: 16, y: 16 },
-            [
-              {
-                refId: "A",
-                expr: "sum(parabola_transfers_stuck)",
-                legendFormat: "stuck",
-              },
-            ],
-            "short",
           ),
         ],
       },
@@ -457,36 +375,6 @@ export const PARABOLA_PROMETHEUS_ALERT_RULES: PrometheusRuleFile = {
               "Indexer lag on {{ $labels.chain }}/{{ $labels.stream }} is high",
             description:
               "Stream {{ $labels.chain }}/{{ $labels.stream }} is {{ $value }} blocks behind chain head for more than 5 minutes.",
-          },
-        },
-        {
-          alert: "ParabolaStuckTransfers",
-          expr: "sum by (phase) (parabola_transfers_stuck) > 0",
-          for: "10m",
-          labels: {
-            severity: "critical",
-            service: "parabola",
-            component: "settlement",
-          },
-          annotations: {
-            summary: "Stuck transfers detected in phase {{ $labels.phase }}",
-            description:
-              "{{ $value }} transfer(s) have been stuck in phase {{ $labels.phase }} for more than 10 minutes.",
-          },
-        },
-        {
-          alert: "ParabolaTransferFailureRatioHigh",
-          expr: 'sum(rate(parabola_transfers_total{outcome="failed"}[15m])) / clamp_min(sum(rate(parabola_transfers_total[15m])), 1e-9) > 0.05 and sum(increase(parabola_transfers_total[15m])) >= 10',
-          for: "5m",
-          labels: {
-            severity: "critical",
-            service: "parabola",
-            component: "settlement",
-          },
-          annotations: {
-            summary: "Transfer failure ratio exceeds 5%",
-            description:
-              "Transfer failure ratio is {{ $value | humanizePercentage }} over the last 15 minutes.",
           },
         },
         {

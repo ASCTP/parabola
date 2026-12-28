@@ -14,26 +14,6 @@ groups:
         annotations:
           summary: "Indexer lag on {{ $labels.chain }}/{{ $labels.stream }} is high"
           description: "Stream {{ $labels.chain }}/{{ $labels.stream }} is {{ $value }} blocks behind chain head for more than 5 minutes."
-      - alert: "ParabolaStuckTransfers"
-        expr: "sum by (phase) (parabola_transfers_stuck) > 0"
-        for: "10m"
-        labels:
-          severity: "critical"
-          service: "parabola"
-          component: "settlement"
-        annotations:
-          summary: "Stuck transfers detected in phase {{ $labels.phase }}"
-          description: "{{ $value }} transfer(s) have been stuck in phase {{ $labels.phase }} for more than 10 minutes."
-      - alert: "ParabolaTransferFailureRatioHigh"
-        expr: "sum(rate(parabola_transfers_total{outcome=\"failed\"}[15m])) / clamp_min(sum(rate(parabola_transfers_total[15m])), 1e-9) > 0.05 and sum(increase(parabola_transfers_total[15m])) >= 10"
-        for: "5m"
-        labels:
-          severity: "critical"
-          service: "parabola"
-          component: "settlement"
-        annotations:
-          summary: "Transfer failure ratio exceeds 5%"
-          description: "Transfer failure ratio is {{ $value | humanizePercentage }} over the last 15 minutes."
       - alert: "ParabolaWebhookDeadLetterGrowth"
         expr: "increase(parabola_webhook_delivery_total{outcome=\"failed\"}[15m]) > 0"
         for: "5m"
