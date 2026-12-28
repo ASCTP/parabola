@@ -356,6 +356,64 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     examples: ["parabola token generate --bytes 48"],
   },
   {
+    name: "report",
+    summary: "Summarize transfers created in a period by route, speed and phase",
+    flags: [
+      ...STORE,
+      ...CLI_OUTPUT_FLAGS,
+      required("from", "YYYY-MM-DD", "First day of the period"),
+      required("to", "YYYY-MM-DD", "Last day of the period, inclusive"),
+      flag("tz", "IANA time zone the days are in", {
+        value: "zone",
+        default: "UTC",
+      }),
+      flag("format", "Report format (default: table, or json with --json)", {
+        value: "format",
+        choices: ["table", "json", "csv"],
+      }),
+    ],
+    examples: ["parabola report --from 2026-01-01 --to 2026-01-31 --tz UTC"],
+  },
+  {
+    name: "stuck",
+    summary: "List stuck or quarantined transfer records",
+    flags: [...STORE, ...CLI_OUTPUT_FLAGS],
+    examples: ["parabola stuck --output json"],
+  },
+  {
+    name: "unquarantine",
+    summary: "Clear quarantine on a transfer record",
+    flags: [
+      ...STORE,
+      ...CLI_OUTPUT_FLAGS,
+      required("key", "idempotencyKey", "Transfer to unquarantine"),
+    ],
+    examples: ["parabola unquarantine --key order-123"],
+  },
+  {
+    name: "policy check",
+    summary: "Test a transfer policy against a hypothetical transfer",
+    flags: [
+      ...STORE,
+      ...CLI_OUTPUT_FLAGS,
+      required("policy", "file", "Policy JSON file"),
+      chain("from", "Source chain", true),
+      chain("to", "Destination chain", true),
+      required("amount", "usdc", "Amount in USDC"),
+      required("recipient", "address", "Destination recipient"),
+      optional(
+        "source-address",
+        "address",
+        "Source address, for source allowlists and per-source limits",
+      ),
+      NETWORK,
+      optional("at", "time", "Evaluate as of epoch ms or ISO time (default: now)"),
+    ],
+    examples: [
+      "parabola policy check --policy policy.json --from arc --to stellar --amount 10 --recipient G...",
+    ],
+  },
+  {
     name: "completion",
     args: "<bash|zsh|fish>",
     summary: "Print a shell completion script",

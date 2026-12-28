@@ -22,6 +22,11 @@ import {
 } from "./cli-reference.js";
 import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
 import { FileWebhookDeliveryStore } from "./webhooks/file-store.js";
+import {
+  evaluateTransferPolicy,
+  loadTransferPolicyFile,
+  storeUsage,
+} from "./execution/policy.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
 import { formatDoctorReport, runDoctor } from "./doctor.js";
 import {
@@ -36,6 +41,7 @@ import {
 } from "./cli-format.js";
 import type { TransferStore } from "./execution/contracts.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import { findStuckTransfers, unquarantineTransfer } from "./execution/stuck.js";
 import { RemoteTransferStore } from "./execution/remote-store.js";
 import {
   parseTransferQueryParams,
@@ -47,6 +53,11 @@ import {
   type VersionedRecordKind,
 } from "./execution/schema-version.js";
 import { MemoryTransferStore } from "./execution/memory-store.js";
+import {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  settlementReportPeriod,
+} from "./execution/report.js";
 import {
   FileIndexerCursorStore,
   type IndexerCursorStore,
@@ -574,6 +585,152 @@ async function listCommand(
   if (rendered !== "") {
     write(io, rendered);
   }
+  return CLI_EXIT_CODES.OK;
+}
+
+async function reportCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "report");
+  const reportFormat =
+    stringFlag(parsed, "format") ?? (format === "table" ? "table" : "json");
+  if (
+    reportFormat !== "table" &&
+    reportFormat !== "json" &&
+    reportFormat !== "csv"
+  ) {
+    throw new CliUsageError("--format must be table, json, or csv", {
+      option: "format",
+      value: reportFormat,
+    });
+  }
+  let period: ReturnType<typeof settlementReportPeriod>;
+  try {
+    period = settlementReportPeriod(
+      requiredStringFlag(parsed, "from"),
+      requiredStringFlag(parsed, "to"),
+      stringFlag(parsed, "tz") ?? "UTC",
+    );
+  } catch (error) {
+    if (error instanceof RangeError) {
+      const option = error.message.startsWith("Unknown time zone")
+        ? "tz"
+        : error.message.startsWith("to")
+          ? "to"
+          : "from";
+      throw new CliUsageError(error.message, { option });
+    }
+    throw error;
+  }
+  const { store } = openStores(parsed);
+  const report = await buildSettlementReport(store, period);
+
+  if (reportFormat === "csv") {
+    io.stdout.write(formatSettlementReportCsv(report));
+    return CLI_EXIT_CODES.OK;
+  }
+  const rendered = formatOutput(reportFormat, report, () => {
+    const { totals } = report;
+    const lines = [
+      `Period: ${report.period.start} to ${report.period.end} (${report.period.timeZone})`,
+      `Transfers: ${totals.count}, settled ${totals.settled}, failed ${totals.failed}, in flight ${totals.inFlight}`,
+      `Amount: ${totals.amount} USDC, quoted fees: ${totals.fee} USDC`,
+    ];
+    if (report.routes.length > 0) {
+      lines.push(
+        "",
+        "ROUTE\tNETWORK\tSPEED\tCOUNT\tAMOUNT\tFEE\tSUCCESS\tP50_MS\tP90_MS",
+        ...report.routes.map((route) =>
+          [
+            `${route.from}->${route.to}`,
+            route.network,
+            route.speed,
+            route.count,
+            route.amount,
+            route.fee,
+            route.successRatio === null
+              ? "-"
+              : `${(route.successRatio * 100).toFixed(1)}%`,
+            route.durationMs?.p50 ?? "-",
+            route.durationMs?.p90 ?? "-",
+          ].join("\t"),
+        ),
+      );
+    }
+    const stuck = report.inFlight.filter((transfer) => transfer.stuck);
+    if (stuck.length > 0) {
+      lines.push(
+        "",
+        "STUCK\tPHASE\tROUTE\tAMOUNT\tUPDATED",
+        ...stuck.map((transfer) =>
+          [
+            transfer.idempotencyKey,
+            transfer.phase,
+            `${transfer.from}->${transfer.to}`,
+            transfer.amount,
+            transfer.updatedAt,
+          ].join("\t"),
+        ),
+      );
+    }
+    return lines.join("\n");
+  });
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
+}
+
+async function stuckCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "stuck");
+  const { store } = openStores(parsed);
+  const stuck = await findStuckTransfers(store);
+
+  write(
+    io,
+    formatOutput(format, stuck, () => {
+      if (stuck.length === 0) {
+        return "No stuck transfers.";
+      }
+      const rows = stuck.map((entry) =>
+        [
+          entry.record.idempotencyKey,
+          entry.record.phase,
+          String(entry.ageMs),
+          String(entry.thresholdMs),
+          String(entry.attempts),
+          entry.reason,
+        ].join("\t"),
+      );
+      return [
+        "KEY\tPHASE\tAGE_MS\tTHRESHOLD_MS\tATTEMPTS\tREASON",
+        ...rows,
+      ].join("\n");
+    }),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
+async function unquarantineCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "unquarantine");
+  const idempotencyKey = requiredStringFlag(parsed, "key");
+  const { store } = openStores(parsed);
+  const outcome = await unquarantineTransfer(store, idempotencyKey);
+
+  write(
+    io,
+    formatOutput(format, outcome, () => {
+      return `${outcome.record.idempotencyKey}: ${outcome.cleared ? "unquarantined" : "not quarantined"} (${outcome.record.phase})`;
+    }),
+  );
   return CLI_EXIT_CODES.OK;
 }
 
@@ -1292,6 +1449,67 @@ async function storeCommand(
   return await runUntilSignal(server, io, format);
 }
 
+async function policyCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  if (parsed.positionals.length !== 1 || parsed.positionals[0] !== "check") {
+    throw new CliUsageError(
+      "Usage: parabola policy check --policy <file> --from <chain> --to <chain> --amount <usdc> --recipient <address>",
+      { command: "policy" },
+    );
+  }
+  assertKnownFlags(parsed, "policy check");
+  const chain = (name: "from" | "to"): ChainId => {
+    const value = requiredStringFlag(parsed, name);
+    if (value !== "arc" && value !== "stellar") {
+      throw new CliUsageError(`--${name} must be arc or stellar`, {
+        option: name,
+        value,
+      });
+    }
+    return value;
+  };
+  const at = stringFlag(parsed, "at");
+  const now =
+    at === undefined
+      ? Date.now()
+      : /^\d+$/.test(at)
+        ? Number(at)
+        : Date.parse(at);
+  if (Number.isNaN(now)) {
+    throw new CliUsageError("--at must be epoch ms or an ISO time", {
+      option: "at",
+      value: at,
+    });
+  }
+  const file = requiredStringFlag(parsed, "policy");
+  const policy = await loadTransferPolicyFile(file);
+  const transfer = {
+    from: chain("from"),
+    to: chain("to"),
+    network: networkFlag(parsed),
+    amount: requiredStringFlag(parsed, "amount"),
+    recipient: requiredStringFlag(parsed, "recipient"),
+    sourceAddress: stringFlag(parsed, "source-address"),
+  };
+  const { store } = openStores(parsed);
+  const decision = await evaluateTransferPolicy(policy, transfer, {
+    now,
+    usage: storeUsage(store, policy.id),
+  });
+  write(
+    io,
+    formatOutput(format, decision, () =>
+      decision.allowed
+        ? `allowed by policy ${policy.id}`
+        : `denied by policy ${policy.id}, rule ${decision.ruleId} (${decision.ruleType}): ${decision.reason}`,
+    ),
+  );
+  return decision.allowed ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.CONFLICT;
+}
+
 async function tokenCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -1465,6 +1683,10 @@ async function runCli(
       format = outputFormatFlag(parsed);
       return await tokenCommand(parsed, io, format);
     }
+    if (command === "policy") {
+      format = outputFormatFlag(parsed);
+      return await policyCommand(parsed, io, format);
+    }
     if (command === "inbox") {
       format = outputFormatFlag(parsed);
       return await inboxCommand(parsed, io, format);
@@ -1496,6 +1718,12 @@ async function runCli(
         return await doctorCommand(parsed, io, format);
       case "list":
         return await listCommand(parsed, io, format);
+      case "report":
+        return await reportCommand(parsed, io, format);
+      case "stuck":
+        return await stuckCommand(parsed, io, format);
+      case "unquarantine":
+        return await unquarantineCommand(parsed, io, format);
       case "reconcile":
         return await reconcileCommand(parsed, io, format, deps);
       case "resolve":

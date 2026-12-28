@@ -42,6 +42,20 @@ export type {
   ReattestResponse,
 } from "./iris/reattest.js";
 export { decodeCctpMessage } from "./utils/message.js";
+export {
+  arcNetworkFee,
+  type CostReader,
+  type EvmFeeReceipt,
+  mergeTransferCosts,
+  type NetworkFeeCost,
+  type NetworkFeeRequest,
+  protocolFeeFromMessage,
+  type ProtocolFeeCost,
+  recordTransferCostMetrics,
+  type StellarFeeReport,
+  stellarNetworkFee,
+  type TransferCosts,
+} from "./costs.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
 export {
   DestinationCallerMismatchError,
@@ -50,6 +64,11 @@ export {
   encodeDestinationCaller,
 } from "./utils/destination-caller.js";
 export { decimalsForChain } from "./utils/amount.js";
+export {
+  DEFAULT_RETRY_POLICY,
+  type RetryOption,
+  type RetryPolicy,
+} from "./utils/retry.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
 export {
   ArcFeeCeilingExceededError,
@@ -111,6 +130,7 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  TransferAbortedError,
   PARABOLA_ERROR_CODES,
   errorCode,
   isRetryable,

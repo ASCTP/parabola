@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { TransferError } from "../errors.js";
+import { mergeTransferCosts } from "../costs.js";
+import { TransferAbortedError, TransferError } from "../errors.js";
 import type {
   SettlementKernel,
   TransferProgress,
@@ -11,6 +12,7 @@ import {
   isValidTraceContext,
   noopTracer,
   runInSpan,
+  type SettlementMetrics,
   type SettlementTracer,
   type SpanAttributes,
   type TraceContext,
@@ -20,6 +22,7 @@ import type {
   TransferParams,
   TransferResult,
 } from "../types.js";
+import type { TransferWebhookEvent } from "../webhooks/contracts.js";
 import {
   TRANSFER_RECORD_SCHEMA_VERSION,
   type TransferRecord,
@@ -27,12 +30,20 @@ import {
 } from "./contracts.js";
 import {
   InvalidIdempotencyKeyError,
+  PolicyDeniedError,
   TransferConflictError,
   TransferLeaseLostError,
   TransferPersistenceError,
 } from "./errors.js";
 import { validateTransferMetadataAndTags } from "./metadata.js";
+import {
+  evaluateTransferPolicy,
+  storeUsage,
+  type TransferPolicy,
+  withPolicyLock,
+} from "./policy.js";
 import { resultFromRecord } from "./record.js";
+import { applyPhaseFailure, emitQuarantineTransition } from "./stuck.js";
 import { appendTimelineEntry, appendTransitionEntry } from "./timeline.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
@@ -41,8 +52,23 @@ export interface ExecuteTransferOptions {
   idempotencyKey: string;
   owner?: string;
   leaseMs?: number;
+  /**
+   * Evaluated after the record is created and before the burn. A loader function is
+   * called on every execution, so a policy kept in a file or a store can change.
+   */
+  policy?: TransferPolicy | (() => TransferPolicy | Promise<TransferPolicy>);
+  /** Records `parabola_policy_decisions_total`. */
+  metrics?: SettlementMetrics;
   tracer?: SettlementTracer;
   parentTraceContext?: TraceContext;
+  maxPhaseAttempts?: number;
+  onEvent?: (event: TransferWebhookEvent) => void | Promise<void>;
+  /**
+   * Stops the execution between steps with a TransferAbortedError and releases the lease.
+   * Before the burn, the record is removed and the key can be used again. After it, the
+   * record stays in its last confirmed phase, and executing the same key resumes it.
+   */
+  signal?: AbortSignal;
 }
 
 function recordTraceAttributes(
@@ -154,6 +180,9 @@ function applyProgress(
   progress: TransferProgress,
 ): void {
   const previousPhase = record.phase;
+  if (record.phase !== progress.phase) {
+    delete record.stuckNotifiedAt;
+  }
   record.phase = progress.phase;
   if (progress.burnTxHash !== undefined) {
     record.burnTxHash = progress.burnTxHash;
@@ -169,6 +198,9 @@ function applyProgress(
   }
   if (progress.fee !== undefined) {
     record.fee = progress.fee;
+  }
+  if (progress.costs !== undefined) {
+    record.costs = mergeTransferCosts(record.costs, progress.costs);
   }
   const now = Date.now();
   record.updatedAt = now;
@@ -244,6 +276,79 @@ async function persistFailure(
   }
 }
 
+async function applyTransferPolicy(
+  store: TransferStore,
+  record: TransferRecord,
+  options: ExecuteTransferOptions,
+  startBurning: () => Promise<void>,
+): Promise<void> {
+  try {
+    const source = options.policy as NonNullable<
+      ExecuteTransferOptions["policy"]
+    >;
+    const policy = typeof source === "function" ? await source() : source;
+    // The record moves to burning inside the lock, so the next evaluation counts it.
+    await withPolicyLock(store, policy, async () => {
+      const decision = await evaluateTransferPolicy(policy, record, {
+        usage: storeUsage(store, policy.id, record.idempotencyKey),
+      });
+      record.policyDecision = decision;
+      options.metrics?.counter("parabola_policy_decisions_total", 1, {
+        policy: policy.id,
+        decision: decision.allowed ? "allowed" : "denied",
+        rule: decision.ruleId ?? "none",
+      });
+      if (!decision.allowed) {
+        const denied = new PolicyDeniedError(decision, record);
+        const deniedAt = Date.now();
+        appendTransitionEntry(record, {
+          from: "planned",
+          to: "failed",
+          timestamp: deniedAt,
+          source: "executor",
+          note: denied.message,
+        });
+        record.phase = "failed";
+        record.error = denied.message;
+        record.updatedAt = deniedAt;
+        await persistFailure(store, record);
+        throw denied;
+      }
+      await startBurning();
+    });
+  } catch (err) {
+    // A policy that could not be loaded or locked decided nothing, so the key stays free.
+    if (record.phase === "planned") {
+      await store.delete(record.idempotencyKey).catch(() => undefined);
+    }
+    throw err;
+  }
+}
+
+/**
+ * Nothing was sent before the burn, so the record goes and the key is free again. After
+ * the burn, progress has already stored the last confirmed phase, which resume reads.
+ */
+async function settleAbort(
+  store: TransferStore,
+  record: TransferRecord,
+  err: TransferAbortedError,
+): Promise<void> {
+  if (err.burnTxHash !== undefined) {
+    return;
+  }
+  try {
+    await store.delete(record.idempotencyKey);
+  } catch (cause) {
+    throw new TransferPersistenceError(
+      "Failed to remove aborted transfer",
+      record,
+      undefined,
+      { cause },
+    );
+  }
+}
+
 async function resumeTransfer(
   kernel: SettlementKernel,
   store: TransferStore,
@@ -252,7 +357,8 @@ async function resumeTransfer(
   owner: string,
   leaseMs: number,
   tracer: SettlementTracer,
-  parentTraceContext?: TraceContext,
+  parentTraceContext: TraceContext | undefined,
+  options: ExecuteTransferOptions,
 ): Promise<ExecuteTransferOutcome> {
   const destinationSigner = params.options?.destinationSigner;
   if (!destinationSigner) {
@@ -288,19 +394,27 @@ async function resumeTransfer(
           onProgress: progressWriter(store, record, owner, leaseMs),
           traceContext: spanContext,
           idempotencyKey: record.idempotencyKey,
+          metrics: options.metrics,
+          signal: options.signal,
         });
       } catch (err) {
         rethrowProgressError(err, record);
+        if (err instanceof TransferAbortedError) {
+          throw err;
+        }
         const previousPhase = record.phase;
         const message = err instanceof Error ? err.message : String(err);
-        const now = Date.now();
+        const failedAt = Date.now();
         record.phase = "recoverable";
-        record.error = message;
-        record.updatedAt = now;
+        const { transitionedToQuarantined } = applyPhaseFailure(record, err, {
+          phase: "recoverable",
+          maxPhaseAttempts: options.maxPhaseAttempts,
+          now: failedAt,
+        });
         appendTransitionEntry(record, {
           from: previousPhase,
           to: "recoverable",
-          timestamp: now,
+          timestamp: failedAt,
           source: "executor",
           evidence: {
             burnTxHash: record.burnTxHash,
@@ -309,6 +423,15 @@ async function resumeTransfer(
           note: message,
         });
         await persistFailure(store, record);
+        if (transitionedToQuarantined) {
+          await emitQuarantineTransition(
+            record,
+            "recoverable",
+            failedAt,
+            options.metrics,
+            options.onEvent,
+          );
+        }
         throw err;
       }
 
@@ -320,6 +443,7 @@ async function resumeTransfer(
         mintTxHash: completed.mintTxHash,
         fee: record.fee ?? "0",
         durationMs: Date.now() - record.createdAt,
+        ...(record.costs ? { costs: record.costs } : {}),
       };
       const previousPhase = record.phase;
       const completedAt = Date.now();
@@ -329,6 +453,7 @@ async function resumeTransfer(
       record.durationMs = result.durationMs;
       record.result = result;
       delete record.error;
+      delete record.stuckNotifiedAt;
       record.updatedAt = completedAt;
       if (previousPhase !== "minted") {
         appendTransitionEntry(record, {
@@ -370,9 +495,13 @@ async function resolveClaimedRecord(
   owner: string,
   leaseMs: number,
   tracer: SettlementTracer,
-  parentTraceContext?: TraceContext,
+  parentTraceContext: TraceContext | undefined,
+  options: ExecuteTransferOptions,
 ): Promise<ExecuteTransferOutcome> {
   assertSameTransfer(record, params);
+  if (record.quarantined === true) {
+    throw new TransferConflictError("quarantined", record);
+  }
   const replayed = resultFromRecord(record);
   if (replayed) {
     return replayTransfer(store, record, replayed);
@@ -387,6 +516,7 @@ async function resolveClaimedRecord(
       leaseMs,
       tracer,
       parentTraceContext,
+      options,
     );
   }
   if (record.phase === "recoverable") {
@@ -421,6 +551,9 @@ export async function executeTransfer(
   const observed = await store.get(idempotencyKey);
   if (observed) {
     assertSameTransfer(observed, params);
+    if (observed.quarantined === true) {
+      throw new TransferConflictError("quarantined", observed);
+    }
     const replayed = resultFromRecord(observed);
     if (replayed) {
       return replayTransfer(store, observed, replayed);
@@ -454,6 +587,7 @@ export async function executeTransfer(
         leaseMs,
         tracer,
         options.parentTraceContext,
+        options,
       );
     }
 
@@ -512,27 +646,35 @@ export async function executeTransfer(
             leaseMs,
             tracer,
             options.parentTraceContext,
+            options,
           );
         }
 
-        const burnStartedAt = Date.now();
-        record.phase = "burning";
-        record.updatedAt = burnStartedAt;
-        appendTransitionEntry(record, {
-          from: "planned",
-          to: "burning",
-          timestamp: burnStartedAt,
-          source: "executor",
-        });
-        try {
-          await store.put(record);
-        } catch (err) {
-          throw new TransferPersistenceError(
-            "Failed to persist transfer start",
-            record,
-            undefined,
-            { cause: err },
-          );
+        const startBurning = async () => {
+          const burnStartedAt = Date.now();
+          record.phase = "burning";
+          record.updatedAt = burnStartedAt;
+          appendTransitionEntry(record, {
+            from: "planned",
+            to: "burning",
+            timestamp: burnStartedAt,
+            source: "executor",
+          });
+          try {
+            await store.put(record);
+          } catch (err) {
+            throw new TransferPersistenceError(
+              "Failed to persist transfer start",
+              record,
+              undefined,
+              { cause: err },
+            );
+          }
+        };
+        if (options.policy) {
+          await applyTransferPolicy(store, record, options, startBurning);
+        } else {
+          await startBurning();
         }
 
         let result: TransferResult;
@@ -541,19 +683,26 @@ export async function executeTransfer(
             onProgress: progressWriter(store, record, owner, leaseMs),
             traceContext,
             idempotencyKey,
+            metrics: options.metrics,
+            signal: options.signal,
           });
         } catch (err) {
           rethrowProgressError(err, record);
+          if (err instanceof TransferAbortedError) {
+            await settleAbort(store, record, err);
+            throw err;
+          }
           const previousPhase = record.phase;
           const failedAt = Date.now();
+          let failurePhase: TransferPhase;
           if (err instanceof TransferError) {
-            record.phase = "recoverable";
+            failurePhase = "recoverable";
+            record.phase = failurePhase;
             record.burnTxHash = err.burnTxHash;
             rootSpan.setAttribute("parabola.tx.burn", err.burnTxHash);
             if (err.attestationHash !== undefined) {
               record.attestationHash = err.attestationHash;
             }
-            record.error = err.message;
             appendTransitionEntry(record, {
               from: previousPhase,
               to: "recoverable",
@@ -567,8 +716,8 @@ export async function executeTransfer(
             });
           } else {
             const message = err instanceof Error ? err.message : String(err);
-            record.phase = "failed";
-            record.error = message;
+            failurePhase = "failed";
+            record.phase = failurePhase;
             appendTransitionEntry(record, {
               from: previousPhase,
               to: "failed",
@@ -577,9 +726,22 @@ export async function executeTransfer(
               note: message,
             });
           }
+          const { transitionedToQuarantined } = applyPhaseFailure(record, err, {
+            phase: failurePhase,
+            maxPhaseAttempts: options.maxPhaseAttempts,
+            now: failedAt,
+          });
           rootSpan.setAttribute("parabola.phase", record.phase);
-          record.updatedAt = failedAt;
           await persistFailure(store, record);
+          if (transitionedToQuarantined) {
+            await emitQuarantineTransition(
+              record,
+              failurePhase,
+              failedAt,
+              options.metrics,
+              options.onEvent,
+            );
+          }
           throw err;
         }
 
@@ -596,6 +758,7 @@ export async function executeTransfer(
         }
         record.updatedAt = finishedAt;
         delete record.error;
+        delete record.stuckNotifiedAt;
         if (previousPhase !== targetPhase) {
           appendTransitionEntry(record, {
             from: previousPhase,

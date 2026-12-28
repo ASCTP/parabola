@@ -10,7 +10,17 @@ import {
   type ErrorReporter,
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
+import {
+  findStuckTransfers,
+  unquarantineTransfer,
+  type StuckThresholds,
+} from "./execution/stuck.js";
 import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
+import {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  settlementReportPeriod,
+} from "./execution/report.js";
 import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
@@ -96,6 +106,7 @@ import {
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
 import { WebhookDeliveryNotFoundError } from "./webhooks/errors.js";
+import type { TransferWebhookEvent } from "./webhooks/contracts.js";
 import {
   TransferEventHub,
   type ApiEventsOptions,
@@ -155,6 +166,10 @@ export interface ApiServerOptions {
   /** Options for the `GET /events` transfer change stream. */
   events?: ApiEventsOptions;
   metrics?: SettlementMetrics;
+  /** Per-phase thresholds used by `GET /transfers/stuck`. Defaults to `DEFAULT_STUCK_THRESHOLDS`. */
+  stuckThresholds?: StuckThresholds;
+  /** Receives `transfer.stuck` and `transfer.quarantined` events raised while listing stuck transfers. */
+  onEvent?: (event: TransferWebhookEvent) => void | Promise<void>;
   /** Optional indexer streams checked on `GET /health` for lag/freshness degradation. */
   indexerStreams?: readonly IndexerStreamConfig[];
   /** Lag and freshness thresholds used when evaluating `indexerStreams` on `GET /health`. */
@@ -412,6 +427,34 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       transfers: await options.store.list(parsed.list),
     });
   },
+  async getSettlementReport({ response, options, url }) {
+    const params = url.searchParams;
+    const format = params.get("format") ?? "json";
+    let period: ReturnType<typeof settlementReportPeriod>;
+    try {
+      if (format !== "json" && format !== "csv") {
+        throw new RangeError("format must be json or csv");
+      }
+      period = settlementReportPeriod(
+        params.get("from") ?? "",
+        params.get("to") ?? "",
+        params.get("tz") ?? "UTC",
+      );
+    } catch (error) {
+      if (error instanceof RangeError) {
+        sendJson(response, 400, { error: error.message });
+        return;
+      }
+      throw error;
+    }
+    const report = await buildSettlementReport(options.store, period);
+    if (format === "csv") {
+      response.writeHead(200, { "content-type": "text/csv; charset=utf-8" });
+      response.end(formatSettlementReportCsv(report));
+      return;
+    }
+    sendJson(response, 200, report);
+  },
   async getTransfer({ response, options, params }) {
     const idempotencyKey = params.idempotencyKey as string;
     const record = await options.store.get(idempotencyKey);
@@ -645,6 +688,40 @@ async function handle(
     openApiDocument,
     maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
   };
+
+  if (url.pathname === "/transfers/stuck") {
+    if ((await authorizeRequest(base)) === undefined) {
+      return;
+    }
+    if (method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const stuck = await findStuckTransfers(options.store, Date.now(), {
+      thresholds: options.stuckThresholds,
+      metrics: options.metrics,
+      onEvent: options.onEvent,
+    });
+    sendJson(response, 200, { stuck });
+    return;
+  }
+
+  const unquarantineMatch = /^\/transfers\/([^/]+)\/unquarantine$/.exec(
+    url.pathname,
+  );
+  if (unquarantineMatch) {
+    if ((await authorizeRequest(base)) === undefined) {
+      return;
+    }
+    if (method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    const idempotencyKey = decodeURIComponent(unquarantineMatch[1] as string);
+    const outcome = await unquarantineTransfer(options.store, idempotencyKey);
+    sendJson(response, 200, outcome);
+    return;
+  }
 
   if (matched.status === "matched") {
     const tokenBucket = matched.route.authenticated

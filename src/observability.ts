@@ -11,6 +11,7 @@ export {
   type ErrorReportContext,
   type ErrorReporter,
 } from "./error-reporting.js";
+export * from "./observability-assets.js";
 
 export type MetricKind = "counter" | "gauge" | "histogram";
 
@@ -148,6 +149,10 @@ export const RECOMMENDED_HISTOGRAM_BOUNDARIES = {
   ],
   webhookDeliveryDurationMs: [
     5, 10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 10_000, 30_000,
+  ],
+  transferDurationMs: [
+    1_000, 2_500, 5_000, 10_000, 30_000, 60_000, 120_000, 300_000, 600_000,
+    1_800_000,
   ],
 } as const;
 
@@ -403,6 +408,60 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     unit: "{replay}",
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
+  },
+  parabola_retry_attempts_total: {
+    name: "parabola_retry_attempts_total",
+    kind: "counter",
+    unit: "{attempt}",
+    description:
+      "Total retries of RPC and Iris reads after a transient failure, not counting first attempts.",
+    labels: ["operation"],
+  },
+  parabola_retry_failures_total: {
+    name: "parabola_retry_failures_total",
+    kind: "counter",
+    unit: "{failure}",
+    description:
+      "Total RPC and Iris reads that failed for good, by why retrying stopped.",
+    labels: ["operation", "reason"],
+  },
+  parabola_policy_decisions_total: {
+    name: "parabola_policy_decisions_total",
+    kind: "counter",
+    unit: "{decision}",
+    description:
+      "Total transfer policy decisions, by policy, outcome, and deciding rule.",
+    labels: ["policy", "decision", "rule"],
+  },
+  parabola_transfer_protocol_fees_total: {
+    name: "parabola_transfer_protocol_fees_total",
+    kind: "counter",
+    unit: "USDC",
+    description: "Total CCTP protocol fees charged, from attested messages.",
+    labels: ["chain"],
+  },
+  parabola_transfer_network_fees_total: {
+    name: "parabola_transfer_network_fees_total",
+    kind: "counter",
+    unit: "{asset}",
+    description:
+      "Total network fees paid by burn and mint transactions, in the chain's fee asset.",
+    labels: ["chain", "asset", "step"],
+  },
+  parabola_transfer_stuck_total: {
+    name: "parabola_transfer_stuck_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description: "Total transfers newly detected as stuck.",
+    labels: ["phase", "reason"],
+  },
+  parabola_transfer_quarantined_total: {
+    name: "parabola_transfer_quarantined_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description:
+      "Total transfers moved into quarantine after repeated failures.",
+    labels: ["phase"],
   },
   parabola_webhook_in_flight: {
     name: "parabola_webhook_in_flight",

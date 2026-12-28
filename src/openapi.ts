@@ -855,6 +855,7 @@ export type ApiOperationId =
   | "streamTransferEvents"
   | "simulateTransfer"
   | "listTransfers"
+  | "getSettlementReport"
   | "getTransfer"
   | "reconcileTransfer"
   | "indexArcRange"
@@ -1004,6 +1005,58 @@ export const API_ROUTE_TABLE: readonly RouteSpec<ApiOperationId>[] = [
           content: jsonContent("TransferListResponse"),
         },
         ...commonErrorResponses([401, 405, 500]),
+      },
+    },
+  },
+  {
+    method: "GET",
+    path: "/reports/settlement",
+    metricRoute: "/reports/settlement",
+    pattern: /^\/reports\/settlement$/,
+    paramNames: [],
+    authenticated: true,
+    operation: {
+      operationId: "getSettlementReport",
+      summary:
+        "Summarize transfers created in a period by route, network, speed and phase",
+      tags: ["Reports"],
+      security: BEARER_SECURITY,
+      parameters: [
+        queryParam(
+          "from",
+          true,
+          { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+          "First day of the period, YYYY-MM-DD.",
+        ),
+        queryParam(
+          "to",
+          true,
+          { type: "string", pattern: "^\\d{4}-\\d{2}-\\d{2}$" },
+          "Last day of the period, inclusive, YYYY-MM-DD.",
+        ),
+        queryParam(
+          "tz",
+          false,
+          { type: "string" },
+          "IANA time zone the days are in. Defaults to UTC.",
+        ),
+        queryParam(
+          "format",
+          false,
+          literalEnumSchema(["json", "csv"]).toJsonSchema(),
+          "Response format. Defaults to json.",
+        ),
+      ],
+      responses: {
+        "200": {
+          description:
+            "The settlement report as JSON, or its groups as CSV with the columns from,to,network,speed,phase,count.",
+          content: {
+            [JSON_CONTENT_TYPE]: { schema: { type: "object" } },
+            "text/csv": { schema: { type: "string" } },
+          },
+        },
+        ...commonErrorResponses([400, 401, 405, 500]),
       },
     },
   },
