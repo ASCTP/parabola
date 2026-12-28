@@ -54,6 +54,15 @@ import {
   type StellarSyncOptions,
   type StellarSyncResult,
 } from "./indexer/stellar-sync.js";
+import {
+  syncSolanaBurns,
+  syncSolanaMints,
+  type SolanaBurnEvent,
+  type SolanaMintEvent,
+  type SyncSolanaOptions,
+  type SyncSolanaResult,
+} from "./indexer/solana-indexer.js";
+import type { IndexerCursorStore } from "./indexer/cursor.js";
 import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
 import type { SettlementTracer } from "./observability.js";
@@ -78,6 +87,7 @@ export {
   type IndexerTaskName,
   type IndexerWorker,
   type IndexerWorkerOptions,
+  type SolanaWorkerStreamOptions,
   type StellarWorkerStreamOptions,
   type StreamSupervisorOptions,
   type StreamSupervisorStatus,
@@ -124,8 +134,19 @@ export interface SettlementRuntime {
   watchArcMints(options: ArcWatchOptions): ArcLogWatcher;
   syncStellarBurns(options: StellarSyncOptions): Promise<StellarSyncResult>;
   syncStellarMints(options: StellarSyncOptions): Promise<StellarSyncResult>;
+  syncSolanaBurns(
+    options: SolanaSyncRuntimeOptions<SolanaBurnEvent>,
+  ): Promise<SyncSolanaResult>;
+  syncSolanaMints(
+    options: SolanaSyncRuntimeOptions<SolanaMintEvent>,
+  ): Promise<SyncSolanaResult>;
   /** Tracer used by runtime operations when a call does not supply its own. */
   readonly tracer?: SettlementTracer;
+}
+
+export interface SolanaSyncRuntimeOptions<TEvent>
+  extends SyncSolanaOptions<TEvent> {
+  cursorStore: IndexerCursorStore;
 }
 
 const defaultKernel = createSettlementKernel(defaultSettlementDependencies);
@@ -278,6 +299,16 @@ export function createSettlementRuntime(
     syncStellarMints(syncOptions) {
       return capture("syncStellarMints", undefined, () =>
         syncStellarMints(store, withTracer(syncOptions)),
+      );
+    },
+    syncSolanaBurns({ cursorStore, ...syncOptions }) {
+      return capture("syncSolanaBurns", undefined, () =>
+        syncSolanaBurns(store, cursorStore, syncOptions),
+      );
+    },
+    syncSolanaMints({ cursorStore, ...syncOptions }) {
+      return capture("syncSolanaMints", undefined, () =>
+        syncSolanaMints(store, cursorStore, syncOptions),
       );
     },
   };
