@@ -174,9 +174,10 @@ export function createSettlementRuntime(
           store,
           params,
           withTracer({
-            screening: options.screening,
-            metrics: options.metrics,
             ...executeOptions,
+            // An explicit undefined on a call must not hide the runtime-level defaults.
+            screening: executeOptions.screening ?? options.screening,
+            metrics: executeOptions.metrics ?? options.metrics,
           }),
         ),
       );

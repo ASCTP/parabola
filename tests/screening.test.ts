@@ -183,6 +183,20 @@ describe("screening before the burn", () => {
     });
   });
 
+  it("keeps the runtime screening when a call passes an explicit undefined screening", async () => {
+    const { provider } = scripted(async () => decision("deny"));
+    const { store, calls, execute } = setup({ provider });
+
+    const error = await rejection(execute("t-1", { screening: undefined }));
+
+    expect(error).toBeInstanceOf(ScreeningDeniedError);
+    expect(calls).toEqual([]);
+    expect(await store.get("t-1")).toMatchObject({
+      phase: "failed",
+      screening: { decision: "deny" },
+    });
+  });
+
   it("holds a review for an approver and then burns without screening again", async () => {
     const { provider, requests } = scripted(async () => decision("review"));
     const { store, calls, execute } = setup({ provider, reviewApprovals: 1 });

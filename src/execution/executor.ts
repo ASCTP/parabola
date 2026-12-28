@@ -769,7 +769,10 @@ export async function executeTransfer(
           );
         }
 
-        if (options.approval && needsApproval(options.approval, record.amount)) {
+        if (
+          options.approval &&
+          needsApproval(options.approval, record.amount)
+        ) {
           requestApproval(record, options.approval, options.requestedBy);
           try {
             await store.put(record);
