@@ -10,6 +10,11 @@ import {
   type ErrorReporter,
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
+import {
+  findStuckTransfers,
+  unquarantineTransfer,
+  type StuckThresholds,
+} from "./execution/stuck.js";
 import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
   InvalidIdempotencyKeyError,
@@ -96,6 +101,7 @@ import {
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
 import { WebhookDeliveryNotFoundError } from "./webhooks/errors.js";
+import type { TransferWebhookEvent } from "./webhooks/contracts.js";
 import {
   TransferEventHub,
   type ApiEventsOptions,
@@ -155,6 +161,10 @@ export interface ApiServerOptions {
   /** Options for the `GET /events` transfer change stream. */
   events?: ApiEventsOptions;
   metrics?: SettlementMetrics;
+  /** Per-phase thresholds used by `GET /transfers/stuck`. Defaults to `DEFAULT_STUCK_THRESHOLDS`. */
+  stuckThresholds?: StuckThresholds;
+  /** Receives `transfer.stuck` and `transfer.quarantined` events raised while listing stuck transfers. */
+  onEvent?: (event: TransferWebhookEvent) => void | Promise<void>;
   /** Optional indexer streams checked on `GET /health` for lag/freshness degradation. */
   indexerStreams?: readonly IndexerStreamConfig[];
   /** Lag and freshness thresholds used when evaluating `indexerStreams` on `GET /health`. */
@@ -645,6 +655,40 @@ async function handle(
     openApiDocument,
     maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
   };
+
+  if (url.pathname === "/transfers/stuck") {
+    if ((await authorizeRequest(base)) === undefined) {
+      return;
+    }
+    if (method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const stuck = await findStuckTransfers(options.store, Date.now(), {
+      thresholds: options.stuckThresholds,
+      metrics: options.metrics,
+      onEvent: options.onEvent,
+    });
+    sendJson(response, 200, { stuck });
+    return;
+  }
+
+  const unquarantineMatch = /^\/transfers\/([^/]+)\/unquarantine$/.exec(
+    url.pathname,
+  );
+  if (unquarantineMatch) {
+    if ((await authorizeRequest(base)) === undefined) {
+      return;
+    }
+    if (method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    const idempotencyKey = decodeURIComponent(unquarantineMatch[1] as string);
+    const outcome = await unquarantineTransfer(options.store, idempotencyKey);
+    sendJson(response, 200, outcome);
+    return;
+  }
 
   if (matched.status === "matched") {
     const tokenBucket = matched.route.authenticated

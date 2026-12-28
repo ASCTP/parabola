@@ -66,6 +66,12 @@ export interface TransferRecord {
   /** Observed end-to-end completion duration in milliseconds once the transfer reaches `minted`. */
   durationMs?: number;
   error?: string;
+  phaseAttempts?: Partial<Record<TransferPhase, number>>;
+  phaseLastErrors?: Partial<Record<TransferPhase, string>>;
+  quarantined?: boolean;
+  quarantinedAt?: number;
+  quarantineReason?: string;
+  stuckNotifiedAt?: number;
   result?: TransferResult;
   /** Caller metadata. Stored in the transfer store and sent to webhook receivers, never placed on chain. */
   metadata?: TransferMetadata;

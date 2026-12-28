@@ -343,6 +343,13 @@ describe("OpenTelemetry metrics adapter", () => {
       asset: "XLM",
       step: "mint",
     });
+    metrics.counter("parabola_transfer_stuck_total", 1, {
+      phase: "attesting",
+      reason: "no_lease_no_progress",
+    });
+    metrics.counter("parabola_transfer_quarantined_total", 1, {
+      phase: "recoverable",
+    });
     metrics.gauge("parabola_webhook_in_flight", 2);
     metrics.gauge("parabola_webhook_queue_depth", 5, {
       endpoint_id: "orders",
@@ -386,7 +393,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(20);
+    expect(fake.counterAdds).toHaveLength(22);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
