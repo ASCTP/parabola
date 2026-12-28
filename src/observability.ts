@@ -1,8 +1,9 @@
+import { createHash } from "node:crypto";
+
 export {
   isUnexpectedError,
   MemoryErrorReporter,
   noopErrorReporter,
-  REDACTED_VALUE,
   redactSensitiveString,
   redactSensitiveValue,
   reportUnexpectedError,
@@ -590,6 +591,25 @@ export interface LogEventDefinition {
 }
 
 export const PARABOLA_LOG_EVENTS = {
+  "indexer.stream.state": {
+    event: "indexer.stream.state",
+    component: "indexer",
+    level: "info",
+    description: "An indexer watch stream changed state.",
+  },
+  "auth.blocked": {
+    event: "auth.blocked",
+    component: "api",
+    level: "warn",
+    description:
+      "A bearer token client was blocked after repeated failed authentication attempts.",
+  },
+  "auth.failed": {
+    event: "auth.failed",
+    component: "api",
+    level: "warn",
+    description: "A request failed bearer token authentication.",
+  },
   "api.request.completed": {
     event: "api.request.completed",
     component: "api",
@@ -719,6 +739,8 @@ export interface SettlementLogRecord {
   transferKey?: string;
   traceId?: string;
   context?: Record<string, unknown>;
+  /** Copy of `context` populated by MemoryLogger for consumers that read `fields`. */
+  fields?: Record<string, unknown>;
 }
 
 export interface SettlementLogInput {
@@ -1077,6 +1099,9 @@ export class MemoryLogger implements SettlementLogger {
     const stored = this.redact
       ? redactLogRecord(normalized, this.redactorOptions)
       : (cloneDeep(normalized) as SettlementLogRecord);
+    if (stored.context !== undefined) {
+      stored.fields = cloneDeep(stored.context) as Record<string, unknown>;
+    }
     this.records.push(stored);
   }
 

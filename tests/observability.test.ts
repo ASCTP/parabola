@@ -4,6 +4,7 @@ import {
   createOpenTelemetryMetrics,
   createPrometheusMetrics,
   DEFAULT_PROMETHEUS_HISTOGRAM_BUCKETS,
+  isKnownLogEvent,
   JsonLogger,
   MemoryLogger,
   MemoryMetrics,
@@ -18,7 +19,10 @@ import {
   PROMETHEUS_CONTENT_TYPE,
   PrometheusMetrics,
   RECOMMENDED_HISTOGRAM_BOUNDARIES,
+  REDACTED_VALUE,
+  registerLogSecret,
   renderPrometheus,
+  transferTraceId,
 } from "../src/observability.js";
 
 describe("memory metrics", () => {
