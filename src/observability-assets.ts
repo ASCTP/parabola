@@ -211,8 +211,8 @@ export const PARABOLA_GRAFANA_DASHBOARDS: readonly GrafanaDashboardArtifact[] =
             [
               {
                 refId: "A",
-                expr: "max by (chain, stream) (parabola_indexer_lag_blocks)",
-                legendFormat: "{{chain}} / {{stream}}",
+                expr: "max by (chain, network, kind) (parabola_indexer_lag)",
+                legendFormat: "{{chain}} / {{network}} / {{kind}}",
               },
             ],
             "short",
@@ -363,7 +363,7 @@ export const PARABOLA_PROMETHEUS_ALERT_RULES: PrometheusRuleFile = {
       rules: [
         {
           alert: "ParabolaIndexerLagHigh",
-          expr: "max by (chain, stream) (parabola_indexer_lag_blocks) > 100",
+          expr: "max by (chain, network, kind) (parabola_indexer_lag) > 100",
           for: "5m",
           labels: {
             severity: "warning",
@@ -372,9 +372,9 @@ export const PARABOLA_PROMETHEUS_ALERT_RULES: PrometheusRuleFile = {
           },
           annotations: {
             summary:
-              "Indexer lag on {{ $labels.chain }}/{{ $labels.stream }} is high",
+              "Indexer lag on {{ $labels.chain }}/{{ $labels.network }}/{{ $labels.kind }} is high",
             description:
-              "Stream {{ $labels.chain }}/{{ $labels.stream }} is {{ $value }} blocks behind chain head for more than 5 minutes.",
+              "Stream {{ $labels.chain }}/{{ $labels.network }}/{{ $labels.kind }} is {{ $value }} blocks behind chain head for more than 5 minutes.",
           },
         },
         {

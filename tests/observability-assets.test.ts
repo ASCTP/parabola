@@ -42,15 +42,13 @@ describe("observability dashboards and alert rules", () => {
   });
 
   it("fails validation when a referenced metric is removed from the catalog", () => {
-    const { parabola_indexer_lag_blocks: _removed, ...partialCatalog } =
+    const { parabola_indexer_lag: _removed, ...partialCatalog } =
       PARABOLA_METRIC_DEFINITIONS;
 
     const result = validateObservabilityAssets(partialCatalog);
     expect(result.valid).toBe(false);
     expect(
-      result.issues.some(
-        (issue) => issue.metric === "parabola_indexer_lag_blocks",
-      ),
+      result.issues.some((issue) => issue.metric === "parabola_indexer_lag"),
     ).toBe(true);
   });
 

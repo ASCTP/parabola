@@ -37,8 +37,8 @@
       "targets": [
         {
           "refId": "A",
-          "expr": "max by (chain, stream) (parabola_indexer_lag_blocks)",
-          "legendFormat": "{{chain}} / {{stream}}",
+          "expr": "max by (chain, network, kind) (parabola_indexer_lag)",
+          "legendFormat": "{{chain}} / {{network}} / {{kind}}",
           "datasource": {
             "type": "prometheus",
             "uid": "prometheus"

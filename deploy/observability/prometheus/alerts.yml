@@ -5,15 +5,15 @@ groups:
     interval: "30s"
     rules:
       - alert: "ParabolaIndexerLagHigh"
-        expr: "max by (chain, stream) (parabola_indexer_lag_blocks) > 100"
+        expr: "max by (chain, network, kind) (parabola_indexer_lag) > 100"
         for: "5m"
         labels:
           severity: "warning"
           service: "parabola"
           component: "indexer"
         annotations:
-          summary: "Indexer lag on {{ $labels.chain }}/{{ $labels.stream }} is high"
-          description: "Stream {{ $labels.chain }}/{{ $labels.stream }} is {{ $value }} blocks behind chain head for more than 5 minutes."
+          summary: "Indexer lag on {{ $labels.chain }}/{{ $labels.network }}/{{ $labels.kind }} is high"
+          description: "Stream {{ $labels.chain }}/{{ $labels.network }}/{{ $labels.kind }} is {{ $value }} blocks behind chain head for more than 5 minutes."
       - alert: "ParabolaWebhookDeadLetterGrowth"
         expr: "increase(parabola_webhook_delivery_total{outcome=\"failed\"}[15m]) > 0"
         for: "5m"
