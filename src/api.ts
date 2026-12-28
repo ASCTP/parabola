@@ -923,6 +923,26 @@ export {
   type StoreServerOptions,
 } from "./store-server.js";
 
+function transferKeyFromPath(path: string): string | undefined {
+  const match = /^\/transfers\/([^/]+)$/.exec(path);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function headerTraceId(request: IncomingMessage): string | undefined {
+  const raw = request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return raw.trim();
+  }
+  return undefined;
+}
+
 export function createApiServer(options: ApiServerOptions): ApiServer {
   const allowedTokens = resolveAllowedTokens(options);
   const authGuard =
@@ -961,8 +981,10 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
     const route = metricRouteFor(API_ROUTE_TABLE, requestPath(request));
+    const transferKey = transferKeyFromPath(requestPath(request));
+    const traceId = headerTraceId(request);
 
-    const observe = () => {
+    const observe = (error?: unknown) => {
       const status = response.statusCode;
       const durationMs = Date.now() - startedAt;
       options.metrics?.counter("parabola_api_requests_total", 1, {
@@ -979,6 +1001,40 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           status: String(status),
         },
       );
+      if (error !== undefined) {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : "warn",
+          component: "api",
+          event: "api.request.failed",
+          message: `${method} ${route} failed with ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
+      } else {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+          component: "api",
+          event: "api.request.completed",
+          message: `${method} ${route} ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+          },
+        });
+      }
       options.onRequest?.({ method, route, status, durationMs });
     };
 
@@ -992,9 +1048,6 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       eventHub,
       openApiDocument,
     ).then(observe, (error) => {
-      const traceHeader =
-        request.headers["x-trace-id"] ?? request.headers["x-request-id"];
-      const traceId = Array.isArray(traceHeader) ? traceHeader[0] : traceHeader;
       reportUnexpectedError(options.errorReporter, error, {
         component: "api",
         phase: route,
@@ -1003,7 +1056,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       });
       if (response.headersSent) {
         response.destroy();
-        observe();
+        observe(error);
         return;
       }
       const body =
@@ -1011,7 +1064,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           ? { error: messageFor(error), differences: error.differences }
           : { error: messageFor(error) };
       sendJson(response, statusFor(error), body);
-      observe();
+      observe(error);
     });
   });
 
