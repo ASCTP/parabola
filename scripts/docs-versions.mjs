@@ -85,7 +85,12 @@ function prepareTooling(checkout) {
   for (const dir of ["", "docs-site"]) {
     const target = join(checkout, dir, "node_modules");
     if (!existsSync(target)) {
-      symlinkSync(join(root, dir, "node_modules"), target, "dir");
+      // Windows junctions need no symlink privilege and take absolute targets.
+      symlinkSync(
+        join(root, dir, "node_modules"),
+        target,
+        process.platform === "win32" ? "junction" : "dir",
+      );
     }
   }
 }
