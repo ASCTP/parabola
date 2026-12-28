@@ -425,6 +425,29 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
       "Total RPC and Iris reads that failed for good, by why retrying stopped.",
     labels: ["operation", "reason"],
   },
+  parabola_policy_decisions_total: {
+    name: "parabola_policy_decisions_total",
+    kind: "counter",
+    unit: "{decision}",
+    description:
+      "Total transfer policy decisions, by policy, outcome, and deciding rule.",
+    labels: ["policy", "decision", "rule"],
+  },
+  parabola_transfer_protocol_fees_total: {
+    name: "parabola_transfer_protocol_fees_total",
+    kind: "counter",
+    unit: "USDC",
+    description: "Total CCTP protocol fees charged, from attested messages.",
+    labels: ["chain"],
+  },
+  parabola_transfer_network_fees_total: {
+    name: "parabola_transfer_network_fees_total",
+    kind: "counter",
+    unit: "{asset}",
+    description:
+      "Total network fees paid by burn and mint transactions, in the chain's fee asset.",
+    labels: ["chain", "asset", "step"],
+  },
   parabola_transfer_stuck_total: {
     name: "parabola_transfer_stuck_total",
     kind: "counter",

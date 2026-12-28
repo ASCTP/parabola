@@ -1,3 +1,5 @@
+import type { TransferPolicyDecision } from "./policy.js";
+import type { TransferCosts } from "../costs.js";
 import type { TransferPhase } from "../kernel/state.js";
 import type { TraceContext } from "../observability.js";
 import type {
@@ -12,7 +14,7 @@ import type {
   TransferQuery,
 } from "./query.js";
 
-export const TRANSFER_RECORD_SCHEMA_VERSION = 2;
+export const TRANSFER_RECORD_SCHEMA_VERSION = 3;
 
 export type TransferMetadata = Record<string, string>;
 
@@ -55,7 +57,10 @@ export interface TransferRecord {
   /** Optional destination-chain address restricted to submitting the mint. */
   destinationCaller?: string;
   transferMode?: TransferMode;
+  /** The quoted fast-transfer fee. `costs.protocolFee` is what was actually charged. */
   fee?: string;
+  /** What each confirmed step paid. Absent on records written before schema version 3. */
+  costs?: TransferCosts;
   burnTxHash?: string;
   attestationHash?: string;
   mintTxHash?: string;
@@ -73,6 +78,8 @@ export interface TransferRecord {
   metadata?: TransferMetadata;
   /** Caller tags. Stored and filtered in the transfer store, never placed on chain. */
   tags?: string[];
+  /** The transfer policy's decision, when the execution ran under one. */
+  policyDecision?: TransferPolicyDecision;
   timeline?: TransferTimelineEntry[];
   timelineTruncated?: boolean;
   timelineOmittedCount?: number;

@@ -176,6 +176,15 @@ console.log(estimate);
 // { protocolFee: "0.01", estimatedDurationSeconds: 15, transferMode: "fast" }
 ```
 
+### What a transfer actually cost
+
+`fee` on a record is the quote. Once a step confirms, the record's `costs` holds what was paid:
+
+- `costs.protocolFee` is the CCTP fee the attestation executed (`feeExecuted` in the attested message), in source-chain USDC, with `burned` and `minted`. For a fast transfer, `burned - minted` is the fee. For a standard transfer it is `0`.
+- `costs.networkFees` has one entry per burn and mint transaction, in that chain's fee asset. Arc entries are USDC at 18 decimals from the receipt's `gasUsed × effectiveGasPrice`. Stellar entries are XLM from `getTransaction`'s `feeCharged`, with the Soroban `resourceFee` parts.
+
+The default dependencies read these over RPC (`rpcCostReader`). Custom dependencies get costs by passing `costs: CostReader`. Without one, records carry no `costs`. Records written before schema version 3 have no `costs`. Pass `costs` to `reconcileTransfer()` to fill fees for evidence it applies, and call `recordTransferCostMetrics(metrics, record.costs)` to count them. A fee that cannot be read never fails the transfer. The component is left out instead.
+
 ## Pre-flight simulation (`simulateTransfer`)
 
 `simulateTransfer()` runs every pre-flight check for a transfer and reports whether it will work and what it will cost, without calling any signing method or broadcasting any transaction. It accepts the same parameters as `transfer()` (or `sourceAddress` when simulating without a signer, as the CLI and HTTP API do):
@@ -413,6 +422,31 @@ const cursors = new RemoteIndexerCursorStore({
 The store server centralizes record access and lease claims, so every client observes the same lease. Run one server per store authority, or wrap a shared backend with the same `TransferStore` and `IndexerCursorStore` contracts. It defaults to `127.0.0.1:8788`. See [Operational notes](#operational-notes) for how to deploy it.
 
 The sync wrappers advance a cursor even when no candidates exist, so a transfer created after its burn block was scanned needs an explicit cursor reset or backfill.
+
+### Transfer policies
+
+A policy runs after the record is created and before the burn. Rules run in order and the first that denies decides. A denied transfer makes no chain call, ends `failed` with the decision in `policyDecision`, and throws `PolicyDeniedError`.
+
+```ts
+import { parseTransferPolicy } from "@asctp/parabola/execution";
+
+const runtime = createSettlementRuntime(store, {
+  policy: parseTransferPolicy({
+    id: "treasury",
+    rules: [
+      { id: "per-transfer", type: "max_amount", maxAmount: "10000" },
+      {
+        id: "daily",
+        type: "rolling_limit",
+        maxAmount: "50000",
+        window: { kind: "calendar_day", timeZone: "America/New_York" },
+      },
+    ],
+  }),
+});
+```
+
+Rule types are `max_amount`, `recipient_allowlist`, `source_allowlist`, `route_allowlist`, and `rolling_limit`. A rolling limit counts transfers created inside its window that got past the policy, optionally `per` source or recipient. It holds a store lease on the policy while it counts and starts the transfer, so concurrent executions cannot jointly pass the cap. Pass a function as `policy` to load it on every execution. `simulateTransfer()` adds a `policy` check, and `parabola policy check --policy policy.json ...` tests a file without moving funds.
 
 ## Operations API and CLI
 

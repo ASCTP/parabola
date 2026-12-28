@@ -41,7 +41,7 @@ describe("package subpath exports", () => {
     expect(execution.compactTimeline).toBeTypeOf("function");
     expect(execution.migrateTransferRecord).toBeTypeOf("function");
     expect(execution.migrateTransferStore).toBeTypeOf("function");
-    expect(execution.TRANSFER_RECORD_SCHEMA_VERSION).toBe(2);
+    expect(execution.TRANSFER_RECORD_SCHEMA_VERSION).toBe(3);
     expect(execution.MemoryTransferStore).toBeTypeOf("function");
     expect(execution.FileTransferStore).toBeTypeOf("function");
     expect(execution.RemoteTransferStore).toBeTypeOf("function");
@@ -52,7 +52,7 @@ describe("package subpath exports", () => {
     expect(execution.SchemaMigrationRegistry).toBeTypeOf("function");
     expect(execution.UnsupportedSchemaVersionError).toBeTypeOf("function");
     expect(execution.migrateFileStoreDirectory).toBeTypeOf("function");
-    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(2);
+    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(3);
   });
 
   it("exposes the indexer surface", () => {

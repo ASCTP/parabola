@@ -1,14 +1,15 @@
 import { randomUUID } from "node:crypto";
 import { isAcceptedTransition, type TransferPhase } from "../kernel/state.js";
-import type {
-  TransferRecord,
-  TransferStore,
-  TransferTimelineEntry,
-  TransferTimelineEvidence,
-  TransferTimelineSource,
+import {
+  TRANSFER_RECORD_SCHEMA_VERSION,
+  type TransferRecord,
+  type TransferStore,
+  type TransferTimelineEntry,
+  type TransferTimelineEvidence,
+  type TransferTimelineSource,
 } from "./contracts.js";
 
-export const TRANSFER_RECORD_SCHEMA_VERSION = 2;
+export { TRANSFER_RECORD_SCHEMA_VERSION } from "./contracts.js";
 export const DEFAULT_MAX_TIMELINE_ENTRIES = 50;
 const DEFAULT_MIGRATION_LEASE_MS = 60_000;
 
