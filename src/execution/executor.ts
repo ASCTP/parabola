@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { TransferError } from "../errors.js";
+import { TransferAbortedError, TransferError } from "../errors.js";
 import type {
   SettlementKernel,
   TransferProgress,
@@ -49,6 +49,12 @@ export interface ExecuteTransferOptions {
   maxPhaseAttempts?: number;
   metrics?: SettlementMetrics;
   onEvent?: (event: TransferWebhookEvent) => void | Promise<void>;
+  /**
+   * Stops the execution between steps with a TransferAbortedError and releases the lease.
+   * Before the burn, the record is removed and the key can be used again. After it, the
+   * record stays in its last confirmed phase, and executing the same key resumes it.
+   */
+  signal?: AbortSignal;
 }
 
 function recordTraceAttributes(
@@ -253,6 +259,30 @@ async function persistFailure(
   }
 }
 
+/**
+ * Nothing was sent before the burn, so the record goes and the key is free again. After
+ * the burn, progress has already stored the last confirmed phase, which resume reads.
+ */
+async function settleAbort(
+  store: TransferStore,
+  record: TransferRecord,
+  err: TransferAbortedError,
+): Promise<void> {
+  if (err.burnTxHash !== undefined) {
+    return;
+  }
+  try {
+    await store.delete(record.idempotencyKey);
+  } catch (cause) {
+    throw new TransferPersistenceError(
+      "Failed to remove aborted transfer",
+      record,
+      undefined,
+      { cause },
+    );
+  }
+}
+
 async function resumeTransfer(
   kernel: SettlementKernel,
   store: TransferStore,
@@ -299,9 +329,13 @@ async function resumeTransfer(
           traceContext: spanContext,
           idempotencyKey: record.idempotencyKey,
           metrics: options.metrics,
+          signal: options.signal,
         });
       } catch (err) {
         rethrowProgressError(err, record);
+        if (err instanceof TransferAbortedError) {
+          throw err;
+        }
         const previousPhase = record.phase;
         const message = err instanceof Error ? err.message : String(err);
         const failedAt = Date.now();
@@ -576,9 +610,14 @@ export async function executeTransfer(
             traceContext,
             idempotencyKey,
             metrics: options.metrics,
+            signal: options.signal,
           });
         } catch (err) {
           rethrowProgressError(err, record);
+          if (err instanceof TransferAbortedError) {
+            await settleAbort(store, record, err);
+            throw err;
+          }
           const previousPhase = record.phase;
           const failedAt = Date.now();
           let failurePhase: TransferPhase;

@@ -13,6 +13,7 @@ import {
   TransferPersistenceError,
 } from "./errors.js";
 import { resultFromRecord } from "./record.js";
+import { throwIfAborted } from "../utils/abort.js";
 import { appendTransitionEntry } from "./timeline.js";
 
 const DEFAULT_LEASE_MS = 60_000;
@@ -29,6 +30,8 @@ export interface ReconcileTransferOptions {
   source?: TransferTimelineSource;
   owner?: string;
   leaseMs?: number;
+  /** Checked once the lease is held and before anything is written. The lease is released. */
+  signal?: AbortSignal;
 }
 
 export interface ReconcileTransferOutcome {
@@ -245,6 +248,7 @@ export async function reconcileTransfer(
     if (!record) {
       throw new TransferNotFoundError(idempotencyKey);
     }
+    throwIfAborted(options.signal, record.phase, record.burnTxHash);
 
     if (record.quarantined === true) {
       return { record, result: resultFromRecord(record), changed: false };

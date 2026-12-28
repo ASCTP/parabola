@@ -79,6 +79,11 @@ export interface TransferOptionsBase {
    * budget). `false` turns retries off. Sends are never retried.
    */
   retry?: RetryOption;
+  /**
+   * Stops the transfer between steps with a TransferAbortedError. A request or
+   * transaction already sent is allowed to finish, so the outcome is always known.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -223,6 +228,8 @@ export interface CompleteMintOptions {
   arcRpcUrl?: string;
   /** Retry policy for reads. See TransferOptionsBase.retry. */
   retry?: RetryOption;
+  /** Stops the completion between steps. See TransferOptionsBase.signal. */
+  signal?: AbortSignal;
 }
 
 /**

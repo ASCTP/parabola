@@ -7,6 +7,7 @@ import {
 import {
   AttestationNotReadyError,
   SubmissionTimeoutError,
+  TransferAbortedError,
   TransferError,
 } from "../errors.js";
 import {
@@ -36,6 +37,7 @@ import {
 import { parseUsdcAmount } from "../utils/encoding.js";
 import { retryContext } from "../utils/retry.js";
 import { decodeCctpMessage } from "../utils/message.js";
+import { throwIfAborted } from "../utils/abort.js";
 import type {
   DefaultSettlementKernel,
   SettlementDependencies,
@@ -59,6 +61,23 @@ function progressReporter(handler?: TransferProgressHandler) {
       throw new TransferProgressError(err);
     }
   };
+}
+
+/** Turns the poll's rejection on abort into a TransferAbortedError that keeps the burn hash. */
+async function abortablePoll<T>(
+  poll: Promise<T>,
+  signal: AbortSignal | undefined,
+  phase: TransferPhase,
+  burnTxHash: string,
+): Promise<T> {
+  try {
+    return await poll;
+  } catch (err) {
+    if (signal?.aborted) {
+      throw new TransferAbortedError(phase, burnTxHash, err);
+    }
+    throw err;
+  }
 }
 
 function transferAttributes(
@@ -103,6 +122,7 @@ export function createSettlementKernel(
       const retry = retryContext(options.retry, runOptions?.metrics);
       const pollInterval = options.pollInterval ?? DEFAULT_POLL_INTERVAL_MS;
       const pollTimeout = options.pollTimeout ?? DEFAULT_POLL_TIMEOUT_MS;
+      const signal = runOptions?.signal ?? options.signal;
 
       const baseAttrs = transferAttributes(
         params.from,
@@ -117,6 +137,7 @@ export function createSettlementKernel(
         runOptions?.traceContext ?? ownedRootSpan?.context;
 
       try {
+        throwIfAborted(signal, "planned");
         let transferMode: TransferMode = params.speed;
         let feeRaw = 0n;
 
@@ -163,6 +184,7 @@ export function createSettlementKernel(
             planSpan.setAttribute("parabola.transfer.mode", transferMode);
             ownedRootSpan?.setAttribute("parabola.transfer.mode", transferMode);
 
+            throwIfAborted(signal, phase);
             if (destinationAdapter.assertCanReceive) {
               const assertCanReceive = destinationAdapter.assertCanReceive;
               try {
@@ -204,6 +226,8 @@ export function createSettlementKernel(
         const fee =
           transferMode === "fast" ? fromRawAmount(feeRaw, params.from) : "0";
 
+        // Last point at which stopping leaves nothing on chain.
+        throwIfAborted(signal, phase);
         phase = transition(phase, { type: "BURN_STARTED" });
         await report({ phase, transferMode, fee });
         let burnTxHash = "";
@@ -267,27 +291,34 @@ export function createSettlementKernel(
         let status: TransferResult["status"] = "pending";
 
         try {
+          throwIfAborted(signal, phase, burnTxHash);
           phase = transition(phase, { type: "ATTESTATION_STARTED" });
-          const attestation = await runInSpan(
-            tracer,
-            "parabola.phase.attestation",
-            {
-              ...baseAttrs,
-              "parabola.phase": "attesting",
-              "parabola.tx.burn": burnTxHash,
-            },
-            rootContext,
-            (attestationSpan) =>
-              deps.attestations.poll({
-                source: params.from,
-                transactionHash: burnTxHash,
-                network,
-                pollInterval,
-                pollTimeout,
-                traceContext: attestationSpan.context,
-                route,
-                idempotencyKey,
-              }),
+          const attestation = await abortablePoll(
+            runInSpan(
+              tracer,
+              "parabola.phase.attestation",
+              {
+                ...baseAttrs,
+                "parabola.phase": "attesting",
+                "parabola.tx.burn": burnTxHash,
+              },
+              rootContext,
+              (attestationSpan) =>
+                deps.attestations.poll({
+                  source: params.from,
+                  transactionHash: burnTxHash,
+                  network,
+                  pollInterval,
+                  pollTimeout,
+                  traceContext: attestationSpan.context,
+                  route,
+                  idempotencyKey,
+                  signal,
+                }),
+            ),
+            signal,
+            phase,
+            burnTxHash,
           );
           phase = transition(phase, { type: "ATTESTATION_READY" });
           attestationHash = attestation.attestation ?? undefined;
@@ -307,6 +338,7 @@ export function createSettlementKernel(
             const destinationSigner = options.destinationSigner;
             const message = attestation.message as `0x${string}`;
             const signature = attestation.attestation as `0x${string}`;
+            throwIfAborted(signal, phase, burnTxHash);
             phase = transition(phase, { type: "MINT_STARTED" });
             await report({
               phase,
@@ -383,7 +415,10 @@ export function createSettlementKernel(
             });
           }
         } catch (err) {
-          if (err instanceof TransferProgressError) {
+          if (
+            err instanceof TransferProgressError ||
+            err instanceof TransferAbortedError
+          ) {
             throw err;
           }
           const message = err instanceof Error ? err.message : String(err);
@@ -428,6 +463,7 @@ export function createSettlementKernel(
       const stellarRpcUrl = options.stellarRpcUrl ?? params.stellarRpcUrl;
       const arcRpcUrl = options.arcRpcUrl ?? params.arcRpcUrl;
       const retry = retryContext(options.retry, runOptions?.metrics);
+      const signal = runOptions?.signal ?? options.signal;
 
       const baseAttrs = transferAttributes(
         params.from,
@@ -445,24 +481,31 @@ export function createSettlementKernel(
       let phase: TransferPhase = "burned";
 
       try {
+        throwIfAborted(signal, phase, params.burnTxHash);
         phase = transition(phase, { type: "ATTESTATION_STARTED" });
         await report({ phase, burnTxHash: params.burnTxHash });
-        const attestation = await runInSpan(
-          tracer,
-          "parabola.phase.attestation",
-          { ...baseAttrs, "parabola.phase": "attesting" },
-          rootContext,
-          (attestationSpan) =>
-            deps.attestations.poll({
-              source: params.from,
-              transactionHash: params.burnTxHash,
-              network,
-              pollInterval,
-              pollTimeout,
-              traceContext: attestationSpan.context,
-              route,
-              idempotencyKey,
-            }),
+        const attestation = await abortablePoll(
+          runInSpan(
+            tracer,
+            "parabola.phase.attestation",
+            { ...baseAttrs, "parabola.phase": "attesting" },
+            rootContext,
+            (attestationSpan) =>
+              deps.attestations.poll({
+                source: params.from,
+                transactionHash: params.burnTxHash,
+                network,
+                pollInterval,
+                pollTimeout,
+                traceContext: attestationSpan.context,
+                route,
+                idempotencyKey,
+                signal,
+              }),
+          ),
+          signal,
+          phase,
+          params.burnTxHash,
         );
         phase = transition(phase, { type: "ATTESTATION_READY" });
 
@@ -507,6 +550,7 @@ export function createSettlementKernel(
           }
         }
 
+        throwIfAborted(signal, phase, params.burnTxHash);
         phase = transition(phase, { type: "MINT_STARTED" });
         await report({
           phase,
@@ -570,7 +614,10 @@ export function createSettlementKernel(
         };
       } catch (err) {
         ownedRootSpan?.recordError(err);
-        if (err instanceof TransferProgressError) {
+        if (
+          err instanceof TransferProgressError ||
+          err instanceof TransferAbortedError
+        ) {
           throw err;
         }
         transition(phase, { type: "RECOVERY_REQUIRED" });
