@@ -1,26 +1,72 @@
+import type { TransferPhase } from "../kernel/state.js";
 import type {
+  TransferChangeListener,
+  TransferChangeUnsubscribe,
   TransferClaim,
+  TransferDurationQuery,
   TransferLease,
+  TransferListQuery,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import {
+  queryTransferRecords,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+} from "./query.js";
+import {
+  extractRecentDurations,
+  matchesTransferQuery,
+  migrateTransferRecord,
+} from "./record.js";
 
 function clone(record: TransferRecord): TransferRecord {
-  return structuredClone(record);
+  return structuredClone(migrateTransferRecord(record));
 }
 
 export class MemoryTransferStore implements TransferStore {
   private readonly records = new Map<string, TransferRecord>();
   private readonly leases = new Map<string, TransferLease>();
+  private readonly listeners = new Set<TransferChangeListener>();
+
+  subscribe(listener: TransferChangeListener): TransferChangeUnsubscribe {
+    this.listeners.add(listener);
+    let active = true;
+    return () => {
+      if (!active) {
+        return;
+      }
+      active = false;
+      this.listeners.delete(listener);
+    };
+  }
+
+  private emit(
+    record: TransferRecord,
+    previousPhase: TransferPhase | undefined,
+  ): void {
+    if (this.listeners.size === 0) {
+      return;
+    }
+    for (const listener of [...this.listeners]) {
+      try {
+        listener({ record: clone(record), previousPhase });
+      } catch {
+        // Isolate subscriber failures from store writers.
+      }
+    }
+  }
 
   async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
     const record = this.records.get(idempotencyKey);
     return record ? clone(record) : undefined;
   }
 
-  async list(): Promise<TransferRecord[]> {
+  async list(query: TransferListQuery = {}): Promise<TransferRecord[]> {
     return [...this.records.values()]
       .map(clone)
+      .filter((record) => matchesTransferQuery(record, query))
       .sort(
         (a, b) =>
           a.createdAt - b.createdAt ||
@@ -28,16 +74,32 @@ export class MemoryTransferStore implements TransferStore {
       );
   }
 
+  async query(
+    filter: TransferQuery = {},
+    page: TransferPageOptions = {},
+  ): Promise<TransferPage> {
+    return queryTransferRecords([...this.records.values()], filter, page);
+  }
+
+  async listRecentDurations(query: TransferDurationQuery): Promise<number[]> {
+    return extractRecentDurations([...this.records.values()], query);
+  }
+
   async create(record: TransferRecord): Promise<boolean> {
     if (this.records.has(record.idempotencyKey)) {
       return false;
     }
-    this.records.set(record.idempotencyKey, clone(record));
+    const stored = clone(record);
+    this.records.set(record.idempotencyKey, stored);
+    this.emit(stored, undefined);
     return true;
   }
 
   async put(record: TransferRecord): Promise<void> {
-    this.records.set(record.idempotencyKey, clone(record));
+    const previousPhase = this.records.get(record.idempotencyKey)?.phase;
+    const stored = clone(record);
+    this.records.set(record.idempotencyKey, stored);
+    this.emit(stored, previousPhase);
   }
 
   async delete(idempotencyKey: string): Promise<void> {

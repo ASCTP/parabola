@@ -1,12 +1,13 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
 
 const waitForTransactionReceipt = vi.fn();
+const readContract = vi.fn();
 
 vi.mock("viem", async (importOriginal) => {
   const actual = await importOriginal<typeof import("viem")>();
   return {
     ...actual,
-    createPublicClient: () => ({ waitForTransactionReceipt }),
+    createPublicClient: () => ({ waitForTransactionReceipt, readContract }),
   };
 });
 
@@ -14,6 +15,8 @@ const {
   approveUsdcOnArc,
   burnUsdcOnArc,
   burnUsdcOnArcWithStellarForward,
+  getArcUsdcAllowance,
+  getArcUsdcBalance,
   receiveMessageOnArc,
 } = await import("../src/chains/arc.js");
 const { ARC_TESTNET, ARC_MAINNET } = await import("../src/constants.js");
@@ -155,6 +158,40 @@ describe("signer validation", () => {
 
     await expect(approveUsdcOnArc(signer, 1n, "testnet")).rejects.toThrow(
       "ArcSigner's walletClient must have an account attached",
+    );
+  });
+});
+
+describe("Arc read-only USDC queries", () => {
+  it("reads ERC-20 USDC balance via balanceOf without a signer", async () => {
+    readContract.mockResolvedValueOnce(12_500_000n);
+    const address = "0x1111111111111111111111111111111111111111";
+
+    const balance = await getArcUsdcBalance(address, "testnet");
+
+    expect(balance).toBe(12_500_000n);
+    expect(readContract).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: ARC_TESTNET.usdc,
+        functionName: "balanceOf",
+        args: [address],
+      }),
+    );
+  });
+
+  it("reads ERC-20 USDC allowance for TokenMessengerV2 without a signer", async () => {
+    readContract.mockResolvedValueOnce(5_000_000n);
+    const owner = "0x1111111111111111111111111111111111111111";
+
+    const allowance = await getArcUsdcAllowance(owner, "mainnet");
+
+    expect(allowance).toBe(5_000_000n);
+    expect(readContract).toHaveBeenCalledWith(
+      expect.objectContaining({
+        address: ARC_MAINNET.usdc,
+        functionName: "allowance",
+        args: [owner, ARC_MAINNET.tokenMessengerV2],
+      }),
     );
   });
 });
