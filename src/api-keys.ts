@@ -1,5 +1,14 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
 import { dirname } from "node:path";
 
 export const API_KEY_PREFIX = "pbk_";
@@ -287,10 +296,66 @@ interface ApiKeyFile {
  * rename so a crash never leaves it half written. Writes are serialized within one
  * process. Use the SQL store when several processes share keys.
  */
+const LOCK_ATTEMPTS = 500;
+const LOCK_RETRY_MS = 10;
+const LOCK_STALE_MS = 30_000;
+
+/** Thrown when the key file lock cannot be acquired within the bounded retry window. */
+export class ApiKeyFileLockError extends Error {
+  constructor(readonly path: string) {
+    super(`API key file ${path} is locked by another process`);
+    this.name = new.target.name;
+  }
+}
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function isStaleLock(lockPath: string): Promise<boolean> {
+  try {
+    return Date.now() - (await stat(lockPath)).mtimeMs > LOCK_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+
 export class FileApiKeyStore implements ApiKeyStore {
   private queue: Promise<unknown> = Promise.resolve();
 
   constructor(readonly path: string) {}
+
+  /**
+   * Runs `fn` while holding an exclusive lock file beside the key file, so that
+   * writes from other processes (for example `parabola keys revoke` while the
+   * API server runs) cannot interleave with a read-modify-write.
+   */
+  private async withFileLock<T>(fn: () => Promise<T>): Promise<T> {
+    const lockPath = `${this.path}.lock`;
+    await mkdir(dirname(this.path), { recursive: true });
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const handle = await open(lockPath, "wx");
+        await handle.close();
+        break;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== "EEXIST") {
+          throw err;
+        }
+        if (await isStaleLock(lockPath)) {
+          await unlink(lockPath).catch(() => undefined);
+          continue;
+        }
+        if (attempt >= LOCK_ATTEMPTS) {
+          throw new ApiKeyFileLockError(this.path);
+        }
+        await sleep(LOCK_RETRY_MS);
+      }
+    }
+    try {
+      return await fn();
+    } finally {
+      await rm(lockPath, { force: true });
+    }
+  }
 
   private async read(): Promise<ApiKeyFile> {
     try {
@@ -313,7 +378,9 @@ export class FileApiKeyStore implements ApiKeyStore {
   }
 
   private exclusive<T>(fn: (data: ApiKeyFile) => Promise<T>): Promise<T> {
-    const run = this.queue.then(async () => fn(await this.read()));
+    const run = this.queue.then(() =>
+      this.withFileLock(async () => fn(await this.read())),
+    );
     this.queue = run.catch(() => undefined);
     return run;
   }
