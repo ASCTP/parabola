@@ -5,6 +5,7 @@ import type { SettlementKernel } from "../src/kernel/contracts.js";
 import { createSettlementRuntime } from "../src/runtime.js";
 import type {
   ResolvedBurn,
+  SimulateTransferReport,
   TransferParams,
   TransferResult,
 } from "../src/types.js";
@@ -56,6 +57,7 @@ function kernel(
   transfer: SettlementKernel["transfer"] = async () => result(),
   resolveBurn: SettlementKernel["resolveBurn"] = async () =>
     ({}) as ResolvedBurn,
+  simulateTransfer?: SettlementKernel["simulateTransfer"],
 ): SettlementKernel {
   return {
     transfer,
@@ -63,6 +65,7 @@ function kernel(
       throw new Error("completeMint is not part of this test");
     },
     resolveBurn,
+    simulateTransfer,
   };
 }
 
@@ -114,6 +117,31 @@ describe("settlement runtime", () => {
       }),
     ).resolves.toBe(resolved);
     expect(resolveBurn).toHaveBeenCalledOnce();
+  });
+
+  it("delegates transfer simulation to the kernel", async () => {
+    const store = new MemoryTransferStore();
+    const report: SimulateTransferReport = {
+      ok: true,
+      from: "arc",
+      to: "stellar",
+      network: "mainnet",
+      amount: "10",
+      recipient: RECIPIENT,
+      transferMode: "standard",
+      fee: "0",
+      minFinalityThreshold: 2000,
+      approvalNeeded: false,
+      singleCallCompletion: false,
+      checks: [],
+    };
+    const simulateTransfer = vi.fn().mockResolvedValue(report);
+    const runtime = createSettlementRuntime(store, {
+      kernel: kernel(undefined, undefined, simulateTransfer),
+    });
+
+    await expect(runtime.simulateTransfer(PARAMS)).resolves.toBe(report);
+    expect(simulateTransfer).toHaveBeenCalledWith(PARAMS);
   });
 
   it("indexes an empty store without touching a chain", async () => {
