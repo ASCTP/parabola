@@ -1,7 +1,11 @@
 import type { TransferPhase } from "../kernel/state.js";
 import type { ChainId, Network, TransferMode } from "../types.js";
 import { formatUsdcAmount, parseUsdcAmount } from "../utils/encoding.js";
-import type { TransferRecord, TransferStore } from "./contracts.js";
+import type {
+  TransferRecord,
+  TransferStore,
+  TransferTimelineEntry,
+} from "./contracts.js";
 import { MAX_TRANSFER_PAGE_LIMIT, queryTransferStore } from "./query.js";
 
 /** Stellar USDC has 7 decimals and Arc USDC 6, so every amount sums exactly at 7. */
@@ -33,7 +37,7 @@ interface RouteKey {
   speed: SettlementReportSpeed;
 }
 
-/** One CSV row: transfers on a route and speed that are in `phase` now. */
+/** One CSV row: transfers on a route and speed that are in `phase` at the period end. */
 export interface SettlementReportGroup extends RouteKey {
   phase: TransferPhase;
   count: number;
@@ -194,6 +198,46 @@ async function recordsCreatedIn(
   return records;
 }
 
+/**
+ * The phase a record was in at `instant`, read from its timeline: the `to` of the last
+ * entry at or before `instant`. Without such an entry, the phase is the `from` of the
+ * first entry, or the record's own phase when no transition was ever recorded and the
+ * record has not changed since `instant`. Throws when the history does not show the
+ * phase, so a report never guesses it.
+ */
+function phaseAtInstant(
+  record: TransferRecord,
+  instant: number,
+): TransferPhase {
+  const entries = record.timeline ?? [];
+  let latest: TransferTimelineEntry | undefined;
+  for (const entry of entries) {
+    if (
+      entry.timestamp <= instant &&
+      (latest === undefined || entry.timestamp >= latest.timestamp)
+    ) {
+      latest = entry;
+    }
+  }
+  if (latest !== undefined) {
+    return latest.to;
+  }
+  // A truncated timeline may have dropped the transitions before its first entry.
+  if ((record.timelineOmittedCount ?? 0) === 0) {
+    const first = entries[0];
+    if (first !== undefined) {
+      if (first.from !== undefined) {
+        return first.from;
+      }
+    } else if (record.updatedAt <= instant || record.phase === "planned") {
+      return record.phase;
+    }
+  }
+  throw new Error(
+    `Transfer ${record.idempotencyKey} has no phase history at ${new Date(instant).toISOString()}`,
+  );
+}
+
 function sum(values: readonly string[]): string {
   let total = 0n;
   for (const value of values) {
@@ -270,8 +314,9 @@ function groupBy<K extends readonly string[]>(
 
 /**
  * Summarizes the transfers created in `period` by route, network, speed and phase. Sums
- * are exact. `fee` is the quoted fee on each record. Phases are the phases now, not at
- * the end of the period.
+ * are exact. `fee` is the quoted fee on each record. Each transfer's phase is the phase
+ * at the end of the period, read from its timeline, so the report does not change with
+ * the time it is run. `stuck` is judged at `now`.
  */
 export async function buildSettlementReport(
   store: TransferStore,
@@ -289,7 +334,10 @@ export async function buildSettlementReport(
   assertTimeZone(timeZone);
   const now = options.now ?? Date.now();
   const stuckAfterMs = options.stuckAfterMs ?? DEFAULT_STUCK_AFTER_MS;
-  const records = await recordsCreatedIn(store, period);
+  const records = (await recordsCreatedIn(store, period)).map((record) => ({
+    ...record,
+    phase: phaseAtInstant(record, period.end),
+  }));
 
   const groups = groupBy(
     records,

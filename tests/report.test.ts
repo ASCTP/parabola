@@ -36,6 +36,22 @@ function record(
   overrides: Partial<TransferRecord> & Pick<TransferRecord, "phase">,
 ): TransferRecord {
   const from = overrides.from ?? "arc";
+  const createdAt = overrides.createdAt ?? START + HOUR;
+  // Records start in `planned` and move to their phase once, shortly after creation,
+  // so their phase at the period end is the phase they hold now.
+  const history =
+    overrides.phase === "planned"
+      ? {}
+      : {
+          timeline: [
+            {
+              from: "planned" as const,
+              to: overrides.phase,
+              timestamp: createdAt + 1,
+              source: "executor" as const,
+            },
+          ],
+        };
   return {
     schemaVersion: 2,
     idempotencyKey: key,
@@ -44,8 +60,9 @@ function record(
     network: "mainnet",
     amount: "1",
     recipient: from === "arc" ? STELLAR_RECIPIENT : ARC_RECIPIENT,
-    createdAt: START + HOUR,
+    createdAt,
     updatedAt: NOW,
+    ...history,
     ...overrides,
   };
 }
@@ -181,6 +198,128 @@ describe("settlementReportPeriod", () => {
     expect(() =>
       settlementReportPeriod("2026-03-01", "2026-03-01", "Mars/Olympus"),
     ).toThrow("Unknown time zone: Mars/Olympus");
+  });
+});
+
+describe("buildSettlementReport phase at the period end", () => {
+  // Created inside the period and moved to `burning` before the period ends.
+  const inFlightAtEnd = {
+    phase: "burning" as const,
+    createdAt: START + 2 * HOUR,
+    timeline: [
+      {
+        from: "planned" as const,
+        to: "burning" as const,
+        timestamp: START + 3 * HOUR,
+        source: "executor" as const,
+      },
+    ],
+  };
+
+  it("counts a transfer minted after the period end as in flight", async () => {
+    const mintedLater = record("minted-after-end", {
+      ...inFlightAtEnd,
+      phase: "minted",
+      amount: "50",
+      updatedAt: END + HOUR,
+      timeline: [
+        ...inFlightAtEnd.timeline,
+        {
+          from: "burning" as const,
+          to: "minted" as const,
+          timestamp: END + HOUR,
+          source: "executor" as const,
+        },
+      ],
+    });
+    const built = await buildSettlementReport(
+      await storeWith([...FIXTURES, mintedLater]),
+      LAGOS_DAY,
+      { now: NOW },
+    );
+    expect(built.totals.count).toBe(9);
+    expect(built.totals.settled).toBe(4);
+    expect(built.totals.inFlight).toBe(4);
+    expect(built.inFlight).toContainEqual(
+      expect.objectContaining({
+        idempotencyKey: "minted-after-end",
+        phase: "burning",
+      }),
+    );
+  });
+
+  it("counts a transfer minted before the period end as settled", async () => {
+    const mintedEarlier = record("minted-before-end", {
+      ...inFlightAtEnd,
+      phase: "minted",
+      amount: "50",
+      updatedAt: END - HOUR,
+      timeline: [
+        ...inFlightAtEnd.timeline,
+        {
+          from: "burning" as const,
+          to: "minted" as const,
+          timestamp: END - HOUR,
+          source: "executor" as const,
+        },
+      ],
+    });
+    const built = await buildSettlementReport(
+      await storeWith([...FIXTURES, mintedEarlier]),
+      LAGOS_DAY,
+      { now: NOW },
+    );
+    expect(built.totals.count).toBe(9);
+    expect(built.totals.settled).toBe(5);
+    expect(built.totals.inFlight).toBe(3);
+    expect(built.inFlight.map((entry) => entry.idempotencyKey)).not.toContain(
+      "minted-before-end",
+    );
+  });
+
+  it("gives the same figures whenever the report is run", async () => {
+    const runOnFirst = await buildSettlementReport(
+      await storeWith([...FIXTURES, record("transfer", inFlightAtEnd)]),
+      LAGOS_DAY,
+      { now: NOW },
+    );
+    const runOnThird = await buildSettlementReport(
+      await storeWith([
+        ...FIXTURES,
+        record("transfer", {
+          ...inFlightAtEnd,
+          phase: "minted",
+          updatedAt: END + 2 * 24 * HOUR,
+          timeline: [
+            ...inFlightAtEnd.timeline,
+            {
+              from: "burning" as const,
+              to: "minted" as const,
+              timestamp: END + 2 * 24 * HOUR,
+              source: "executor" as const,
+            },
+          ],
+        }),
+      ]),
+      LAGOS_DAY,
+      { now: NOW + 2 * 24 * HOUR },
+    );
+    expect(runOnThird.totals).toEqual(runOnFirst.totals);
+    expect(runOnThird.groups).toEqual(runOnFirst.groups);
+    expect(runOnThird.routes).toEqual(runOnFirst.routes);
+  });
+
+  it("fails rather than guess a phase the history does not show", async () => {
+    const untimed = record("untimed", {
+      phase: "minted",
+      updatedAt: END + HOUR,
+      timeline: undefined,
+    });
+    await expect(
+      buildSettlementReport(await storeWith([untimed]), LAGOS_DAY, {
+        now: NOW,
+      }),
+    ).rejects.toThrow("Transfer untimed has no phase history");
   });
 });
 
