@@ -44,6 +44,7 @@ export interface WebhookEndpoint {
 }
 
 export interface WebhookEvent<T = unknown> {
+  schemaVersion?: number;
   id: string;
   type: string;
   createdAt: number;
@@ -180,6 +181,7 @@ export type TransferWebhookData = Omit<
 
 export interface TransferWebhookEvent
   extends WebhookEvent<TransferWebhookData> {
+  schemaVersion: number;
   type: TransferWebhookEventType;
 }
 

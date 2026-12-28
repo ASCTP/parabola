@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Versioned webhook event schemas and dependency-free validators in `@asctp/parabola/webhooks` (`WEBHOOK_EVENT_SCHEMA_VERSION`, `TRANSFER_WEBHOOK_EVENT_TYPES`, `buildTransferEventJsonSchema()`, `buildAllWebhookJsonSchemas()`, `validateWebhookEvent()`, `validateTransferWebhookEvent()`). `transferWebhookEvent()` now includes `schemaVersion: 1`, JSON Schema files are committed and published under `schemas/webhooks/v1/` (and synced to the docs site), and schema evolution guarantees are documented in `COMPATIBILITY.md`.
 - Security threat model in `docs/THREAT_MODEL.md` covering assets, key handling rules, trust boundaries, and STRIDE threats (`TM-01` through `TM-10`), paired with automated mitigation verification and documentation-integrity tests in `tests/security/threat-model.test.ts`.
 - Keyless Sigstore release artifact signing (`*.tgz.sigstore.json`), npm provenance (`--provenance`), scheduled release verification workflow (`.github/workflows/verify-release.yml`, `scripts/verify-release.mjs`), and verification instructions in `docs/RELEASE_VERIFICATION.md`.
 - Arc EIP-1559 gas fee strategy and stuck transaction replacement helpers (`computeArcGasFees()`, `bumpArcGasFees()`, `submitArcWithReplacement()`, and `ArcFeeCeilingExceededError`).
