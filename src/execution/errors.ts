@@ -6,6 +6,7 @@ export type TransferConflictReason =
   | "in_progress"
   | "recoverable"
   | "failed"
+  | "quarantined"
   | "mismatch";
 
 export class InvalidTransferMetadataError extends Error {
