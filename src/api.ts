@@ -25,6 +25,11 @@ import {
 } from "./execution/stuck.js";
 import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  settlementReportPeriod,
+} from "./execution/report.js";
+import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
   TransferConflictError,
@@ -460,6 +465,34 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
     sendJson(response, 200, {
       transfers: await options.store.list(parsed.list),
     });
+  },
+  async getSettlementReport({ response, options, url }) {
+    const params = url.searchParams;
+    const format = params.get("format") ?? "json";
+    let period: ReturnType<typeof settlementReportPeriod>;
+    try {
+      if (format !== "json" && format !== "csv") {
+        throw new RangeError("format must be json or csv");
+      }
+      period = settlementReportPeriod(
+        params.get("from") ?? "",
+        params.get("to") ?? "",
+        params.get("tz") ?? "UTC",
+      );
+    } catch (error) {
+      if (error instanceof RangeError) {
+        sendJson(response, 400, { error: error.message });
+        return;
+      }
+      throw error;
+    }
+    const report = await buildSettlementReport(options.store, period);
+    if (format === "csv") {
+      response.writeHead(200, { "content-type": "text/csv; charset=utf-8" });
+      response.end(formatSettlementReportCsv(report));
+      return;
+    }
+    sendJson(response, 200, report);
   },
   async getTransfer({ response, options, params }) {
     const idempotencyKey = params.idempotencyKey as string;
