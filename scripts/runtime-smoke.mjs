@@ -14,9 +14,11 @@ export const REQUIRED_ENTRY_POINTS = [
   "@asctp/parabola/runtime",
   "@asctp/parabola/api",
   "@asctp/parabola/observability",
+  "@asctp/parabola/otel",
   "@asctp/parabola/conformance",
   "@asctp/parabola/providers",
   "@asctp/parabola/webhooks",
+  "@asctp/parabola/redis",
 ];
 
 function detectRuntime() {
