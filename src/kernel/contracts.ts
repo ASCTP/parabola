@@ -1,3 +1,4 @@
+import type { SettlementTracer, TraceContext } from "../observability.js";
 import type {
   ChainId,
   CompleteMintParams,
@@ -81,6 +82,9 @@ export interface AttestationReadRequest {
   source: ChainId;
   transactionHash: string;
   network: Network;
+  traceContext?: TraceContext;
+  route?: string;
+  idempotencyKey?: string;
 }
 
 export interface AttestationPollRequest extends AttestationReadRequest {
@@ -106,6 +110,8 @@ export interface FeeRequest {
   from: ChainId;
   to: ChainId;
   network: Network;
+  traceContext?: TraceContext;
+  idempotencyKey?: string;
 }
 
 export interface FeeAdapter {
@@ -116,6 +122,7 @@ export interface SettlementDependencies {
   chains: Record<ChainId, ChainAdapter>;
   attestations: AttestationAdapter;
   fees: FeeAdapter;
+  tracer?: SettlementTracer;
 }
 
 export interface TransferProgress {
@@ -135,6 +142,8 @@ export interface TransferRunOptions {
   onProgress?: TransferProgressHandler;
   /** Checked between phases. Takes precedence over `options.signal` on the params. */
   signal?: AbortSignal;
+  traceContext?: TraceContext;
+  idempotencyKey?: string;
 }
 
 export interface SettlementKernel {
