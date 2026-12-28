@@ -42,6 +42,7 @@ const entrypoints = [
   },
   { name: "webhooks", source: "src/webhooks/index.ts", subpath: "./webhooks" },
   { name: "redis", source: "src/redis/index.ts", subpath: "./redis" },
+  { name: "solana", source: "src/solana/index.ts", subpath: "./solana" },
   { name: "cli", source: "src/cli-entry.ts", subpath: "bin.parabola" },
 ];
 

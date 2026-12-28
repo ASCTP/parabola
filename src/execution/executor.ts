@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { TransferError } from "../errors.js";
+import { errorCode, TransferError } from "../errors.js";
 import type {
   SettlementKernel,
   TransferProgress,
@@ -94,6 +94,18 @@ function isResumable(record: TransferRecord): boolean {
       record.phase === "attesting" ||
       record.phase === "attested" ||
       record.phase === "recoverable")
+  );
+}
+
+/**
+ * The user declined to sign the burn, so nothing was submitted and the transfer can start
+ * again. Only a declined burn leaves a planned record with an error.
+ */
+function isDeclined(record: TransferRecord): boolean {
+  return (
+    record.phase === "planned" &&
+    record.burnTxHash === undefined &&
+    record.error !== undefined
   );
 }
 
@@ -444,7 +456,11 @@ export async function executeTransfer(
   }
 
   try {
-    if (claim.record) {
+    const declined =
+      claim.record && isDeclined(claim.record) ? claim.record : undefined;
+    if (declined) {
+      assertSameTransfer(declined, params);
+    } else if (claim.record) {
       return await resolveClaimedRecord(
         kernel,
         store,
@@ -474,7 +490,7 @@ export async function executeTransfer(
         const traceContext = isValidTraceContext(rootSpan.context)
           ? rootSpan.context
           : undefined;
-        const record: TransferRecord = {
+        const record: TransferRecord = declined ?? {
           schemaVersion: TRANSFER_RECORD_SCHEMA_VERSION,
           idempotencyKey,
           phase: "planned",
@@ -490,13 +506,15 @@ export async function executeTransfer(
           createdAt: now,
           updatedAt: now,
         };
-        appendTimelineEntry(record, {
-          to: "planned",
-          timestamp: now,
-          source: "executor",
-        });
+        if (!declined) {
+          appendTimelineEntry(record, {
+            to: "planned",
+            timestamp: now,
+            source: "executor",
+          });
+        }
 
-        if (!(await store.create(record))) {
+        if (!declined && !(await store.create(record))) {
           const raced = await store.get(idempotencyKey);
           if (!raced) {
             throw new Error(
@@ -517,6 +535,7 @@ export async function executeTransfer(
 
         const burnStartedAt = Date.now();
         record.phase = "burning";
+        delete record.error;
         record.updatedAt = burnStartedAt;
         appendTransitionEntry(record, {
           from: "planned",
@@ -567,11 +586,15 @@ export async function executeTransfer(
             });
           } else {
             const message = err instanceof Error ? err.message : String(err);
-            record.phase = "failed";
+            const phase =
+              previousPhase === "burning" && errorCode(err) === "USER_REJECTED"
+                ? "planned"
+                : "failed";
+            record.phase = phase;
             record.error = message;
             appendTransitionEntry(record, {
               from: previousPhase,
-              to: "failed",
+              to: phase,
               timestamp: failedAt,
               source: "executor",
               note: message,

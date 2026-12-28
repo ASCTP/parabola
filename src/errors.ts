@@ -94,6 +94,21 @@ export class SubmissionTimeoutError extends Error {
   }
 }
 
+/**
+ * Thrown by a wallet-backed signer when the user declines to sign. Nothing was submitted,
+ * so no funds moved. `retryable` is false because trying again needs the user's consent,
+ * not a timer.
+ */
+export class UserRejectedError extends Error {
+  readonly code = "USER_REJECTED" as const;
+  readonly retryable = false as const;
+
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "UserRejectedError";
+  }
+}
+
 export interface ParabolaErrorMetadata {
   readonly code: string;
   readonly retryable: boolean;
@@ -120,6 +135,11 @@ export const PARABOLA_ERROR_CODES = {
     code: "SUBMISSION_TIMEOUT",
     retryable: true,
     description: "Transaction broadcast timed out waiting for confirmation",
+  },
+  USER_REJECTED: {
+    code: "USER_REJECTED",
+    retryable: false,
+    description: "The user declined to sign in their wallet",
   },
   INVALID_STATE_TRANSITION: {
     code: "INVALID_STATE_TRANSITION",

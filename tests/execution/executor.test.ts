@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { AttestationNotReadyError, TransferError } from "../../src/errors.js";
+import {
+  AttestationNotReadyError,
+  TransferError,
+  UserRejectedError,
+} from "../../src/errors.js";
 import type { SettlementKernel } from "../../src/kernel/contracts.js";
 import { TransferProgressError } from "../../src/kernel/errors.js";
 import type { TransferPhase } from "../../src/kernel/state.js";
@@ -764,5 +768,99 @@ describe("durable transfer executor", () => {
     }).catch((error) => error);
 
     expect(err).toBeInstanceOf(TransferLeaseLostError);
+  });
+});
+
+describe("a signature the user declines", () => {
+  const declined = new UserRejectedError("The user declined to sign");
+  const run = (
+    store: TransferStore,
+    kernel: Partial<SettlementKernel>,
+    params = PARAMS,
+  ) =>
+    executeTransfer(kernel as SettlementKernel, store, params, {
+      idempotencyKey: "order-1",
+    });
+
+  it("lets the same transfer run again after a declined burn", async () => {
+    const store = new MemoryTransferStore();
+    const transfer = vi
+      .fn()
+      .mockRejectedValueOnce(declined)
+      .mockResolvedValueOnce(result());
+
+    await expect(run(store, { transfer })).rejects.toBe(declined);
+    const waiting = await store.get("order-1");
+    expect(waiting).toMatchObject({
+      phase: "planned",
+      error: declined.message,
+    });
+    expect(waiting?.burnTxHash).toBeUndefined();
+
+    const outcome = await run(store, { transfer });
+    expect(outcome.result.status).toBe("success");
+    expect(outcome.record.error).toBeUndefined();
+    expect(outcome.record.createdAt).toBe(waiting?.createdAt);
+    expect(outcome.record.timeline?.map((entry) => entry.to)).toEqual([
+      "planned",
+      "burning",
+      "planned",
+      "burning",
+      ...(outcome.record.timeline?.slice(4).map((entry) => entry.to) ?? []),
+    ]);
+    expect(transfer).toHaveBeenCalledTimes(2);
+  });
+
+  it("still refuses different parameters under the same key", async () => {
+    const store = new MemoryTransferStore();
+    const transfer = vi.fn().mockRejectedValue(declined);
+    await expect(run(store, { transfer })).rejects.toBe(declined);
+
+    await expect(
+      run(store, { transfer }, { ...PARAMS, amount: "11" } as TransferParams),
+    ).rejects.toMatchObject({ reason: "mismatch" });
+    expect(transfer).toHaveBeenCalledOnce();
+  });
+
+  it("keeps other failures before the burn final", async () => {
+    const store = new MemoryTransferStore();
+    const transfer = vi.fn().mockRejectedValue(new Error("no gas"));
+    await expect(run(store, { transfer })).rejects.toThrow("no gas");
+    await expect(run(store, { transfer })).rejects.toMatchObject({
+      reason: "failed",
+    });
+    expect(transfer).toHaveBeenCalledOnce();
+  });
+
+  it("does not restart a planned transfer that was never declined", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(record());
+    const transfer = vi.fn();
+    await expect(run(store, { transfer })).rejects.toMatchObject({
+      reason: "in_progress",
+    });
+    expect(transfer).not.toHaveBeenCalled();
+  });
+
+  it("leaves a transfer recoverable after a declined mint", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(record({ phase: "recoverable", burnTxHash: "burn-1" }));
+    const completeMint = vi
+      .fn()
+      .mockRejectedValueOnce(declined)
+      .mockResolvedValueOnce({
+        attestationHash: "0xattestation",
+        mintTxHash: "mint-1",
+      });
+
+    await expect(
+      run(store, { completeMint }, PARAMS_WITH_DESTINATION),
+    ).rejects.toBe(declined);
+    expect(await store.get("order-1")).toMatchObject({
+      phase: "recoverable",
+      burnTxHash: "burn-1",
+    });
+    const outcome = await run(store, { completeMint }, PARAMS_WITH_DESTINATION);
+    expect(outcome.record.phase).toBe("minted");
   });
 });
