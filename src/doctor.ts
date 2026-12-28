@@ -27,7 +27,7 @@ export interface DoctorCheckResult {
 export interface DoctorReport {
   ok: boolean;
   status: DoctorStatus;
-  exitCode: 0 | 1 | 2;
+  exitCode: 0 | 1;
   network: Network;
   checks: DoctorCheckResult[];
 }
@@ -1115,7 +1115,7 @@ function summarizeReport(
   const hasFail = checks.some((c) => c.status === "fail");
   const hasWarn = checks.some((c) => c.status === "warn");
   const status: DoctorStatus = hasFail ? "fail" : hasWarn ? "warn" : "pass";
-  const exitCode: 0 | 1 | 2 = hasFail ? 1 : hasWarn ? 2 : 0;
+  const exitCode: 0 | 1 = hasFail ? 1 : 0;
   return {
     ok: !hasFail,
     status,
