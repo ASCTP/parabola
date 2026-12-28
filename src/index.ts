@@ -125,6 +125,7 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  TransferAbortedError,
   PARABOLA_ERROR_CODES,
   errorCode,
   isRetryable,
