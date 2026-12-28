@@ -16,7 +16,7 @@ The public API is everything reachable through the package entry points listed i
 - `@asctp/parabola/providers`
 - `@asctp/parabola/webhooks`
 
-It also includes the `parabola` command line interface: command names, option names, exit codes, and the shape of `--json` output.
+It also includes the `parabola` command line interface: command names, option names, `--output table|json|ndjson` (and the `--json` alias), the structured error format (`code`, `message`, and `context`), stdout/stderr stream separation (results on stdout, diagnostics and errors on stderr), and the exit code contract (`0` success, `1` runtime/batch failure, `2` usage error, `3` not found, `4` conflict, `5` upstream failure, `6` partial batch success).
 
 The HTTP routes served by `createApiServer()` and `createStoreServer()`, the webhook signature format, the metric names, and the on-disk layout of the file stores are public as well.
 

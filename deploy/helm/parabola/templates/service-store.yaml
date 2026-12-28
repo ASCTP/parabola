@@ -1,0 +1,23 @@
+{{- if include "parabola.storeServerEnabled" . }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "parabola.fullname" . }}-store
+  labels:
+    {{- include "parabola.labels" . | nindent 4 }}
+    app.kubernetes.io/component: store
+  {{- with .Values.storeServer.service.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  type: {{ .Values.storeServer.service.type }}
+  selector:
+    {{- include "parabola.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: store
+  ports:
+    - name: http
+      port: {{ .Values.storeServer.service.port }}
+      targetPort: http
+      protocol: TCP
+{{- end }}
