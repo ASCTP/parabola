@@ -38,6 +38,11 @@ import {
 } from "./execution/schema-version.js";
 import { MemoryTransferStore } from "./execution/memory-store.js";
 import {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  settlementReportPeriod,
+} from "./execution/report.js";
+import {
   FileIndexerCursorStore,
   type IndexerCursorStore,
 } from "./indexer/cursor.js";
@@ -101,6 +106,7 @@ const USAGE = `Usage: parabola <command> [options]
 
 Commands:
   list       List stored transfer records (--tag, --metadata key=value, --search)
+  report     Summarize transfers created in a period by route, speed and phase
   stuck      List stuck or quarantined transfer records
   unquarantine  Clear quarantine on a transfer record
   reconcile  Apply burn, attestation, or mint evidence to a record
@@ -142,6 +148,11 @@ list:
   --cursor <token>        Opaque pagination cursor from a previous page
   --show [key]            Include phase-transition timelines (optionally for one key)
 
+report:
+  --from <YYYY-MM-DD>     Required. First day of the period
+  --to <YYYY-MM-DD>       Required. Last day of the period, inclusive
+  --tz <zone>             IANA time zone the days are in (default: UTC)
+  --format <table|json|csv>  Output format (default: table, or json with --json)
 unquarantine:
   --key <idempotencyKey>  Required
 
@@ -748,6 +759,107 @@ async function listCommand(
   if (rendered !== "") {
     write(io, rendered);
   }
+  return CLI_EXIT_CODES.OK;
+}
+
+async function reportCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [
+    ...STORE_OPTIONS,
+    "output",
+    "json",
+    "from",
+    "to",
+    "tz",
+    "format",
+  ]);
+  const reportFormat =
+    stringFlag(parsed, "format") ?? (format === "table" ? "table" : "json");
+  if (
+    reportFormat !== "table" &&
+    reportFormat !== "json" &&
+    reportFormat !== "csv"
+  ) {
+    throw new CliUsageError("--format must be table, json, or csv", {
+      option: "format",
+      value: reportFormat,
+    });
+  }
+  let period: ReturnType<typeof settlementReportPeriod>;
+  try {
+    period = settlementReportPeriod(
+      requiredStringFlag(parsed, "from"),
+      requiredStringFlag(parsed, "to"),
+      stringFlag(parsed, "tz") ?? "UTC",
+    );
+  } catch (error) {
+    if (error instanceof RangeError) {
+      const option = error.message.startsWith("Unknown time zone")
+        ? "tz"
+        : error.message.startsWith("to")
+          ? "to"
+          : "from";
+      throw new CliUsageError(error.message, { option });
+    }
+    throw error;
+  }
+  const { store } = openStores(parsed);
+  const report = await buildSettlementReport(store, period);
+
+  if (reportFormat === "csv") {
+    io.stdout.write(formatSettlementReportCsv(report));
+    return CLI_EXIT_CODES.OK;
+  }
+  const rendered = formatOutput(reportFormat, report, () => {
+    const { totals } = report;
+    const lines = [
+      `Period: ${report.period.start} to ${report.period.end} (${report.period.timeZone})`,
+      `Transfers: ${totals.count}, settled ${totals.settled}, failed ${totals.failed}, in flight ${totals.inFlight}`,
+      `Amount: ${totals.amount} USDC, quoted fees: ${totals.fee} USDC`,
+    ];
+    if (report.routes.length > 0) {
+      lines.push(
+        "",
+        "ROUTE\tNETWORK\tSPEED\tCOUNT\tAMOUNT\tFEE\tSUCCESS\tP50_MS\tP90_MS",
+        ...report.routes.map((route) =>
+          [
+            `${route.from}->${route.to}`,
+            route.network,
+            route.speed,
+            route.count,
+            route.amount,
+            route.fee,
+            route.successRatio === null
+              ? "-"
+              : `${(route.successRatio * 100).toFixed(1)}%`,
+            route.durationMs?.p50 ?? "-",
+            route.durationMs?.p90 ?? "-",
+          ].join("\t"),
+        ),
+      );
+    }
+    const stuck = report.inFlight.filter((transfer) => transfer.stuck);
+    if (stuck.length > 0) {
+      lines.push(
+        "",
+        "STUCK\tPHASE\tROUTE\tAMOUNT\tUPDATED",
+        ...stuck.map((transfer) =>
+          [
+            transfer.idempotencyKey,
+            transfer.phase,
+            `${transfer.from}->${transfer.to}`,
+            transfer.amount,
+            transfer.updatedAt,
+          ].join("\t"),
+        ),
+      );
+    }
+    return lines.join("\n");
+  });
+  write(io, rendered);
   return CLI_EXIT_CODES.OK;
 }
 
@@ -1854,6 +1966,8 @@ async function runCli(
         return await doctorCommand(parsed, io, format);
       case "list":
         return await listCommand(parsed, io, format);
+      case "report":
+        return await reportCommand(parsed, io, format);
       case "stuck":
         return await stuckCommand(parsed, io, format);
       case "unquarantine":
