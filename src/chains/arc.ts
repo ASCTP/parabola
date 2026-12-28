@@ -126,6 +126,21 @@ function publicClient(network: Network, rpcUrl?: string) {
   });
 }
 
+/** The gas figures of a confirmed Arc transaction, from its receipt. */
+export async function readArcTransactionReceiptFee(
+  hash: string,
+  network: Network,
+  rpcUrl?: string,
+): Promise<{ gasUsed: bigint; effectiveGasPrice: bigint }> {
+  const receipt = await publicClient(network, rpcUrl).getTransactionReceipt({
+    hash: hash as Hex,
+  });
+  return {
+    gasUsed: receipt.gasUsed,
+    effectiveGasPrice: receipt.effectiveGasPrice,
+  };
+}
+
 type WriteContractRequest = Omit<
   Parameters<ArcSigner["walletClient"]["writeContract"]>[0],
   "chain" | "account"

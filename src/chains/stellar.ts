@@ -15,6 +15,7 @@ import {
 } from "../constants.js";
 import type { StellarSigner, Network } from "../types.js";
 import { SubmissionTimeoutError } from "../errors.js";
+import type { StellarFeeReport } from "../costs.js";
 
 function getServer(network: Network, rpcUrl?: string): rpc.Server {
   return new rpc.Server(rpcUrl ?? stellarConfig(network).sorobanRpcUrl);
@@ -438,4 +439,66 @@ export async function mintAndForwardOnStellar(params: {
     params.network,
     params.rpcUrl,
   );
+}
+
+interface SorobanMetaFeeShape {
+  sorobanMeta?: {
+    ext: {
+      type: string;
+      v1?: {
+        totalNonRefundableResourceFeeCharged: bigint;
+        totalRefundableResourceFeeCharged: bigint;
+        rentFeeCharged: bigint;
+      };
+    };
+  } | null;
+}
+
+/** The parts of a successful `getTransaction` response that carry fees. */
+export interface StellarTransactionFeeShape {
+  resultXdr: { feeCharged: bigint };
+  resultMetaXdr: {
+    type: string;
+    v3?: SorobanMetaFeeShape;
+    v4?: SorobanMetaFeeShape;
+  };
+}
+
+/** Reads the charged fee, and the Soroban resource fee parts when the meta has them. */
+export function stellarFeeReport(
+  response: StellarTransactionFeeShape,
+): StellarFeeReport {
+  const meta = response.resultMetaXdr;
+  const soroban =
+    meta.type === "v4"
+      ? meta.v4?.sorobanMeta
+      : meta.type === "v3"
+        ? meta.v3?.sorobanMeta
+        : undefined;
+  const ext = soroban?.ext;
+  return {
+    feeCharged: BigInt(response.resultXdr.feeCharged),
+    ...(ext?.type === "v1" && ext.v1
+      ? {
+          resourceFee: {
+            nonRefundable: BigInt(ext.v1.totalNonRefundableResourceFeeCharged),
+            refundable: BigInt(ext.v1.totalRefundableResourceFeeCharged),
+            rent: BigInt(ext.v1.rentFeeCharged),
+          },
+        }
+      : {}),
+  };
+}
+
+/** Resolves undefined when the RPC no longer has the transaction or it did not succeed. */
+export async function readStellarTransactionFee(
+  hash: string,
+  network: Network,
+  rpcUrl?: string,
+): Promise<StellarFeeReport | undefined> {
+  const result = await getServer(network, rpcUrl).getTransaction(hash);
+  if (result.status !== "SUCCESS") {
+    return undefined;
+  }
+  return stellarFeeReport(result as unknown as StellarTransactionFeeShape);
 }
