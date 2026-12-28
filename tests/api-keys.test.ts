@@ -203,6 +203,33 @@ describe("API key lifecycle", () => {
     expect((await verifyApiKey(store, key, 4_999)).ok).toBe(true);
   });
 
+  it("keeps a revoke made through another store instance when usage is recorded", async () => {
+    const directory = await tempDir();
+    const file = join(directory, "keys.json");
+    const server = new FileApiKeyStore(file);
+    const cli = new FileApiKeyStore(file);
+    const { key, record } = await createApiKey(server, {
+      owner: "o",
+      scopes: [PARABOLA_READ_SCOPE],
+    });
+
+    await Promise.all([
+      ...Array.from({ length: 25 }, (_, index) =>
+        server.recordUsage(record.id, "transfers", 1_000 + index),
+      ),
+      revokeApiKey(cli, record.id, 5_000),
+    ]);
+    await server.recordUsage(record.id, "transfers", 6_000);
+
+    expect((await cli.get(record.id))?.revokedAt).toBe(5_000);
+    expect(await verifyApiKey(cli, key, 6_000)).toEqual({
+      ok: false,
+      reason: "revoked",
+    });
+    const [usage] = await cli.usage();
+    expect(usage?.count).toBe(26);
+  });
+
   it("keeps the old key working through the rotation overlap", async () => {
     const store = new MemoryApiKeyStore();
     const old = await createApiKey(store, {
@@ -309,7 +336,7 @@ async function serve(apiKeys: ApiKeyStore, extra = {}) {
       body: text === "" ? undefined : JSON.parse(text),
     };
   };
-  return { call, logs, metrics, requests };
+  return { call, logs, metrics, requests, url };
 }
 
 describe("API keys on the HTTP API", () => {
@@ -361,6 +388,27 @@ describe("API keys on the HTTP API", () => {
     expect((await call("/transfers", expiring.key)).status).toBe(200);
     await new Promise((resolve) => setTimeout(resolve, 60));
     expect((await call("/transfers", expiring.key)).status).toBe(401);
+  });
+
+  it("allows a rotate call with no body and no Content-Type, and rejects a malformed id", async () => {
+    const store = new MemoryApiKeyStore();
+    const { record } = await createApiKey(store, {
+      owner: "ops",
+      scopes: [PARABOLA_OPERATE_SCOPE],
+    });
+    const { url } = await serve(store);
+
+    const rotated = await fetch(`${url}/keys/${record.id}/rotate`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(rotated.status).toBe(201);
+
+    const malformed = await fetch(`${url}/keys/%E0%A4%A/revoke`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(malformed.status).toBe(400);
   });
 
   it("manages keys through /keys and counts usage per route group", async () => {

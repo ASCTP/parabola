@@ -74,6 +74,23 @@ function scopesFrom(body: Record<string, unknown>): string[] {
   return scopes as string[];
 }
 
+/** True when the request carries no body, so a rotate call may omit Content-Type. */
+function hasNoBody(request: IncomingMessage): boolean {
+  const length = request.headers["content-length"];
+  return (
+    request.headers["transfer-encoding"] === undefined &&
+    (length === undefined || length === "0")
+  );
+}
+
+function decodeIdSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    throw new HttpRequestError(400, "Malformed API key id");
+  }
+}
+
 /**
  * Serves `/keys`. Resolves false for any other path. The caller has already checked
  * that the request carries the operate scope.
@@ -87,6 +104,7 @@ export async function handleApiKeysRequest(
 ): Promise<boolean> {
   const method = request.method;
   const body = async () => requireObject(await readJson(request, maxBodyBytes));
+  const optionalBody = async () => (hasNoBody(request) ? {} : body());
   if (path === "/keys") {
     if (method === "GET") {
       sendJson(response, 200, {
@@ -130,12 +148,12 @@ export async function handleApiKeysRequest(
     sendJson(response, 405, { error: "Method not allowed" });
     return true;
   }
-  const id = decodeURIComponent(action[1] as string);
+  const id = decodeIdSegment(action[1] as string);
   if (action[2] === "revoke") {
     sendJson(response, 200, { key: await revokeApiKey(store, id) });
     return true;
   }
-  const overlapMs = optionalTime(await body(), "overlapMs");
+  const overlapMs = optionalTime(await optionalBody(), "overlapMs");
   const rotated = await rotateApiKey(store, id, {
     ...(overlapMs === undefined ? {} : { overlapMs }),
   });
