@@ -225,8 +225,13 @@ export async function evaluateTransferPolicy(
  * past the policy, which are the ones in a phase from `burning` on. `excludeKey` leaves
  * out the transfer being evaluated.
  */
+/**
+ * Sums the amounts of stored transfers that passed the policy with `policyId`. Transfers
+ * made with no policy, under another policy, or denied by this one do not count.
+ */
 export function storeUsage(
   store: TransferStore,
+  policyId: string,
   excludeKey?: string,
 ): NonNullable<TransferPolicyContext["usage"]> {
   return async (rule, createdAfter, transfer) => {
@@ -246,7 +251,12 @@ export function storeUsage(
         ...(cursor === undefined ? {} : { cursor }),
       });
       for (const record of page.transfers) {
-        if (record.idempotencyKey !== excludeKey) {
+        const decision = record.policyDecision;
+        if (
+          record.idempotencyKey !== excludeKey &&
+          decision?.policyId === policyId &&
+          decision.allowed
+        ) {
           total += units(record.amount);
         }
       }

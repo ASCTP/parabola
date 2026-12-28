@@ -47,6 +47,16 @@ const policy = (...rules: TransferPolicy["rules"]): TransferPolicy => ({
   rules,
 });
 
+/** A decision that let the transfer through the policy with id `treasury`. */
+const ALLOWED: Partial<TransferRecord> = {
+  policyDecision: {
+    policyId: "treasury",
+    allowed: true,
+    reason: "allowed",
+    evaluatedAt: 1,
+  },
+};
+
 function record(
   key: string,
   amount: string,
@@ -212,15 +222,17 @@ describe("calendar day windows", () => {
 describe("storeUsage", () => {
   it("counts only transfers that got past the policy, in the window", async () => {
     const store = new MemoryTransferStore();
-    await store.create(record("old", "100", "minted", 1));
-    await store.create(record("minted", "10", "minted", 100));
-    await store.create(record("burning", "5", "burning", 100));
-    await store.create(record("recoverable", "2.5", "recoverable", 100));
-    await store.create(record("failed", "1000", "failed", 100));
-    await store.create(record("planned", "1000", "planned", 100));
-    await store.create(record("self", "7", "burning", 100));
+    await store.create(record("old", "100", "minted", 1, ALLOWED));
+    await store.create(record("minted", "10", "minted", 100, ALLOWED));
+    await store.create(record("burning", "5", "burning", 100, ALLOWED));
+    await store.create(
+      record("recoverable", "2.5", "recoverable", 100, ALLOWED),
+    );
+    await store.create(record("failed", "1000", "failed", 100, ALLOWED));
+    await store.create(record("planned", "1000", "planned", 100, ALLOWED));
+    await store.create(record("self", "7", "burning", 100, ALLOWED));
 
-    const usage = storeUsage(store, "self");
+    const usage = storeUsage(store, "treasury", "self");
     const rule = {
       id: "cap",
       type: "rolling_limit" as const,
@@ -230,11 +242,49 @@ describe("storeUsage", () => {
     expect(await usage(rule, 50, transfer())).toBe(175n * 10n ** 17n);
   });
 
+  it("ignores transfers under another policy, with no policy, or denied by this one", async () => {
+    const store = new MemoryTransferStore();
+    await store.create(record("ours", "10", "minted", 100, ALLOWED));
+    await store.create(
+      record("other", "20", "minted", 100, {
+        policyDecision: {
+          policyId: "payroll",
+          allowed: true,
+          reason: "allowed",
+          evaluatedAt: 1,
+        },
+      }),
+    );
+    await store.create(record("none", "30", "minted", 100));
+    await store.create(
+      record("denied", "40", "failed", 100, {
+        policyDecision: {
+          policyId: "treasury",
+          allowed: false,
+          ruleId: "max",
+          ruleType: "max_amount",
+          reason: "over the cap",
+          evaluatedAt: 1,
+        },
+      }),
+    );
+    const rule = {
+      id: "cap",
+      type: "rolling_limit" as const,
+      maxAmount: "1",
+      window: { kind: "rolling" as const, durationMs: 1 },
+    };
+    expect(await storeUsage(store, "treasury")(rule, 0, transfer())).toBe(
+      10n * 10n ** 18n,
+    );
+  });
+
   it("scopes the total to one recipient or source when asked", async () => {
     const store = new MemoryTransferStore();
-    await store.create(record("a", "10", "minted", 100));
+    await store.create(record("a", "10", "minted", 100, ALLOWED));
     await store.create(
       record("b", "20", "minted", 100, {
+        ...ALLOWED,
         recipient: "GOTHER",
         sourceAddress: "0x2",
       }),
@@ -246,7 +296,7 @@ describe("storeUsage", () => {
       window: { kind: "rolling" as const, durationMs: 1 },
       per,
     });
-    const usage = storeUsage(store);
+    const usage = storeUsage(store, "treasury");
     const units = 10n ** 18n;
     expect(await usage(rule("policy"), 0, transfer())).toBe(30n * units);
     expect(await usage(rule("recipient"), 0, transfer())).toBe(10n * units);
@@ -258,7 +308,9 @@ describe("storeUsage", () => {
   it("reads past one page of results", async () => {
     const store = new MemoryTransferStore();
     for (let index = 0; index < 450; index += 1) {
-      await store.create(record(`t-${index}`, "1", "minted", 100 + index));
+      await store.create(
+        record(`t-${index}`, "1", "minted", 100 + index, ALLOWED),
+      );
     }
     const rule = {
       id: "cap",
@@ -266,7 +318,7 @@ describe("storeUsage", () => {
       maxAmount: "1",
       window: { kind: "rolling" as const, durationMs: 1 },
     };
-    expect(await storeUsage(store)(rule, 0, transfer())).toBe(
+    expect(await storeUsage(store, "treasury")(rule, 0, transfer())).toBe(
       450n * 10n ** 18n,
     );
   });
@@ -482,6 +534,26 @@ describe("executing under a policy", () => {
       allowed: true,
       policyId: "treasury",
     });
+  });
+
+  it("enforces the runtime policy when execute passes policy as undefined", async () => {
+    const { deps, calls } = recordingDeps();
+    const store = new MemoryTransferStore();
+    const runtime = createSettlementRuntime(store, {
+      kernel: createSettlementKernel(deps),
+      policy: policy({ id: "max", type: "max_amount", maxAmount: "5" }),
+    });
+
+    const error = await runtime
+      .execute(params("10"), {
+        idempotencyKey: "undefined-policy",
+        policy: undefined,
+      })
+      .catch((err: unknown) => err);
+
+    expect(error).toBeInstanceOf(PolicyDeniedError);
+    expect((error as PolicyDeniedError).decision.ruleId).toBe("max");
+    expect(calls).toEqual([]);
   });
 
   it("lets a per-call policy override the runtime's", async () => {

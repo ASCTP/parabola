@@ -1601,7 +1601,7 @@ async function policyCommand(
   const { store } = openStores(parsed);
   const decision = await evaluateTransferPolicy(policy, transfer, {
     now,
-    usage: storeUsage(store),
+    usage: storeUsage(store, policy.id),
   });
   write(
     io,

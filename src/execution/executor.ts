@@ -273,7 +273,7 @@ async function applyTransferPolicy(
     // The record moves to burning inside the lock, so the next evaluation counts it.
     await withPolicyLock(store, policy, async () => {
       const decision = await evaluateTransferPolicy(policy, record, {
-        usage: storeUsage(store, record.idempotencyKey),
+        usage: storeUsage(store, policy.id, record.idempotencyKey),
       });
       record.policyDecision = decision;
       options.metrics?.counter("parabola_policy_decisions_total", 1, {

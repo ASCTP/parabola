@@ -215,7 +215,7 @@ export function createSettlementRuntime(
           recipient: params.recipient,
           sourceAddress: params.sourceAddress,
         },
-        { usage: storeUsage(store) },
+        { usage: storeUsage(store, policy.id) },
       );
       const checks = [
         ...report.checks,
