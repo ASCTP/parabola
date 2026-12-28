@@ -394,6 +394,7 @@ async function resumeTransfer(
           onProgress: progressWriter(store, record, owner, leaseMs),
           traceContext: spanContext,
           idempotencyKey: record.idempotencyKey,
+          metrics: options.metrics,
           signal: options.signal,
         });
       } catch (err) {
@@ -682,6 +683,7 @@ export async function executeTransfer(
             onProgress: progressWriter(store, record, owner, leaseMs),
             traceContext,
             idempotencyKey,
+            metrics: options.metrics,
             signal: options.signal,
           });
         } catch (err) {

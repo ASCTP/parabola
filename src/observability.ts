@@ -409,6 +409,22 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
+  parabola_retry_attempts_total: {
+    name: "parabola_retry_attempts_total",
+    kind: "counter",
+    unit: "{attempt}",
+    description:
+      "Total retries of RPC and Iris reads after a transient failure, not counting first attempts.",
+    labels: ["operation"],
+  },
+  parabola_retry_failures_total: {
+    name: "parabola_retry_failures_total",
+    kind: "counter",
+    unit: "{failure}",
+    description:
+      "Total RPC and Iris reads that failed for good, by why retrying stopped.",
+    labels: ["operation", "reason"],
+  },
   parabola_policy_decisions_total: {
     name: "parabola_policy_decisions_total",
     kind: "counter",

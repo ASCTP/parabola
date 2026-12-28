@@ -44,6 +44,7 @@ import {
   toRawAmount,
 } from "../utils/amount.js";
 import { parseUsdcAmount } from "../utils/encoding.js";
+import { retryContext } from "../utils/retry.js";
 import { decodeCctpMessage } from "../utils/message.js";
 import { throwIfAborted } from "../utils/abort.js";
 import type {
@@ -163,6 +164,7 @@ export function createSettlementKernel(
       const idempotencyKey = runOptions?.idempotencyKey;
       const stellarRpcUrl = options.stellarRpcUrl;
       const arcRpcUrl = options.arcRpcUrl;
+      const retry = retryContext(options.retry, runOptions?.metrics);
       const pollInterval = options.pollInterval ?? DEFAULT_POLL_INTERVAL_MS;
       const pollTimeout = options.pollTimeout ?? DEFAULT_POLL_TIMEOUT_MS;
       const signal = runOptions?.signal ?? options.signal;
@@ -206,6 +208,7 @@ export function createSettlementKernel(
                   from: params.from,
                   to: params.to,
                   network,
+                  retry,
                   traceContext: planSpan.context,
                   idempotencyKey,
                 });
@@ -245,6 +248,7 @@ export function createSettlementKernel(
                       network,
                       rpcUrl:
                         params.to === "stellar" ? stellarRpcUrl : arcRpcUrl,
+                      retry,
                     }),
                 );
               } catch (err) {
@@ -303,6 +307,7 @@ export function createSettlementKernel(
                     minFinalityThreshold,
                     signer: params.signer,
                     rpcUrl: params.from === "arc" ? arcRpcUrl : stellarRpcUrl,
+                    retry,
                   });
                   submitSpan.setAttribute(
                     "parabola.tx.burn",
@@ -437,6 +442,7 @@ export function createSettlementKernel(
                       attestation: signature,
                       signer: destinationSigner,
                       rpcUrl: params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+                      retry,
                     });
                     submitSpan.setAttribute(
                       "parabola.tx.mint",
@@ -534,6 +540,7 @@ export function createSettlementKernel(
         options.pollTimeout ?? params.pollTimeout ?? DEFAULT_POLL_TIMEOUT_MS;
       const stellarRpcUrl = options.stellarRpcUrl ?? params.stellarRpcUrl;
       const arcRpcUrl = options.arcRpcUrl ?? params.arcRpcUrl;
+      const retry = retryContext(options.retry, runOptions?.metrics);
       const signal = runOptions?.signal ?? options.signal;
 
       const baseAttrs = transferAttributes(
@@ -620,6 +627,7 @@ export function createSettlementKernel(
                   recipient: forwardRecipient,
                   network,
                   rpcUrl: stellarRpcUrl,
+                  retry,
                 }),
             );
           }
@@ -658,6 +666,7 @@ export function createSettlementKernel(
                   attestation: signature,
                   signer: params.signer,
                   rpcUrl: params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+                  retry,
                 });
                 submitSpan.setAttribute(
                   "parabola.tx.mint",

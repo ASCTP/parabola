@@ -3,6 +3,7 @@ import type { WalletClient } from "viem";
 import type { Keypair } from "@stellar/stellar-sdk";
 import type { TransferMetadata } from "./execution/contracts.js";
 import type { CctpBurnMessage } from "./utils/message.js";
+import type { RetryOption } from "./utils/retry.js";
 
 export type { CctpBurnMessage, TransferMetadata };
 
@@ -72,6 +73,13 @@ export interface TransferOptionsBase {
    * When omitted, CCTP sets destinationCaller to zero (any relayer may mint).
    */
   destinationCaller?: string;
+  /**
+   * Retry policy for the reads a transfer makes: the Iris fee quote and attestation read,
+   * balance, allowance and recipient checks, and the account and status reads around each
+   * send. Fields left out keep their defaults (3 attempts, 500 ms base, 5 s cap, 30 s
+   * budget). `false` turns retries off. Sends are never retried.
+   */
+  retry?: RetryOption;
   /**
    * Stops the transfer between steps with a TransferAbortedError. A request or
    * transaction already sent is allowed to finish, so the outcome is always known.
@@ -221,6 +229,8 @@ export interface CompleteMintOptions {
   maxStellarFee?: number;
   /** Overrides the Arc RPC URL. No effect on Stellar. */
   arcRpcUrl?: string;
+  /** Retry policy for reads. See TransferOptionsBase.retry. */
+  retry?: RetryOption;
   /** Stops the completion between steps. See TransferOptionsBase.signal. */
   signal?: AbortSignal;
 }

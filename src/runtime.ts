@@ -94,9 +94,10 @@ export interface SettlementRuntimeOptions {
    * check of `simulateTransfer()`.
    */
   policy?: ExecuteTransferOptions["policy"];
-  metrics?: SettlementMetrics;
   durationEstimator?: DurationEstimatorOptions;
   errorReporter?: ErrorReporter;
+  /** Receives retry attempt and failure counts for every transfer's reads. */
+  metrics?: SettlementMetrics;
   tracer?: SettlementTracer;
 }
 

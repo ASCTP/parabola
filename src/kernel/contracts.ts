@@ -13,6 +13,8 @@ import type {
   TransferParams,
   TransferResult,
 } from "../types.js";
+import type { SettlementMetrics } from "../observability.js";
+import type { RetryContext } from "../utils/retry.js";
 import type { CostReader, TransferCosts } from "../costs.js";
 import type { TransferPhase } from "./state.js";
 
@@ -26,6 +28,8 @@ export interface BurnRequest {
   minFinalityThreshold: number;
   signer: Signer;
   rpcUrl?: string;
+  /** Applies to the reads around the send (account, status), never to the send itself. */
+  retry?: RetryContext;
 }
 
 export interface BurnReceipt {
@@ -40,6 +44,8 @@ export interface MintRequest {
   attestation: `0x${string}`;
   signer: Signer;
   rpcUrl?: string;
+  /** Applies to the reads around the send (account, status), never to the send itself. */
+  retry?: RetryContext;
 }
 
 export interface MintReceipt {
@@ -50,18 +56,21 @@ export interface RecipientCheckRequest {
   recipient: string;
   network: Network;
   rpcUrl?: string;
+  retry?: RetryContext;
 }
 
 export interface BalanceCheckRequest {
   address: string;
   network: Network;
   rpcUrl?: string;
+  retry?: RetryContext;
 }
 
 export interface AllowanceCheckRequest {
   owner: string;
   network: Network;
   rpcUrl?: string;
+  retry?: RetryContext;
 }
 
 export interface ChainAdapter {
@@ -83,6 +92,7 @@ export interface AttestationReadRequest {
   source: ChainId;
   transactionHash: string;
   network: Network;
+  retry?: RetryContext;
   traceContext?: TraceContext;
   route?: string;
   idempotencyKey?: string;
@@ -111,6 +121,7 @@ export interface FeeRequest {
   from: ChainId;
   to: ChainId;
   network: Network;
+  retry?: RetryContext;
   traceContext?: TraceContext;
   idempotencyKey?: string;
 }
@@ -145,6 +156,8 @@ export type TransferProgressHandler = (
 
 export interface TransferRunOptions {
   onProgress?: TransferProgressHandler;
+  /** Receives retry attempt and failure counts for the reads this run makes. */
+  metrics?: SettlementMetrics;
   /** Checked between phases. Takes precedence over `options.signal` on the params. */
   signal?: AbortSignal;
   traceContext?: TraceContext;
