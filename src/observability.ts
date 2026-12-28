@@ -416,6 +416,7 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description:
       "Total API requests authenticated by a managed key, by key and route group.",
     labels: ["key_id", "route_group"],
+  },
   parabola_retry_attempts_total: {
     name: "parabola_retry_attempts_total",
     kind: "counter",

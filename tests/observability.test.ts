@@ -338,6 +338,7 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_api_key_requests_total", 1, {
       key_id: "0123456789abcdef",
       route_group: "transfers",
+    });
     metrics.counter("parabola_retry_attempts_total", 1, {
       operation: "iris.fees",
     });
