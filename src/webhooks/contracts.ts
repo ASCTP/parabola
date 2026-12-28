@@ -164,7 +164,9 @@ export type TransferWebhookEventType =
   | "transfer.minted"
   | "transfer.pending"
   | "transfer.recoverable"
-  | "transfer.failed";
+  | "transfer.failed"
+  | "transfer.stuck"
+  | "transfer.quarantined";
 
 export type TransferWebhookData = Omit<
   TransferRecord,
