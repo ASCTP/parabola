@@ -13,6 +13,7 @@ import type {
   TransferParams,
   TransferResult,
 } from "../types.js";
+import type { CostReader, TransferCosts } from "../costs.js";
 import type { TransferPhase } from "./state.js";
 
 export interface BurnRequest {
@@ -122,6 +123,8 @@ export interface SettlementDependencies {
   chains: Record<ChainId, ChainAdapter>;
   attestations: AttestationAdapter;
   fees: FeeAdapter;
+  /** Reads what each confirmed step paid. Without it, records carry no `costs`. */
+  costs?: CostReader;
   tracer?: SettlementTracer;
 }
 
@@ -132,6 +135,8 @@ export interface TransferProgress {
   mintTxHash?: string;
   transferMode?: TransferMode;
   fee?: string;
+  /** Costs learned so far. Merge into what the record already has. */
+  costs?: Partial<TransferCosts>;
 }
 
 export type TransferProgressHandler = (

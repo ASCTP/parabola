@@ -1,4 +1,11 @@
 import {
+  mergeTransferCosts,
+  type NetworkFeeCost,
+  protocolFeeFromMessage,
+  readNetworkFee,
+  type TransferCosts,
+} from "../costs.js";
+import {
   DEFAULT_POLL_INTERVAL_MS,
   DEFAULT_POLL_TIMEOUT_MS,
   FINALITY_THRESHOLD_FAST,
@@ -19,8 +26,10 @@ import {
 } from "../observability.js";
 import { TransferProgressError } from "./errors.js";
 import type {
+  ChainId,
   CompleteMintParams,
   CompleteMintResult,
+  Network,
   ResolveBurnParams,
   ResolvedBurn,
   SimulateTransferParams,
@@ -105,6 +114,42 @@ export function createSettlementKernel(
   deps: SettlementDependencies,
 ): DefaultSettlementKernel {
   const tracer = deps.tracer ?? noopTracer;
+  // Costs are recorded only when the dependencies can read them, and never fail a step.
+  const tracksCosts = deps.costs !== undefined;
+  const addNetworkFee = async (
+    costs: TransferCosts,
+    step: NetworkFeeCost["step"],
+    chain: ChainId,
+    transactionHash: string,
+    network: Network,
+    rpcUrl: string | undefined,
+  ): Promise<TransferCosts> => {
+    const fee = await readNetworkFee(deps.costs, {
+      step,
+      chain,
+      transactionHash,
+      network,
+      ...(rpcUrl === undefined ? {} : { rpcUrl }),
+    });
+    return fee ? mergeTransferCosts(costs, { networkFees: [fee] }) : costs;
+  };
+  const addProtocolFee = (
+    costs: TransferCosts,
+    message: string | null,
+    from: ChainId,
+  ): TransferCosts => {
+    if (!message) {
+      return costs;
+    }
+    try {
+      return mergeTransferCosts(costs, {
+        protocolFee: protocolFeeFromMessage(message, from),
+      });
+    } catch {
+      return costs;
+    }
+  };
+  const withCosts = (costs: TransferCosts) => (tracksCosts ? { costs } : {});
   return {
     async transfer(
       params: TransferParams,
@@ -279,7 +324,24 @@ export function createSettlementKernel(
           },
         );
         phase = transition(phase, { type: "BURN_CONFIRMED" });
-        await report({ phase, burnTxHash, transferMode, fee });
+        let costs: TransferCosts = { networkFees: [] };
+        if (tracksCosts) {
+          costs = await addNetworkFee(
+            costs,
+            "burn",
+            params.from,
+            burnTxHash,
+            network,
+            params.from === "arc" ? arcRpcUrl : stellarRpcUrl,
+          );
+        }
+        await report({
+          phase,
+          burnTxHash,
+          transferMode,
+          fee,
+          ...withCosts(costs),
+        });
 
         let attestationHash: string | undefined;
         let mintTxHash = "";
@@ -317,12 +379,16 @@ export function createSettlementKernel(
           );
           phase = transition(phase, { type: "ATTESTATION_READY" });
           attestationHash = attestation.attestation ?? undefined;
+          if (tracksCosts) {
+            costs = addProtocolFee(costs, attestation.message, params.from);
+          }
           await report({
             phase,
             burnTxHash,
             attestationHash,
             transferMode,
             fee,
+            ...withCosts(costs),
           });
 
           if (
@@ -389,6 +455,16 @@ export function createSettlementKernel(
             mintTxHash = mint.transactionHash;
             ownedRootSpan?.setAttribute("parabola.tx.mint", mintTxHash);
             phase = transition(phase, { type: "MINT_CONFIRMED" });
+            if (tracksCosts) {
+              costs = await addNetworkFee(
+                costs,
+                "mint",
+                params.to,
+                mintTxHash,
+                network,
+                params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+              );
+            }
             await report({
               phase,
               burnTxHash,
@@ -396,6 +472,7 @@ export function createSettlementKernel(
               mintTxHash,
               transferMode,
               fee,
+              ...withCosts(costs),
             });
             status = "success";
           } else {
@@ -432,6 +509,7 @@ export function createSettlementKernel(
           mintTxHash,
           fee,
           durationMs: Date.now() - start,
+          ...withCosts(costs),
         };
       } catch (err) {
         ownedRootSpan?.recordError(err);
@@ -472,6 +550,7 @@ export function createSettlementKernel(
         runOptions?.traceContext ?? ownedRootSpan?.context;
 
       let phase: TransferPhase = "burned";
+      let costs: TransferCosts = { networkFees: [] };
 
       try {
         throwIfAborted(signal, phase, params.burnTxHash);
@@ -508,10 +587,14 @@ export function createSettlementKernel(
             params.burnTxHash,
           );
         }
+        if (tracksCosts) {
+          costs = addProtocolFee(costs, attestation.message, params.from);
+        }
         await report({
           phase,
           burnTxHash: params.burnTxHash,
           attestationHash: attestation.attestation,
+          ...withCosts(costs),
         });
 
         if (params.to === "stellar") {
@@ -592,16 +675,28 @@ export function createSettlementKernel(
         );
         ownedRootSpan?.setAttribute("parabola.tx.mint", mint.transactionHash);
         phase = transition(phase, { type: "MINT_CONFIRMED" });
+        if (tracksCosts) {
+          costs = await addNetworkFee(
+            costs,
+            "mint",
+            params.to,
+            mint.transactionHash,
+            network,
+            params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+          );
+        }
         await report({
           phase,
           burnTxHash: params.burnTxHash,
           attestationHash: attestation.attestation,
           mintTxHash: mint.transactionHash,
+          ...withCosts(costs),
         });
 
         return {
           mintTxHash: mint.transactionHash,
           attestationHash: attestation.attestation,
+          ...withCosts(costs),
         };
       } catch (err) {
         ownedRootSpan?.recordError(err);

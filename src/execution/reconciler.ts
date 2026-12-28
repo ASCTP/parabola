@@ -1,3 +1,8 @@
+import {
+  type CostReader,
+  mergeTransferCosts,
+  readNetworkFee,
+} from "../costs.js";
 import { randomUUID } from "node:crypto";
 import type { TransferResult } from "../types.js";
 import type {
@@ -30,6 +35,8 @@ export interface ReconcileTransferOptions {
   source?: TransferTimelineSource;
   owner?: string;
   leaseMs?: number;
+  /** Reads the network fee of burn and mint transactions the record has no cost for yet. */
+  costs?: CostReader;
   /** Checked once the lease is held and before anything is written. The lease is released. */
   signal?: AbortSignal;
 }
@@ -222,6 +229,39 @@ function reconcileRecord(
   return changed;
 }
 
+async function addMissingNetworkFees(
+  record: TransferRecord,
+  reader: CostReader,
+): Promise<boolean> {
+  const steps = [
+    { step: "burn" as const, chain: record.from, hash: record.burnTxHash },
+    { step: "mint" as const, chain: record.to, hash: record.mintTxHash },
+  ];
+  let added = false;
+  for (const { step, chain, hash } of steps) {
+    const known = record.costs?.networkFees.some(
+      (fee) => fee.step === step && fee.transactionHash === hash,
+    );
+    if (hash === undefined || known) {
+      continue;
+    }
+    const fee = await readNetworkFee(reader, {
+      step,
+      chain,
+      transactionHash: hash,
+      network: record.network,
+    });
+    if (fee) {
+      record.costs = mergeTransferCosts(record.costs, { networkFees: [fee] });
+      added = true;
+    }
+  }
+  if (added) {
+    record.updatedAt = Date.now();
+  }
+  return added;
+}
+
 export async function reconcileTransfer(
   store: TransferStore,
   options: ReconcileTransferOptions,
@@ -254,11 +294,16 @@ export async function reconcileTransfer(
       return { record, result: resultFromRecord(record), changed: false };
     }
 
-    const changed = reconcileRecord(
+    let changed = reconcileRecord(
       record,
       evidence,
       options.source ?? "reconciler",
     );
+    if (options.costs && (await addMissingNetworkFees(record, options.costs))) {
+      changed = true;
+      delete record.result;
+      record.result = resultFromRecord(record);
+    }
     if (changed) {
       try {
         await store.put(record);
