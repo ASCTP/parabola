@@ -803,14 +803,14 @@ const csv = formatSettlementReportCsv(report);
 How each figure is defined:
 
 - **Period.** A transfer is in the period when its `createdAt` is at or after the start of day `from` and before the start of the day after `to`, both in `tz`. Days follow the zone's daylight saving rules, so a day can be 23 or 25 hours long.
-- **Phase.** Each transfer's phase now, when the report is built. A record does not keep its phase history, so a transfer that settled after the period ended counts as settled.
+- **Phase.** Each transfer's phase at the end of the period, read from its timeline: the `to` of the last transition at or before the period end. A transfer created in the period and minted after the end is in flight for that period, so the figures do not change with the day the report is run. A record whose timeline does not show its phase at the end, for example one without timeline entries that changed after the end, makes the report fail rather than guess.
 - **Speed.** `transferMode` on the record, or `unknown` when it was never set, for example a transfer still `planned`.
 - **`amount`.** The sum of the records' `amount` in USDC. Arc amounts have 6 decimals and Stellar amounts 7, so sums are exact integers at 7 decimals, formatted without trailing zeros.
 - **`fee`.** The sum of the records' `fee`, the quoted fast transfer fee. It is `0` for standard transfers, and it is not the fee the attestation charged.
-- **`settled`, `failed`, `inFlight`.** Transfers now `minted`, now `failed`, and in any other phase.
+- **`settled`, `failed`, `inFlight`.** Transfers in the phase `minted` at the period end, in `failed`, and in any other phase.
 - **`successRatio`.** `settled / (settled + failed)`. Transfers still in flight are left out. `null` when none ended.
 - **`durationMs`.** Nearest-rank p50, p90 and p99 of the completion durations of settled transfers on the route. `null` when none settled.
-- **`inFlight`.** Every transfer in the period that is not `minted` or `failed`. One is `stuck` when it is `recoverable` or has not been updated for `stuckAfterMs` (default one hour).
+- **`inFlight`.** Every transfer in the period that is not `minted` or `failed` at the period end. One is `stuck` when it is `recoverable` at the period end or has not been updated for `stuckAfterMs` (default one hour, measured when the report is built).
 
 `groups` has one row per route, network, speed and phase. `routes` sums the groups of a route, network and speed, and `totals` sums all of them. The CSV has a header and one line per group, with the columns `from,to,network,speed,phase,count,amount,fee` in that order, so the totals equal the sum of its rows.
 
