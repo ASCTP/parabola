@@ -228,7 +228,7 @@ export async function runRuntimeSmoke() {
     console.log("  ok  exercised all 4 file-based stores");
 
     // Start API server and make HTTP requests.
-    const apiToken = "smoke-api-token";
+    const apiToken = "smoke-api-token-0123456789abcdef";
     const apiServer = api.createApiServer({
       store: transferStore,
       cursorStore,
@@ -257,7 +257,7 @@ export async function runRuntimeSmoke() {
     console.log("  ok  started API server and verified HTTP requests");
 
     // Start Store server and make HTTP requests.
-    const storeToken = "smoke-store-token";
+    const storeToken = "smoke-store-token-0123456789abcdef";
     const storeServer = api.createStoreServer({
       transferStore,
       cursorStore,
