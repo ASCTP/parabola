@@ -29,6 +29,9 @@ const TRANSITIONS: Record<
   TransferPhase,
   Partial<Record<TransferEventType, TransferPhase>>
 > = {
+  // MINT_CONFIRMED from planned is accepted only as observed evidence of a
+  // mint that already completed on the destination chain. The local burn record
+  // may be missing after a crash, so the kernel records the mint it confirmed.
   planned: {
     BURN_STARTED: "burning",
     BURN_CONFIRMED: "burned",

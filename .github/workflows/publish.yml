@@ -41,10 +41,21 @@ jobs:
           fi
       - name: Extract release notes
         run: node scripts/release-notes.mjs "${GITHUB_REF_NAME#v}" > release-notes.md
+      - name: Pack and sign release tarball with Sigstore
+        uses: sigstore/cosign-installer@v3
+      - name: Create tarball and keyless Sigstore bundle
+        run: |
+          TARBALL=$(npm pack --silent)
+          echo "TARBALL=$TARBALL" >> "$GITHUB_ENV"
+          cosign sign-blob --yes --bundle "${TARBALL}.sigstore.json" "$TARBALL"
+      - name: Generate CycloneDX SBOM
+        run: |
+          pnpm sbom --out sbom.cdx.json
+          printf '\n### Software Bill of Materials (SBOM)\n\n- CycloneDX 1.5 JSON: [`sbom.cdx.json`](https://github.com/ASCTP/parabola/releases/download/%s/sbom.cdx.json)\n' "$GITHUB_REF_NAME" >> release-notes.md
       - run: npm install -g npm@latest
-      - run: npm publish --access public
+      - run: npm publish --provenance --access public
       - name: Create GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --title "$GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag
+          gh release create "$GITHUB_REF_NAME" "$TARBALL" "${TARBALL}.sigstore.json" sbom.cdx.json --title "$GITHUB_REF_NAME" --notes-file release-notes.md --verify-tag
