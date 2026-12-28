@@ -6,6 +6,7 @@ import {
   createStoreOpenApiDocument,
 } from "./api.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
+import { formatDoctorReport, runDoctor } from "./doctor.js";
 import {
   CLI_EXIT_CODES,
   type CliErrorPayload,
@@ -103,6 +104,7 @@ Commands:
   store      Start the HTTP store and lease server
   token      Generate strong bearer tokens
   openapi    Print the OpenAPI 3.1 JSON description
+  doctor     Check deployment prerequisites (RPCs, Iris, store, ports, signers)
   webhooks   Inspect webhook delivery history
 
 Common options:
@@ -1597,6 +1599,38 @@ async function runUntilSignal(
   return CLI_EXIT_CODES.OK;
 }
 
+async function doctorCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [
+    "network",
+    "store-dir",
+    "store-url",
+    "store-token",
+    "api-port",
+    "store-port",
+    "timeout-ms",
+    "output",
+    "json",
+  ]);
+  const report = await runDoctor({
+    network: networkFlag(parsed),
+    storeDir: stringFlag(parsed, "store-dir"),
+    storeUrl: stringFlag(parsed, "store-url"),
+    storeToken: stringFlag(parsed, "store-token"),
+    apiPort: integerFlag(parsed, "api-port"),
+    storePort: integerFlag(parsed, "store-port"),
+    timeoutMs: integerFlag(parsed, "timeout-ms"),
+  });
+  write(
+    io,
+    formatOutput(format, report, () => formatDoctorReport(report)),
+  );
+  return report.ok ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.ERROR;
+}
+
 const STRUCTURED_EXIT_CODES_FLAG = "--structured-exit-codes";
 
 export async function main(
@@ -1662,6 +1696,8 @@ async function runCli(
     format = outputFormatFlag(parsed);
 
     switch (command) {
+      case "doctor":
+        return await doctorCommand(parsed, io, format);
       case "list":
         return await listCommand(parsed, io, format);
       case "reconcile":
