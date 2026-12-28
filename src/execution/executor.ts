@@ -550,7 +550,7 @@ async function burnTransfer(
     result = await kernel.transfer(params, {
       onProgress: progressWriter(store, record, owner, leaseMs),
       traceContext,
-      idempotencyKey,
+      idempotencyKey: record.idempotencyKey,
       metrics: options.metrics,
       signal: options.signal,
     });

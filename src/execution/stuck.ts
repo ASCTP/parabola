@@ -10,7 +10,11 @@ import {
   TransferNotFoundError,
 } from "./errors.js";
 
-export type StuckPhase = Exclude<TransferPhase, "minted" | "failed">;
+// A transfer awaiting approval waits for a person, so the timer does not flag it as stuck.
+export type StuckPhase = Exclude<
+  TransferPhase,
+  "minted" | "failed" | "awaiting_approval"
+>;
 
 export type StuckThresholds = Partial<Record<StuckPhase, number>>;
 
