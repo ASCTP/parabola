@@ -43,9 +43,11 @@ export async function runRuntimeSmoke() {
     runtimeMod,
     api,
     observability,
+    otel,
     conformance,
     providers,
     webhooks,
+    redis,
   ] = await Promise.all(
     REQUIRED_ENTRY_POINTS.map((specifier) => import(specifier)),
   );
@@ -92,6 +94,16 @@ export async function runRuntimeSmoke() {
     typeof webhooks.signWebhookPayload,
     "function",
     "webhooks.signWebhookPayload",
+  );
+  assert.equal(
+    typeof otel.createOpenTelemetryMetrics,
+    "function",
+    "otel.createOpenTelemetryMetrics",
+  );
+  assert.equal(
+    typeof redis.RedisTransferStore,
+    "function",
+    "redis.RedisTransferStore",
   );
   console.log(
     `  ok  imported all ${REQUIRED_ENTRY_POINTS.length} entry points`,
