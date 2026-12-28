@@ -83,7 +83,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "schemas"
   ],
   "engines": {
     "node": ">=20"
@@ -95,11 +96,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:load": "node scripts/run-load-tests.mjs",
     "test:helm": "node scripts/check-helm-chart.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint",
     "format": "biome format --write",
     "format:check": "biome format",
+    "schemas:generate": "node scripts/generate-webhook-schemas.mjs",
     "verify:addresses": "node scripts/verify-contract-addresses.mjs",
     "check:endpoints": "node scripts/check-endpoints.mjs",
     "sbom": "node scripts/generate-sbom.mjs",
