@@ -224,7 +224,9 @@ export function renderCompletion(shell: CompletionShell): string {
   return shell === "zsh" ? zshCompletion() : fishCompletion();
 }
 
-const cell = (text: string) => text.replace(/\|/g, "\\|");
+// Backslashes are escaped first so an escaped pipe is never read as a trailing backslash.
+export const escapeTableCell = (text: string) =>
+  text.replace(/\\/g, "\\\\").replace(/\|/g, "\\|");
 
 /** The CLI reference page for the docs site, built from the same definitions. */
 export function renderCliReferenceMarkdown(): string {
@@ -242,7 +244,7 @@ export function renderCliReferenceMarkdown(): string {
       "| --- | --- |",
       ...[...command.flags, ...CLI_GLOBAL_FLAGS].map(
         (flag) =>
-          `| \`${cell(flagSyntax(flag))}\` | ${cell(flag.description + flagNotes(flag))} |`,
+          `| \`${escapeTableCell(flagSyntax(flag))}\` | ${escapeTableCell(flag.description + flagNotes(flag))} |`,
       ),
       "",
       "```sh",

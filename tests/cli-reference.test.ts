@@ -11,6 +11,7 @@ import {
 } from "../src/cli-commands.js";
 import {
   COMPLETION_SHELLS,
+  escapeTableCell,
   renderCliReferenceMarkdown,
   renderCompletion,
 } from "../src/cli-reference.js";
@@ -80,11 +81,25 @@ describe("CLI command definitions", () => {
     expect(result.stderr).toContain("Unknown command: nope");
   });
 
+  it("rejects `help` with an unknown command as a usage error", async () => {
+    const result = await run(["help", "nope"]);
+    expect(result.code).toBe(CLI_EXIT_CODES.USAGE);
+    expect(result.stderr).toContain("Unknown command: nope");
+    expect(result.stdout).toBe("");
+  });
+
   it("lists every command on the top-level help", async () => {
     const { stdout } = await run(["help"]);
     for (const command of CLI_COMMANDS) {
       expect(stdout).toContain(command.name);
     }
+  });
+
+  it("escapes backslashes before pipes in docs table cells", () => {
+    expect(escapeTableCell("ends with \\")).toBe("ends with \\\\");
+    expect(escapeTableCell("a\\|b")).toBe("a\\\\\\|b");
+    expect(escapeTableCell("a|b")).toBe("a\\|b");
+    expect(escapeTableCell("plain")).toBe("plain");
   });
 
   it("puts every command and flag on the docs page", () => {

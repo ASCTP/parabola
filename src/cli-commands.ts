@@ -8,6 +8,7 @@ import { MAX_TRANSFER_PAGE_LIMIT } from "./execution/query.js";
 export const DEFAULT_STORE_DIR = ".parabola/transfers";
 export const DEFAULT_CURSOR_DIR = ".parabola/cursors";
 export const DEFAULT_INBOX_DIR = ".parabola/inbox";
+export const DEFAULT_WEBHOOK_DIR = ".parabola/webhooks/deliveries";
 export const DEFAULT_ARC_CONFIRMATIONS = 12;
 export const DEFAULT_INTERVAL_MS = 15_000;
 export const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
@@ -135,6 +136,9 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         repeatable: true,
       }),
       optional("search", "text", "Text search over the record"),
+      flag("show", "Include phase-transition timelines", {
+        value: "key",
+      }),
     ],
     examples: [
       "parabola list --phase recoverable,failed --limit 20",
@@ -259,6 +263,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       HOST,
       flag("port", "Bind port", { value: "n", default: 8787 }),
       optional("token", "value", "Bearer token, or set PARABOLA_API_TOKEN"),
+      optional("webhook-dir", "path", "Webhook delivery store directory"),
       optional("health-streams", "list", "Streams for /health (arc:burns,...)"),
       flag("arc-max-lag", "Arc block lag before /health is degraded", {
         value: "blocks",
@@ -301,6 +306,42 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       optional("backup-dir", "path", "Base backup directory"),
     ],
     examples: ["parabola store migrate --backup-dir .parabola/backups"],
+  },
+  {
+    name: "webhooks failed",
+    summary: "List failed webhook deliveries",
+    flags: [
+      optional("webhook-dir", "path", "Webhook delivery store directory"),
+      optional("limit", "n", "Maximum failed deliveries to return"),
+      flag("show", "Include per-attempt delivery history"),
+      ...CLI_OUTPUT_FLAGS,
+    ],
+    examples: ["parabola webhooks failed --show --limit 10"],
+  },
+  {
+    name: "doctor",
+    summary: "Check deployment prerequisites",
+    flags: [
+      NETWORK,
+      ...STORE,
+      optional("api-port", "n", "API port to check"),
+      optional("store-port", "n", "Store port to check"),
+      optional("timeout-ms", "ms", "Per-check timeout in ms"),
+      ...CLI_OUTPUT_FLAGS,
+    ],
+    examples: ["parabola doctor --network testnet --json"],
+  },
+  {
+    name: "openapi",
+    summary: "Print the OpenAPI 3.1 JSON description",
+    flags: [
+      flag("server", "Which OpenAPI document to print", {
+        value: "server",
+        choices: ["api", "store"],
+        default: "api",
+      }),
+    ],
+    examples: ["parabola openapi --server store"],
   },
   {
     name: "token generate",
