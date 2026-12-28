@@ -180,7 +180,11 @@ export function createSettlementRuntime(
           kernel,
           store,
           params,
-          withTracer({ policy: options.policy, metrics: options.metrics, ...executeOptions }),
+          withTracer({
+            ...executeOptions,
+            policy: executeOptions.policy ?? options.policy,
+            metrics: executeOptions.metrics ?? options.metrics,
+          }),
         ),
       );
     },
