@@ -19,6 +19,7 @@ import {
 } from "./cli-format.js";
 import type { TransferStore } from "./execution/contracts.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import { findStuckTransfers, unquarantineTransfer } from "./execution/stuck.js";
 import { RemoteTransferStore } from "./execution/remote-store.js";
 import {
   MAX_TRANSFER_PAGE_LIMIT,
@@ -95,6 +96,8 @@ const USAGE = `Usage: parabola <command> [options]
 
 Commands:
   list       List stored transfer records (--tag, --metadata key=value, --search)
+  stuck      List stuck or quarantined transfer records
+  unquarantine  Clear quarantine on a transfer record
   reconcile  Apply burn, attestation, or mint evidence to a record
   resolve    Read what a burn has already committed to
   inbox      Inspect and attach unmatched or ambiguous indexed events
@@ -132,6 +135,9 @@ list:
   --order <asc|desc>      Sort order by creation time (default: asc)
   --cursor <token>        Opaque pagination cursor from a previous page
   --show [key]            Include phase-transition timelines (optionally for one key)
+
+unquarantine:
+  --key <idempotencyKey>  Required
 
 reconcile:
   --key <idempotencyKey>  Required
@@ -724,6 +730,59 @@ async function listCommand(
   if (rendered !== "") {
     write(io, rendered);
   }
+  return CLI_EXIT_CODES.OK;
+}
+
+async function stuckCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [...STORE_OPTIONS, "output", "json"]);
+  const { store } = openStores(parsed);
+  const stuck = await findStuckTransfers(store);
+
+  write(
+    io,
+    formatOutput(format, stuck, () => {
+      if (stuck.length === 0) {
+        return "No stuck transfers.";
+      }
+      const rows = stuck.map((entry) =>
+        [
+          entry.record.idempotencyKey,
+          entry.record.phase,
+          String(entry.ageMs),
+          String(entry.thresholdMs),
+          String(entry.attempts),
+          entry.reason,
+        ].join("\t"),
+      );
+      return [
+        "KEY\tPHASE\tAGE_MS\tTHRESHOLD_MS\tATTEMPTS\tREASON",
+        ...rows,
+      ].join("\n");
+    }),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
+async function unquarantineCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, [...STORE_OPTIONS, "output", "json", "key"]);
+  const idempotencyKey = requiredStringFlag(parsed, "key");
+  const { store } = openStores(parsed);
+  const outcome = await unquarantineTransfer(store, idempotencyKey);
+
+  write(
+    io,
+    formatOutput(format, outcome, () => {
+      return `${outcome.record.idempotencyKey}: ${outcome.cleared ? "unquarantined" : "not quarantined"} (${outcome.record.phase})`;
+    }),
+  );
   return CLI_EXIT_CODES.OK;
 }
 
@@ -1700,6 +1759,10 @@ async function runCli(
         return await doctorCommand(parsed, io, format);
       case "list":
         return await listCommand(parsed, io, format);
+      case "stuck":
+        return await stuckCommand(parsed, io, format);
+      case "unquarantine":
+        return await unquarantineCommand(parsed, io, format);
       case "reconcile":
         return await reconcileCommand(parsed, io, format, deps);
       case "resolve":
