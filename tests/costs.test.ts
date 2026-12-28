@@ -1,11 +1,13 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { stellarFeeReport } from "../src/chains/stellar.js";
 import {
   arcNetworkFee,
   type CostReader,
   mergeTransferCosts,
+  NETWORK_FEE_READ_TIMEOUT_MS,
   type NetworkFeeCost,
   protocolFeeFromMessage,
+  readNetworkFee,
   recordTransferCostMetrics,
   stellarNetworkFee,
 } from "../src/costs.js";
@@ -301,6 +303,43 @@ describe("costs on executed transfers", () => {
     });
   });
 
+  it("continues the transfer when a fee read never resolves", async () => {
+    vi.useFakeTimers();
+    try {
+      const hung: CostReader = { networkFee: () => new Promise(() => {}) };
+      const kernelDeps = deps(0n, 25_000_000n, hung);
+      let mintCalls = 0;
+      kernelDeps.chains.stellar.mint = async () => {
+        mintCalls += 1;
+        return { transactionHash: STELLAR_MINT };
+      };
+      const pending = executeTransfer(
+        createSettlementKernel(kernelDeps),
+        new MemoryTransferStore(),
+        transfer("arc", "standard"),
+        { idempotencyKey: "hung-fee" },
+      );
+      let settled = false;
+      pending.then(
+        () => {
+          settled = true;
+        },
+        () => {
+          settled = true;
+        },
+      );
+      for (let i = 0; i < 10 && !settled; i += 1) {
+        await vi.advanceTimersByTimeAsync(NETWORK_FEE_READ_TIMEOUT_MS);
+      }
+      const { record } = await pending;
+      expect(mintCalls).toBe(1);
+      expect(record.phase).toBe("minted");
+      expect(record.costs?.networkFees).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("adds no costs when the dependencies cannot read them", async () => {
     const { record, result } = await executeTransfer(
       createSettlementKernel(deps(0n, 25_000_000n, undefined)),
@@ -380,6 +419,27 @@ describe("costs from reconciliation", () => {
 });
 
 describe("cost bookkeeping", () => {
+  it("resolves a hung fee read to undefined once the timeout elapses", async () => {
+    vi.useFakeTimers();
+    try {
+      const hung: CostReader = { networkFee: () => new Promise(() => {}) };
+      const read = readNetworkFee(
+        hung,
+        {
+          step: "burn",
+          chain: "arc",
+          transactionHash: ARC_BURN,
+          network: "testnet",
+        },
+        1_000,
+      );
+      await vi.advanceTimersByTimeAsync(1_000);
+      await expect(read).resolves.toBeUndefined();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("replaces a step's fee instead of adding a second one", () => {
     const burn = arcNetworkFee("burn", ARC_BURN, ARC_BURN_RECEIPT);
     const merged = mergeTransferCosts(

@@ -159,18 +159,33 @@ export function mergeTransferCosts(
   };
 }
 
-/** Reads a fee without letting a failure reach the transfer that paid it. */
+/** Longest a single network fee read may take before the step continues without that fee. */
+export const NETWORK_FEE_READ_TIMEOUT_MS = 5_000;
+
+/**
+ * Reads a fee without letting a failure reach the transfer that paid it. Resolves to
+ * `undefined` when the reader fails or does not answer within `timeoutMs`, so the fee
+ * stays unknown and the transfer moves on.
+ */
 export async function readNetworkFee(
   reader: CostReader | undefined,
   request: NetworkFeeRequest,
+  timeoutMs: number = NETWORK_FEE_READ_TIMEOUT_MS,
 ): Promise<NetworkFeeCost | undefined> {
   if (!reader) {
     return undefined;
   }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), timeoutMs);
+  });
+  const read = Promise.resolve()
+    .then(() => reader.networkFee(request))
+    .catch(() => undefined);
   try {
-    return await reader.networkFee(request);
-  } catch {
-    return undefined;
+    return await Promise.race([read, timedOut]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
