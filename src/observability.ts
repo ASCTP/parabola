@@ -409,6 +409,21 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
+  parabola_transfer_stuck_total: {
+    name: "parabola_transfer_stuck_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description: "Total transfers newly detected as stuck.",
+    labels: ["phase", "reason"],
+  },
+  parabola_transfer_quarantined_total: {
+    name: "parabola_transfer_quarantined_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description:
+      "Total transfers moved into quarantine after repeated failures.",
+    labels: ["phase"],
+  },
   parabola_webhook_in_flight: {
     name: "parabola_webhook_in_flight",
     kind: "gauge",

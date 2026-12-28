@@ -154,6 +154,7 @@ function reconcileRecord(
     }
     if (record.phase !== "minted") {
       record.phase = "minted";
+      delete record.stuckNotifiedAt;
       changed = true;
     }
     if (record.error !== undefined) {
@@ -198,6 +199,7 @@ function reconcileRecord(
   if (record.phase === "planned" || record.phase === "burning") {
     record.phase = "burned";
     delete record.error;
+    delete record.stuckNotifiedAt;
     changed = true;
   }
 
@@ -242,6 +244,10 @@ export async function reconcileTransfer(
     const record = claim.record;
     if (!record) {
       throw new TransferNotFoundError(idempotencyKey);
+    }
+
+    if (record.quarantined === true) {
+      return { record, result: resultFromRecord(record), changed: false };
     }
 
     const changed = reconcileRecord(

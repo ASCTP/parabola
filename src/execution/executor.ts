@@ -11,6 +11,7 @@ import {
   isValidTraceContext,
   noopTracer,
   runInSpan,
+  type SettlementMetrics,
   type SettlementTracer,
   type SpanAttributes,
   type TraceContext,
@@ -20,6 +21,7 @@ import type {
   TransferParams,
   TransferResult,
 } from "../types.js";
+import type { TransferWebhookEvent } from "../webhooks/contracts.js";
 import {
   TRANSFER_RECORD_SCHEMA_VERSION,
   type TransferRecord,
@@ -33,6 +35,7 @@ import {
 } from "./errors.js";
 import { validateTransferMetadataAndTags } from "./metadata.js";
 import { resultFromRecord } from "./record.js";
+import { applyPhaseFailure, emitQuarantineTransition } from "./stuck.js";
 import { appendTimelineEntry, appendTransitionEntry } from "./timeline.js";
 
 const DEFAULT_LEASE_MS = 15 * 60_000;
@@ -43,6 +46,9 @@ export interface ExecuteTransferOptions {
   leaseMs?: number;
   tracer?: SettlementTracer;
   parentTraceContext?: TraceContext;
+  maxPhaseAttempts?: number;
+  metrics?: SettlementMetrics;
+  onEvent?: (event: TransferWebhookEvent) => void | Promise<void>;
 }
 
 function recordTraceAttributes(
@@ -154,6 +160,9 @@ function applyProgress(
   progress: TransferProgress,
 ): void {
   const previousPhase = record.phase;
+  if (record.phase !== progress.phase) {
+    delete record.stuckNotifiedAt;
+  }
   record.phase = progress.phase;
   if (progress.burnTxHash !== undefined) {
     record.burnTxHash = progress.burnTxHash;
@@ -252,7 +261,8 @@ async function resumeTransfer(
   owner: string,
   leaseMs: number,
   tracer: SettlementTracer,
-  parentTraceContext?: TraceContext,
+  parentTraceContext: TraceContext | undefined,
+  options: ExecuteTransferOptions,
 ): Promise<ExecuteTransferOutcome> {
   const destinationSigner = params.options?.destinationSigner;
   if (!destinationSigner) {
@@ -293,14 +303,17 @@ async function resumeTransfer(
         rethrowProgressError(err, record);
         const previousPhase = record.phase;
         const message = err instanceof Error ? err.message : String(err);
-        const now = Date.now();
+        const failedAt = Date.now();
         record.phase = "recoverable";
-        record.error = message;
-        record.updatedAt = now;
+        const { transitionedToQuarantined } = applyPhaseFailure(record, err, {
+          phase: "recoverable",
+          maxPhaseAttempts: options.maxPhaseAttempts,
+          now: failedAt,
+        });
         appendTransitionEntry(record, {
           from: previousPhase,
           to: "recoverable",
-          timestamp: now,
+          timestamp: failedAt,
           source: "executor",
           evidence: {
             burnTxHash: record.burnTxHash,
@@ -309,6 +322,15 @@ async function resumeTransfer(
           note: message,
         });
         await persistFailure(store, record);
+        if (transitionedToQuarantined) {
+          await emitQuarantineTransition(
+            record,
+            "recoverable",
+            failedAt,
+            options.metrics,
+            options.onEvent,
+          );
+        }
         throw err;
       }
 
@@ -329,6 +351,7 @@ async function resumeTransfer(
       record.durationMs = result.durationMs;
       record.result = result;
       delete record.error;
+      delete record.stuckNotifiedAt;
       record.updatedAt = completedAt;
       if (previousPhase !== "minted") {
         appendTransitionEntry(record, {
@@ -370,9 +393,13 @@ async function resolveClaimedRecord(
   owner: string,
   leaseMs: number,
   tracer: SettlementTracer,
-  parentTraceContext?: TraceContext,
+  parentTraceContext: TraceContext | undefined,
+  options: ExecuteTransferOptions,
 ): Promise<ExecuteTransferOutcome> {
   assertSameTransfer(record, params);
+  if (record.quarantined === true) {
+    throw new TransferConflictError("quarantined", record);
+  }
   const replayed = resultFromRecord(record);
   if (replayed) {
     return replayTransfer(store, record, replayed);
@@ -387,6 +414,7 @@ async function resolveClaimedRecord(
       leaseMs,
       tracer,
       parentTraceContext,
+      options,
     );
   }
   if (record.phase === "recoverable") {
@@ -421,6 +449,9 @@ export async function executeTransfer(
   const observed = await store.get(idempotencyKey);
   if (observed) {
     assertSameTransfer(observed, params);
+    if (observed.quarantined === true) {
+      throw new TransferConflictError("quarantined", observed);
+    }
     const replayed = resultFromRecord(observed);
     if (replayed) {
       return replayTransfer(store, observed, replayed);
@@ -454,6 +485,7 @@ export async function executeTransfer(
         leaseMs,
         tracer,
         options.parentTraceContext,
+        options,
       );
     }
 
@@ -512,6 +544,7 @@ export async function executeTransfer(
             leaseMs,
             tracer,
             options.parentTraceContext,
+            options,
           );
         }
 
@@ -546,14 +579,15 @@ export async function executeTransfer(
           rethrowProgressError(err, record);
           const previousPhase = record.phase;
           const failedAt = Date.now();
+          let failurePhase: TransferPhase;
           if (err instanceof TransferError) {
-            record.phase = "recoverable";
+            failurePhase = "recoverable";
+            record.phase = failurePhase;
             record.burnTxHash = err.burnTxHash;
             rootSpan.setAttribute("parabola.tx.burn", err.burnTxHash);
             if (err.attestationHash !== undefined) {
               record.attestationHash = err.attestationHash;
             }
-            record.error = err.message;
             appendTransitionEntry(record, {
               from: previousPhase,
               to: "recoverable",
@@ -567,8 +601,8 @@ export async function executeTransfer(
             });
           } else {
             const message = err instanceof Error ? err.message : String(err);
-            record.phase = "failed";
-            record.error = message;
+            failurePhase = "failed";
+            record.phase = failurePhase;
             appendTransitionEntry(record, {
               from: previousPhase,
               to: "failed",
@@ -577,9 +611,22 @@ export async function executeTransfer(
               note: message,
             });
           }
+          const { transitionedToQuarantined } = applyPhaseFailure(record, err, {
+            phase: failurePhase,
+            maxPhaseAttempts: options.maxPhaseAttempts,
+            now: failedAt,
+          });
           rootSpan.setAttribute("parabola.phase", record.phase);
-          record.updatedAt = failedAt;
           await persistFailure(store, record);
+          if (transitionedToQuarantined) {
+            await emitQuarantineTransition(
+              record,
+              failurePhase,
+              failedAt,
+              options.metrics,
+              options.onEvent,
+            );
+          }
           throw err;
         }
 
@@ -596,6 +643,7 @@ export async function executeTransfer(
         }
         record.updatedAt = finishedAt;
         delete record.error;
+        delete record.stuckNotifiedAt;
         if (previousPhase !== targetPhase) {
           appendTransitionEntry(record, {
             from: previousPhase,
