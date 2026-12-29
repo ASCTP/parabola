@@ -1,9 +1,11 @@
+import { ApiKeyNotFoundError } from "./api-keys.js";
 import {
   AttestationNotReadyError,
   IrisRequestError,
   SubmissionTimeoutError,
   TransferError,
 } from "./errors.js";
+import { ApprovalError } from "./execution/approvals.js";
 import {
   InvalidIdempotencyKeyError,
   TransferConflictError,
@@ -113,6 +115,16 @@ export function classifyCliError(error: unknown): {
       },
     };
   }
+  if (error instanceof ApiKeyNotFoundError) {
+    return {
+      exitCode: CLI_EXIT_CODES.NOT_FOUND,
+      payload: {
+        code: "API_KEY_NOT_FOUND",
+        message: error.message,
+        context: { id: error.id },
+      },
+    };
+  }
   if (error instanceof TransferNotFoundError) {
     return {
       exitCode: CLI_EXIT_CODES.NOT_FOUND,
@@ -133,6 +145,22 @@ export function classifyCliError(error: unknown): {
           idempotencyKey: error.record.idempotencyKey,
           reason: error.reason,
           phase: error.record.phase,
+        },
+      },
+    };
+  }
+  if (error instanceof ApprovalError) {
+    return {
+      exitCode:
+        error.reason === "not_found"
+          ? CLI_EXIT_CODES.NOT_FOUND
+          : CLI_EXIT_CODES.CONFLICT,
+      payload: {
+        code: "TRANSFER_APPROVAL_ERROR",
+        message: error.message,
+        context: {
+          idempotencyKey: error.idempotencyKey,
+          reason: error.reason,
         },
       },
     };

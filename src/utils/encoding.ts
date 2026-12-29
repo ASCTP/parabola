@@ -118,13 +118,25 @@ export function parseUsdcAmount(amount: string, decimals: number): bigint {
   return BigInt(whole + paddedFraction);
 }
 
+/**
+ * Removes trailing "0" characters from the end of `value` by scanning backwards.
+ * Runs in linear time, unlike a `/0+$/` pattern, which backtracks on long zero runs.
+ */
+function trimTrailingZeros(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 48) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 /** Converts raw USDC subunits back into a human-readable decimal string. */
 export function formatUsdcAmount(raw: bigint, decimals: number): string {
   const negative = raw < 0n;
   const abs = negative ? -raw : raw;
   const str = abs.toString().padStart(decimals + 1, "0");
   const whole = str.slice(0, str.length - decimals);
-  const fraction = str.slice(str.length - decimals).replace(/0+$/, "");
+  const fraction = trimTrailingZeros(str.slice(str.length - decimals));
   const formatted = fraction.length > 0 ? `${whole}.${fraction}` : whole;
   return negative ? `-${formatted}` : formatted;
 }
