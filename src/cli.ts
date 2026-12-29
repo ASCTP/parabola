@@ -2,6 +2,7 @@ import {
   createApiOpenApiDocument,
   createApiServer,
   createStoreOpenApiDocument,
+  type RateLimitOptions,
 } from "./api.js";
 import {
   CLI_COMMANDS,
@@ -1292,6 +1293,48 @@ export function parseIndexerThresholdsFlags(
   };
 }
 
+const DEFAULT_RATE_LIMIT_INTERVAL_MS = 60_000;
+
+function rateLimitOptionsFromArgs(
+  parsed: ParsedArgs,
+): RateLimitOptions | undefined {
+  const readRequests = integerFlag(parsed, "rate-limit-read");
+  const readBurst = integerFlag(parsed, "rate-limit-read-burst");
+  const operateRequests = integerFlag(parsed, "rate-limit-operate");
+  const operateBurst = integerFlag(parsed, "rate-limit-operate-burst");
+  const intervalMs = integerFlag(
+    parsed,
+    "rate-limit-interval",
+    DEFAULT_RATE_LIMIT_INTERVAL_MS,
+  ) as number;
+  const maxIdentities = integerFlag(parsed, "rate-limit-max-identities");
+
+  if (readRequests === undefined && operateRequests === undefined) {
+    if (readBurst !== undefined || operateBurst !== undefined) {
+      throw new Error(
+        "Rate limit burst flags require --rate-limit-read or --rate-limit-operate",
+      );
+    }
+    return undefined;
+  }
+
+  return {
+    ...(readRequests !== undefined
+      ? { read: { requests: readRequests, intervalMs, burst: readBurst } }
+      : {}),
+    ...(operateRequests !== undefined
+      ? {
+          operate: {
+            requests: operateRequests,
+            intervalMs,
+            burst: operateBurst,
+          },
+        }
+      : {}),
+    ...(maxIdentities !== undefined ? { maxIdentities } : {}),
+  };
+}
+
 async function serveCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -1320,6 +1363,7 @@ async function serveCommand(
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
+    rateLimit: rateLimitOptionsFromArgs(parsed),
     ...(apiKeysFile ? { apiKeys: new FileApiKeyStore(apiKeysFile) } : {}),
     ...(indexerStreams ? { indexerStreams } : {}),
     ...(indexerThresholds ? { indexerThresholds } : {}),
@@ -1477,6 +1521,7 @@ async function storeCommand(
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8788) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_STORE_TOKEN),
+    rateLimit: rateLimitOptionsFromArgs(parsed),
   });
   return await runUntilSignal(server, io, format);
 }

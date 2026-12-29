@@ -104,6 +104,37 @@ const inbox = (
   examples: [example],
 });
 
+const RATE_LIMIT: readonly CliFlag[] = [
+  flag("rate-limit-read", "Read requests allowed per interval", {
+    value: "n",
+  }),
+  flag(
+    "rate-limit-read-burst",
+    "Read burst capacity (default: --rate-limit-read)",
+    {
+      value: "n",
+    },
+  ),
+  flag("rate-limit-operate", "Operate requests allowed per interval", {
+    value: "n",
+  }),
+  flag(
+    "rate-limit-operate-burst",
+    "Operate burst capacity (default: --rate-limit-operate)",
+    {
+      value: "n",
+    },
+  ),
+  flag("rate-limit-interval", "Rate limit refill interval in ms", {
+    value: "ms",
+    default: 60_000,
+  }),
+  flag("rate-limit-max-identities", "Max tracked caller identities", {
+    value: "n",
+    default: 10_000,
+  }),
+];
+
 export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     name: "list",
@@ -308,6 +339,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         value: "seconds",
         default: 300,
       }),
+      ...RATE_LIMIT,
     ],
     examples: ["parabola serve --port 8787 --health-streams arc:burns"],
   },
@@ -322,6 +354,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       HOST,
       flag("port", "Bind port", { value: "n", default: 8788 }),
       optional("token", "value", "Bearer token, or set PARABOLA_STORE_TOKEN"),
+      ...RATE_LIMIT,
     ],
     examples: ["parabola store --port 8788"],
   },
