@@ -99,6 +99,7 @@ import type {
 } from "./indexer/status.js";
 import { createSettlementRuntime } from "./runtime.js";
 import { createStoreServer } from "./store-server.js";
+import { loadWatchSnapshot, runWatch } from "./watch.js";
 import type {
   ChainId,
   Network,
@@ -753,6 +754,41 @@ async function unquarantineCommand(
     }),
   );
   return CLI_EXIT_CODES.OK;
+}
+
+async function watchCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "watch");
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const runtime = createSettlementRuntime(store);
+
+  if (booleanFlag(parsed, "json")) {
+    const snapshot = await loadWatchSnapshot(store);
+    write(io, json(snapshot));
+    return CLI_EXIT_CODES.OK;
+  }
+
+  return (await runWatch({
+    loadSnapshot: () => loadWatchSnapshot(store),
+    intervalMs: integerFlag(parsed, "interval", 2_000),
+    allowReconcile: booleanFlag(parsed, "allow-reconcile"),
+    stdout: io.stdout,
+    onReconcile: async (record) => {
+      const outcome = await runtime.reconcile({
+        idempotencyKey: record.idempotencyKey,
+        evidence: {
+          burnTxHash: record.burnTxHash,
+          attestationHash: record.attestationHash,
+          mintTxHash: record.mintTxHash,
+        },
+      });
+      return `${outcome.record.idempotencyKey}: ${outcome.record.phase} (${outcome.changed ? "changed" : "unchanged"})`;
+    },
+  })) as CliExitCode;
 }
 
 async function reconcileCommand(
@@ -2030,6 +2066,8 @@ async function runCli(
         return await doctorCommand(parsed, io, format);
       case "list":
         return await listCommand(parsed, io, format);
+      case "watch":
+        return await watchCommand(parsed, io);
       case "report":
         return await reportCommand(parsed, io, format);
       case "stuck":
