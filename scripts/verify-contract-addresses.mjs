@@ -14,6 +14,10 @@ const STELLAR_RPC_URL = {
   testnet: "https://soroban-testnet.stellar.org",
   mainnet: "https://mainnet.sorobanrpc.com",
 };
+const SOLANA_RPC_URL = {
+  testnet: "https://api.devnet.solana.com",
+  mainnet: "https://api.mainnet-beta.solana.com",
+};
 
 const ARC_ADDRESSES = {
   testnet: {
@@ -40,6 +44,37 @@ const STELLAR_CONTRACTS = {
       "CAE2G5Z77UP7GYPYGFOWFGW7C7J6I4YP2AFGSADRKQY62SYUFLPNFTXL",
     cctpForwarder: "CBZL2IH7F6BIDAA3WBNXYKIXSATJGMSW7K5P5MJ6STX5RXN47TZJDF5T",
     usdc: "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
+  },
+};
+
+const SOLANA_ACCOUNTS = {
+  testnet: {
+    messageTransmitterV2: {
+      address: "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC",
+      executable: true,
+    },
+    tokenMessengerMinterV2: {
+      address: "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe",
+      executable: true,
+    },
+    usdc: {
+      address: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU",
+      executable: false,
+    },
+  },
+  mainnet: {
+    messageTransmitterV2: {
+      address: "CCTPV2Sm4AdWt5296sk4P66VBZ7bEhcARwFaaS9YPbeC",
+      executable: true,
+    },
+    tokenMessengerMinterV2: {
+      address: "CCTPV2vPZJS2u2BBsUoscuikbYjnpFmbFsvVuJdgUMQe",
+      executable: true,
+    },
+    usdc: {
+      address: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v",
+      executable: false,
+    },
   },
 };
 
@@ -99,6 +134,38 @@ async function checkStellarContract(network, label, contractId) {
   }
 }
 
+async function checkSolanaAccount(network, label, address, expectExecutable) {
+  let info;
+  try {
+    const res = await fetch(SOLANA_RPC_URL[network], {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "getAccountInfo",
+        params: [address, { encoding: "base64" }],
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(`HTTP ${res.status}`);
+    }
+    const body = await res.json();
+    info = body.result?.value;
+  } catch (error) {
+    console.log(
+      `FAIL solana:${network}:${label} ${address} -> RPC error: ${error?.message ?? error}`,
+    );
+    failures++;
+    return;
+  }
+  const ok = Boolean(info) && (!expectExecutable || info.executable === true);
+  console.log(
+    `${ok ? "OK  " : "FAIL"} solana:${network}:${label} ${address} -> ${ok ? (expectExecutable ? "executable program" : "account found") : "missing or not executable"}`,
+  );
+  if (!ok) failures++;
+}
+
 for (const network of ["testnet", "mainnet"]) {
   console.log(`Verifying Arc ${network} addresses...`);
   for (const [label, address] of Object.entries(ARC_ADDRESSES[network])) {
@@ -110,6 +177,11 @@ for (const network of ["testnet", "mainnet"]) {
     STELLAR_CONTRACTS[network],
   )) {
     await checkStellarContract(network, label, contractId);
+  }
+
+  console.log(`\nVerifying Solana ${network} accounts...`);
+  for (const [label, spec] of Object.entries(SOLANA_ACCOUNTS[network])) {
+    await checkSolanaAccount(network, label, spec.address, spec.executable);
   }
   console.log("");
 }
