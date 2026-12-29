@@ -164,10 +164,16 @@ describe("getAttestation", () => {
     );
   });
 
-  it("throws IrisRequestError on recorded 503 fixture", async () => {
-    scriptFetch([fixtureResponse(ERROR_503_FIXTURE)]);
+  it("throws IrisRequestError on recorded 503 fixture once the attempts run out", async () => {
+    const calls = scriptFetch([fixtureResponse(ERROR_503_FIXTURE)]);
 
-    await expect(getAttestation(POLL)).rejects.toBeInstanceOf(IrisRequestError);
+    await expect(
+      getAttestation({
+        ...POLL,
+        retry: { option: { baseDelayMs: 0, maxDelayMs: 0 } },
+      }),
+    ).rejects.toBeInstanceOf(IrisRequestError);
+    expect(calls.count).toBe(3);
   });
 });
 

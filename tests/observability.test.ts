@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  clearRegisteredLogSecrets,
   createOpenTelemetryMetrics,
   createPrometheusMetrics,
   DEFAULT_PROMETHEUS_HISTOGRAM_BUCKETS,
+  isKnownLogEvent,
   JsonLogger,
   MemoryLogger,
   MemoryMetrics,
@@ -12,11 +14,15 @@ import {
   type OtelMeter,
   type OtelMetricOptions,
   type OtelObservableCallback,
+  PARABOLA_LOG_EVENTS,
   PARABOLA_METRIC_DEFINITIONS,
   PROMETHEUS_CONTENT_TYPE,
   PrometheusMetrics,
   RECOMMENDED_HISTOGRAM_BOUNDARIES,
+  REDACTED_VALUE,
+  registerLogSecret,
   renderPrometheus,
+  transferTraceId,
 } from "../src/observability.js";
 
 describe("memory metrics", () => {
@@ -70,43 +76,127 @@ describe("memory metrics", () => {
 });
 
 describe("logging", () => {
-  it("writes one JSON object per event", () => {
+  it("writes one standardized JSON object per event", () => {
     const lines: string[] = [];
     const logger = new JsonLogger((line) => lines.push(line));
 
     logger.log({
+      time: "2026-01-01T00:00:00.000Z",
       level: "info",
+      component: "executor",
       event: "transfer.started",
-      timestamp: 1,
-      fields: { idempotencyKey: "order-1", amount: 10n },
+      message: "Transfer order-1 started",
+      transferKey: "order-1",
+      context: { idempotencyKey: "order-1", amount: 10n },
     });
 
     expect(lines).toHaveLength(1);
     expect(JSON.parse(lines[0] as string)).toEqual({
+      time: "2026-01-01T00:00:00.000Z",
       level: "info",
+      component: "executor",
       event: "transfer.started",
-      timestamp: 1,
-      fields: { idempotencyKey: "order-1", amount: "10" },
+      message: "Transfer order-1 started",
+      transferKey: "order-1",
+      traceId: transferTraceId("order-1"),
+      context: { idempotencyKey: "order-1", amount: "10" },
     });
   });
 
-  it("keeps structured records in memory", () => {
-    const logger = new MemoryLogger();
-    const fields = { task: "arc-burns" };
+  it("normalizes legacy timestamp and fields inputs for backwards compatibility", () => {
+    const lines: string[] = [];
+    const logger = new JsonLogger({ sink: (line) => lines.push(line) });
 
     logger.log({
-      level: "warn",
-      event: "indexer.task.failed",
-      timestamp: 1,
-      fields,
+      level: "info",
+      event: "transfer.started",
+      timestamp: 0,
+      fields: { amount: 10n },
     });
-    fields.task = "arc-mints";
+
+    expect(JSON.parse(lines[0] as string)).toEqual({
+      time: "1970-01-01T00:00:00.000Z",
+      level: "info",
+      component: "runtime",
+      event: "transfer.started",
+      message: "transfer.started",
+      context: { amount: "10" },
+    });
+  });
+
+  it("keeps structured records in memory and clones context defensively", () => {
+    const logger = new MemoryLogger();
+    const context = { task: "arc-burns" };
+
+    logger.log({
+      time: "2026-01-01T00:00:00.000Z",
+      level: "warn",
+      component: "worker",
+      event: "worker.task.failed",
+      message: "Task failed",
+      context,
+    });
+    context.task = "arc-mints";
 
     const snapshot = logger.snapshot();
-    expect(snapshot[0]?.fields).toEqual({ task: "arc-burns" });
+    expect(snapshot[0]?.context).toEqual({ task: "arc-burns" });
 
-    (snapshot[0]?.fields as Record<string, unknown>).task = "other";
-    expect(logger.snapshot()[0]?.fields).toEqual({ task: "arc-burns" });
+    (snapshot[0]?.context as Record<string, unknown>).task = "other";
+    expect(logger.snapshot()[0]?.context).toEqual({ task: "arc-burns" });
+
+    logger.reset();
+    expect(logger.snapshot()).toEqual([]);
+  });
+
+  it("redacts sensitive keys and registered secrets by default in JsonLogger", () => {
+    clearRegisteredLogSecrets();
+    const unregister = registerLogSecret("super-secret-api-token");
+    try {
+      const lines: string[] = [];
+      const logger = new JsonLogger((line) => lines.push(line), {
+        redactor: {
+          extraKeyPatterns: ["customHeader"],
+          extraValuePatterns: [/sk_live_[a-zA-Z0-9]+/],
+        },
+      });
+
+      logger.log({
+        level: "info",
+        component: "api",
+        event: "api.request.completed",
+        message: "Auth header super-secret-api-token and sk_live_abc123",
+        context: {
+          authorization: "Bearer xyz",
+          privateKey: "0xdeadbeef",
+          signature: "sig-123",
+          webhookSecret: "whsec_123",
+          customHeader: "sensitive-value",
+          nested: { token: "tok-1", safe: "ok" },
+        },
+      });
+
+      const parsed = JSON.parse(lines[0] as string);
+      expect(parsed.message).toBe(
+        `Auth header ${REDACTED_VALUE} and ${REDACTED_VALUE}`,
+      );
+      expect(parsed.context).toEqual({
+        authorization: REDACTED_VALUE,
+        privateKey: REDACTED_VALUE,
+        signature: REDACTED_VALUE,
+        webhookSecret: REDACTED_VALUE,
+        customHeader: REDACTED_VALUE,
+        nested: { token: REDACTED_VALUE, safe: "ok" },
+      });
+    } finally {
+      unregister();
+    }
+  });
+
+  it("validates documented event names against PARABOLA_LOG_EVENTS", () => {
+    expect(isKnownLogEvent("api.request.completed")).toBe(true);
+    expect(isKnownLogEvent("webhook.delivery.delivered")).toBe(true);
+    expect(isKnownLogEvent("unknown.event.name")).toBe(false);
+    expect(Object.keys(PARABOLA_LOG_EVENTS).length).toBeGreaterThan(0);
   });
 
   it("provides a no-op metrics implementation", () => {
@@ -344,6 +434,59 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
+    metrics.counter("parabola_transfers_total", 1, {
+      outcome: "success",
+      route: "arc->stellar",
+      network: "mainnet",
+      speed: "fast",
+    });
+    metrics.histogram("parabola_transfer_duration_seconds", 12.5, {
+      outcome: "success",
+      route: "arc->stellar",
+      network: "mainnet",
+      speed: "fast",
+    });
+    metrics.gauge("parabola_transfer_phase_age_seconds", 45, {
+      phase: "attesting",
+      route: "arc->stellar",
+      network: "mainnet",
+    });
+    metrics.histogram("parabola_attestation_wait_seconds", 8.2, {
+      route: "arc->stellar",
+      network: "mainnet",
+      speed: "fast",
+    });
+    metrics.counter("parabola_api_key_requests_total", 1, {
+      key_id: "0123456789abcdef",
+      route_group: "transfers",
+    });
+    metrics.counter("parabola_retry_attempts_total", 1, {
+      operation: "iris.fees",
+    });
+    metrics.counter("parabola_retry_failures_total", 1, {
+      operation: "iris.fees",
+      reason: "exhausted",
+    });
+    metrics.counter("parabola_policy_decisions_total", 1, {
+      policy: "treasury",
+      decision: "denied",
+      rule: "daily-cap",
+    });
+    metrics.counter("parabola_transfer_protocol_fees_total", 0.01, {
+      chain: "arc",
+    });
+    metrics.counter("parabola_transfer_network_fees_total", 0.002, {
+      chain: "stellar",
+      asset: "XLM",
+      step: "mint",
+    });
+    metrics.counter("parabola_transfer_stuck_total", 1, {
+      phase: "attesting",
+      reason: "no_lease_no_progress",
+    });
+    metrics.counter("parabola_transfer_quarantined_total", 1, {
+      phase: "recoverable",
+    });
     metrics.gauge("parabola_webhook_in_flight", 2);
     metrics.gauge("parabola_webhook_queue_depth", 5, {
       endpoint_id: "orders",
@@ -360,6 +503,10 @@ describe("OpenTelemetry metrics adapter", () => {
       check: "store",
       required: "true",
     });
+    metrics.counter("parabola_reconcile_stale_records_total", 1, {
+      status: "repaired",
+    });
+    metrics.histogram("parabola_reconcile_stale_sweep_duration_ms", 125);
 
     expect(fake.instruments).toHaveLength(
       Object.keys(PARABOLA_METRIC_DEFINITIONS).length,
@@ -387,7 +534,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(18);
+    expect(fake.counterAdds).toHaveLength(28);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
@@ -398,7 +545,7 @@ describe("OpenTelemetry metrics adapter", () => {
       value: 1,
       attributes: { method: "GET", route: "/transfers", status: "200" },
     });
-    expect(fake.histogramRecords).toHaveLength(7);
+    expect(fake.histogramRecords).toHaveLength(10);
     expect(fake.collectGauges()).toEqual([
       {
         name: "parabola_api_sse_connections_active",
@@ -444,6 +591,15 @@ describe("OpenTelemetry metrics adapter", () => {
         name: "parabola_indexer_cursor_age_seconds",
         value: 2,
         attributes: { chain: "arc", kind: "burns", network: "mainnet" },
+      },
+      {
+        name: "parabola_transfer_phase_age_seconds",
+        value: 45,
+        attributes: {
+          phase: "attesting",
+          route: "arc->stellar",
+          network: "mainnet",
+        },
       },
       {
         name: "parabola_webhook_in_flight",

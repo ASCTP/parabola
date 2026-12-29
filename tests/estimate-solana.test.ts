@@ -36,6 +36,7 @@ describe("Solana route fee estimation and fast-transfer capability table", () =>
       expect(quote.protocolFee).toBe("0.1");
       expect(fetchSpy).toHaveBeenCalledWith(
         expect.stringContaining(route.expectedUrlPart),
+        expect.objectContaining({ signal: expect.any(AbortSignal) }),
       );
       fetchSpy.mockRestore();
     }
