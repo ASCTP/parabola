@@ -305,7 +305,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         default: "poll",
       }),
       optional("arc-ws-url", "url", "WebSocket endpoint for Arc streaming"),
+      optional(
+        "arc-rpc-url",
+        "urls",
+        "Arc RPC URL or comma-separated list of URLs",
+      ),
       optional("stellar-start-ledger", "n", "First Stellar ledger to index"),
+      optional(
+        "stellar-rpc-url",
+        "urls",
+        "Stellar RPC URL or comma-separated list of URLs",
+      ),
       flag("arc-burns", "Disable Arc burn indexing", { negated: true }),
       flag("arc-mints", "Disable Arc mint indexing", { negated: true }),
       flag("stellar-burns", "Disable Stellar burn indexing", { negated: true }),
