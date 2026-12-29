@@ -1,0 +1,42 @@
+# Store server, API and one indexer worker over a shared volume, on testnet by
+# default. See docs/container.md.
+name: parabola
+
+x-parabola: &parabola
+  image: ${PARABOLA_IMAGE:-ghcr.io/asctp/parabola:latest}
+  build: .
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  tmpfs: [/tmp]
+  volumes: ["parabola-data:/data"]
+  restart: unless-stopped
+
+services:
+  store:
+    <<: *parabola
+    command: [store, --host, 0.0.0.0, --store-dir, /data/transfers, --cursor-dir, /data/cursors]
+    environment:
+      PARABOLA_STORE_TOKEN: ${PARABOLA_STORE_TOKEN:?set PARABOLA_STORE_TOKEN}
+    ports: ["127.0.0.1:8788:8788"]
+
+  api:
+    <<: *parabola
+    command: [serve, --host, 0.0.0.0, --store-dir, /data/transfers, --cursor-dir, /data/cursors]
+    environment:
+      PARABOLA_API_TOKEN: ${PARABOLA_API_TOKEN:?set PARABOLA_API_TOKEN}
+    ports: ["127.0.0.1:8787:8787"]
+
+  worker:
+    <<: *parabola
+    command:
+      - sync
+      - --watch
+      - --network=${PARABOLA_NETWORK:-testnet}
+      - --store-dir=/data/transfers
+      - --cursor-dir=/data/cursors
+      - --arc-start-block=${PARABOLA_ARC_START_BLOCK:?set PARABOLA_ARC_START_BLOCK}
+      - --stellar-start-ledger=${PARABOLA_STELLAR_START_LEDGER:?set PARABOLA_STELLAR_START_LEDGER}
+
+volumes:
+  parabola-data:
