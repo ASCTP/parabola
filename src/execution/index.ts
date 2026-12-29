@@ -17,6 +17,7 @@ export {
 export {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
+  PolicyDeniedError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,
@@ -34,6 +35,49 @@ export {
   type FileTransferStoreOptions,
 } from "./file-store.js";
 export { MemoryTransferStore } from "./memory-store.js";
+export {
+  ApprovalError,
+  type ApprovalDecisionInput,
+  type ApprovalErrorReason,
+  type ApprovalRequirement,
+  approveTransfer,
+  expireApprovals,
+  listPendingApprovals,
+  rejectTransfer,
+  type TransferApproval,
+  type TransferApprovalState,
+  TransferAwaitingApprovalError,
+} from "./approvals.js";
+export {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  SETTLEMENT_REPORT_CSV_COLUMNS,
+  type SettlementDurationSummary,
+  type SettlementInFlightTransfer,
+  type SettlementReport,
+  type SettlementReportGroup,
+  type SettlementReportOptions,
+  type SettlementReportPeriod,
+  type SettlementReportSpeed,
+  type SettlementRouteSummary,
+  settlementReportPeriod,
+} from "./report.js";
+export {
+  evaluateTransferPolicy,
+  InvalidTransferPolicyError,
+  loadTransferPolicyFile,
+  parseTransferPolicy,
+  POLICY_COUNTED_PHASES,
+  type PolicyTransfer,
+  type RollingLimitRule,
+  storeUsage,
+  type TransferPolicy,
+  type TransferPolicyContext,
+  type TransferPolicyDecision,
+  type TransferPolicyRule,
+  type TransferPolicyRuleType,
+  type TransferPolicyWindow,
+} from "./policy.js";
 export {
   RemoteTransferStore,
   type RemoteTransferStoreOptions,
@@ -53,6 +97,45 @@ export {
   type ReconcileTransferOutcome,
   type TransferEvidence,
 } from "./reconciler.js";
+export {
+  TRANSFER_SLO_OUTCOMES,
+  recordAttestationWaitMetrics,
+  recordTransferOutcomeMetrics,
+  recordTransferPhaseAges,
+  routeLabelFor,
+  type TransferRouteLabel,
+  type TransferSloOutcome,
+} from "./slo-metrics.js";
+export {
+  DEFAULT_STALE_AFTER_MS,
+  DEFAULT_STALE_CONCURRENCY,
+  DEFAULT_STALE_PHASES,
+  DEFAULT_STALE_RATE_LIMIT_PER_SEC,
+  reconcileStale,
+  type ReconcileStaleOptions,
+  type StaleReconcileOutcomeStatus,
+  type StaleReconcileProgress,
+  type StaleReconcileRecordResult,
+  type StaleReconcileSummary,
+} from "./stale-reconciler.js";
+export {
+  DEFAULT_MAX_PHASE_ATTEMPTS,
+  DEFAULT_STUCK_THRESHOLDS,
+  applyPhaseFailure,
+  findStuckTransfers,
+  recordPhaseFailure,
+  resolveStuckThresholds,
+  unquarantineTransfer,
+  type FindStuckTransfersOptions,
+  type RecordPhaseFailureOptions,
+  type RecordPhaseFailureOutcome,
+  type StuckPhase,
+  type StuckReason,
+  type StuckThresholds,
+  type StuckTransfer,
+  type UnquarantineTransferOptions,
+  type UnquarantineTransferOutcome,
+} from "./stuck.js";
 export {
   DEFAULT_TRANSFER_PAGE_LIMIT,
   MAX_TRANSFER_PAGE_LIMIT,
