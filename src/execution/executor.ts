@@ -54,6 +54,11 @@ import {
   withPolicyLock,
 } from "./policy.js";
 import { resultFromRecord } from "./record.js";
+import {
+  recordAttestationWaitMetrics,
+  recordTransferOutcomeMetrics,
+  routeLabelFor,
+} from "./slo-metrics.js";
 import { applyPhaseFailure, emitQuarantineTransition } from "./stuck.js";
 import { appendTimelineEntry, appendTransitionEntry } from "./timeline.js";
 
@@ -240,13 +245,43 @@ function progressWriter(
   record: TransferRecord,
   owner: string,
   leaseMs: number,
+  metrics?: SettlementMetrics,
+  speed?: TransferParams["speed"],
 ): NonNullable<TransferRunOptions["onProgress"]> {
+  let attestationStartedAt: number | undefined;
+  let attestationRecorded = false;
+
   return async (progress) => {
     const renewed = await store.renew(record.idempotencyKey, owner, leaseMs);
     if (!renewed) {
       throw new TransferLeaseLostError(record.idempotencyKey);
     }
+    const now = Date.now();
+    if (progress.phase === "attesting" && attestationStartedAt === undefined) {
+      attestationStartedAt = now;
+    } else if (
+      progress.phase === "attested" &&
+      !attestationRecorded &&
+      attestationStartedAt !== undefined &&
+      speed !== undefined
+    ) {
+      attestationRecorded = true;
+      recordAttestationWaitMetrics(metrics, {
+        from: record.from,
+        to: record.to,
+        network: record.network,
+        speed,
+        waitMs: now - attestationStartedAt,
+      });
+    }
     applyProgress(record, progress);
+    if (metrics && record.phase !== "minted" && record.phase !== "failed") {
+      metrics.gauge("parabola_transfer_phase_age_seconds", 0, {
+        phase: record.phase,
+        route: routeLabelFor(record.from, record.to),
+        network: record.network,
+      });
+    }
     try {
       await store.put(record);
     } catch (err) {
@@ -409,7 +444,14 @@ async function resumeTransfer(
       let completed: Awaited<ReturnType<typeof kernel.completeMint>>;
       try {
         completed = await kernel.completeMint(resumeParams, {
-          onProgress: progressWriter(store, record, owner, leaseMs),
+          onProgress: progressWriter(
+            store,
+            record,
+            owner,
+            leaseMs,
+            options.metrics,
+            params.speed,
+          ),
           traceContext: spanContext,
           idempotencyKey: record.idempotencyKey,
           metrics: options.metrics,
@@ -441,6 +483,14 @@ async function resumeTransfer(
           note: message,
         });
         await persistFailure(store, record);
+        recordTransferOutcomeMetrics(options.metrics, {
+          outcome: "recoverable",
+          from: record.from,
+          to: record.to,
+          network: record.network,
+          speed: params.speed,
+          durationMs: Date.now() - record.createdAt,
+        });
         if (transitionedToQuarantined) {
           await emitQuarantineTransition(
             record,
@@ -500,6 +550,15 @@ async function resumeTransfer(
         );
       }
 
+      recordTransferOutcomeMetrics(options.metrics, {
+        outcome: "recovered",
+        from: record.from,
+        to: record.to,
+        network: record.network,
+        speed: params.speed,
+        durationMs: result.durationMs,
+      });
+
       return { record, result };
     },
   );
@@ -548,7 +607,14 @@ async function burnTransfer(
   let result: TransferResult;
   try {
     result = await kernel.transfer(params, {
-      onProgress: progressWriter(store, record, owner, leaseMs),
+      onProgress: progressWriter(
+        store,
+        record,
+        owner,
+        leaseMs,
+        options.metrics,
+        params.speed,
+      ),
       traceContext,
       idempotencyKey: record.idempotencyKey,
       metrics: options.metrics,
@@ -601,6 +667,14 @@ async function burnTransfer(
     });
     span.setAttribute("parabola.phase", record.phase);
     await persistFailure(store, record);
+    recordTransferOutcomeMetrics(options.metrics, {
+      outcome: failurePhase === "recoverable" ? "recoverable" : "failed",
+      from: record.from,
+      to: record.to,
+      network: record.network,
+      speed: params.speed,
+      durationMs: Date.now() - record.createdAt,
+    });
     if (transitionedToQuarantined) {
       await emitQuarantineTransition(
         record,
@@ -656,6 +730,21 @@ async function burnTransfer(
       { cause: err },
     );
   }
+
+  const outcome =
+    params.speed === "fast" && result.transferMode === "standard"
+      ? "fallback_standard"
+      : result.status === "success"
+        ? "success"
+        : "pending";
+  recordTransferOutcomeMetrics(options.metrics, {
+    outcome,
+    from: record.from,
+    to: record.to,
+    network: record.network,
+    speed: params.speed,
+    durationMs: result.durationMs,
+  });
 
   return { record, result };
 }
