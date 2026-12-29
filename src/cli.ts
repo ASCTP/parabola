@@ -1,4 +1,9 @@
 import {
+  createDirectoryArchiveSink,
+  importArchivedTransfers,
+  pruneTransfers,
+} from "./execution/prune.js";
+import {
   createApiOpenApiDocument,
   createApiServer,
   createStoreOpenApiDocument,
@@ -1426,6 +1431,60 @@ async function serveCommand(
   return await runUntilSignal(api, io, format);
 }
 
+async function storePruneCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "store prune");
+  const olderThanDays = integerFlag(parsed, "older-than");
+  if (olderThanDays === undefined) {
+    throw new CliUsageError("Missing required option --older-than", {
+      option: "older-than",
+    });
+  }
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const archiveDir = stringFlag(parsed, "archive-dir");
+  const dryRun = !booleanFlag(parsed, "yes");
+
+  const summary = await pruneTransfers(store, {
+    olderThanDays,
+    archive: archiveDir ? createDirectoryArchiveSink(archiveDir) : undefined,
+    dryRun,
+  });
+
+  const rendered = formatOutput(
+    format,
+    summary,
+    () =>
+      `${summary.dryRun ? "[dry-run] " : ""}scanned: ${summary.scanned}, eligible: ${summary.eligible}, archived: ${summary.archived}, deleted: ${summary.deleted}, skipped (non-terminal: ${summary.skippedNonTerminal}, too-new: ${summary.skippedTooNew}, leased: ${summary.skippedLeased})`,
+  );
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
+}
+
+async function storeImportCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "store import");
+  const from = requiredStringFlag(parsed, "from");
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const summary = await importArchivedTransfers(store, from);
+  const rendered = formatOutput(
+    format,
+    summary,
+    () => `imported: ${summary.imported}, skipped: ${summary.skipped}`,
+  );
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
+}
+
 async function webhooksCommand(
   subcommand: string | undefined,
   parsed: ParsedArgs,
@@ -1990,6 +2049,20 @@ async function runCli(
       }
       format = outputFormatFlag(parsed);
       return await storeMigrateCommand(parsed, io, format);
+    }
+    if (command === "store" && parsed.positionals[0] === "prune") {
+      if (parsed.positionals.length > 1) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+      }
+      format = outputFormatFlag(parsed);
+      return await storePruneCommand(parsed, io, format);
+    }
+    if (command === "store" && parsed.positionals[0] === "import") {
+      if (parsed.positionals.length > 1) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+      }
+      format = outputFormatFlag(parsed);
+      return await storeImportCommand(parsed, io, format);
     }
     if (command === "webhooks") {
       const [subcommand, ...extra] = parsed.positionals;
