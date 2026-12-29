@@ -852,6 +852,13 @@ export const PARABOLA_LOG_EVENTS = {
     level: "warn",
     description: "An indexer cursor was rewound after detecting a chain reorg.",
   },
+  "transfers.pruned": {
+    event: "transfers.pruned",
+    component: "executor",
+    level: "info",
+    description:
+      "A retention pass archived or pruned terminal transfer records.",
+  },
 } as const satisfies Record<string, LogEventDefinition>;
 
 export type SettlementLogEventName = keyof typeof PARABOLA_LOG_EVENTS;
