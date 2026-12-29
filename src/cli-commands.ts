@@ -153,12 +153,36 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     flags: [
       ...STORE,
       ...CLI_OUTPUT_FLAGS,
-      required("key", "idempotencyKey", "Transfer to reconcile"),
+      optional(
+        "key",
+        "idempotencyKey",
+        "Transfer to reconcile (required unless --stale is set)",
+      ),
       hash("burn-tx", "Burn transaction hash"),
       hash("attestation", "Attestation hash"),
       hash("mint-tx", "Mint transaction hash"),
+      flag("stale", "Sweep stale non-terminal records in bulk"),
+      optional(
+        "stale-after",
+        "ms",
+        "Minimum age before a record is stale (default: 300000)",
+      ),
+      optional(
+        "concurrency",
+        "n",
+        "Max concurrent reconciliations for --stale (default: 4)",
+      ),
+      optional(
+        "rate-limit",
+        "n",
+        "Max reconciliations per second for --stale (default: 10)",
+      ),
+      optional("limit", "n", "Maximum candidate records to sweep with --stale"),
     ],
-    examples: ["parabola reconcile --key order-123 --mint-tx 0xabc"],
+    examples: [
+      "parabola reconcile --key order-123 --mint-tx 0xabc",
+      "parabola reconcile --stale --stale-after 600000 --concurrency 8",
+    ],
   },
   {
     name: "resolve",
