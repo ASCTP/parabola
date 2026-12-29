@@ -261,6 +261,7 @@ describe("Solana burn resolution and attestation lookup", () => {
       expect.stringContaining(
         `/messages/5?transactionHash=${SAMPLE_SOLANA_SIG}`,
       ),
+      expect.anything(),
     );
 
     fetchSpy.mockResolvedValueOnce(
