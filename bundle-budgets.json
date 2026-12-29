@@ -4,6 +4,7 @@
   "indexer": 409600,
   "runtime": 819200,
   "api": 512000,
+  "api-client": 16384,
   "observability": 204800,
   "otel": 16384,
   "conformance": 307200,
