@@ -35,7 +35,7 @@ function getServer(
 }
 
 function readAccount(
-  server: rpc.Server,
+  server: rpc.Server | PooledStellarReader,
   address: string,
   retry?: RetryContext,
 ) {
@@ -47,7 +47,7 @@ function readAccount(
 }
 
 function simulate(
-  server: rpc.Server,
+  server: rpc.Server | PooledStellarReader,
   tx: Parameters<rpc.Server["simulateTransaction"]>[0],
   retry?: RetryContext,
 ) {
