@@ -3,6 +3,11 @@ import type { TransferPhase } from "../kernel/state.js";
 import type { SettlementMetrics } from "../observability.js";
 import type { TransferRecord, TransferStore } from "./contracts.js";
 import { TransferConflictError } from "./errors.js";
+import {
+  MAX_TRANSFER_PAGE_LIMIT,
+  queryTransferStore,
+  type TransferPage,
+} from "./query.js";
 import { reconcileTransfer, type TransferEvidence } from "./reconciler.js";
 
 export const DEFAULT_STALE_PHASES: readonly TransferPhase[] = [
@@ -20,16 +25,6 @@ export const DEFAULT_STALE_AFTER_MS = 5 * 60_000;
 export const DEFAULT_STALE_CONCURRENCY = 4;
 export const DEFAULT_STALE_RATE_LIMIT_PER_SEC = 10;
 const DEFAULT_SWEEP_LEASE_MS = 60_000;
-
-export interface TransferQueryFilter {
-  phases?: readonly TransferPhase[];
-  updatedBefore?: number;
-  limit?: number;
-}
-
-export interface QueryableTransferStore extends TransferStore {
-  query?(filter: TransferQueryFilter): Promise<TransferRecord[]>;
-}
 
 export type StaleReconcileOutcomeStatus =
   | "repaired"
@@ -132,29 +127,36 @@ function createSharedRateLimiter(
 }
 
 async function queryCandidates(
-  store: QueryableTransferStore,
-  filter: TransferQueryFilter,
+  store: TransferStore,
+  phases: readonly TransferPhase[],
+  updatedBefore: number,
+  limit: number | undefined,
 ): Promise<TransferRecord[]> {
-  if (typeof store.query === "function") {
-    return await store.query(filter);
+  const candidates: TransferRecord[] = [];
+  // An empty phase filter matches every record in a transfer query.
+  if (phases.length === 0 || limit === 0) {
+    return candidates;
   }
-  const phaseSet = filter.phases ? new Set(filter.phases) : undefined;
-  const all = await store.list();
-  const filtered = all.filter((record) => {
-    if (phaseSet && !phaseSet.has(record.phase)) {
-      return false;
+  let cursor: string | undefined;
+  do {
+    const page: TransferPage = await queryTransferStore(
+      store,
+      { phase: phases },
+      { limit: MAX_TRANSFER_PAGE_LIMIT, cursor },
+    );
+    for (const record of page.transfers) {
+      // Transfer queries cannot filter on updatedAt, so apply the cutoff here.
+      if (record.updatedAt > updatedBefore) {
+        continue;
+      }
+      candidates.push(record);
+      if (candidates.length === limit) {
+        return candidates;
+      }
     }
-    if (
-      filter.updatedBefore !== undefined &&
-      record.updatedAt > filter.updatedBefore
-    ) {
-      return false;
-    }
-    return true;
-  });
-  return filter.limit !== undefined
-    ? filtered.slice(0, filter.limit)
-    : filtered;
+    cursor = page.nextCursor;
+  } while (cursor !== undefined);
+  return candidates;
 }
 
 function hasUsableEvidence(
@@ -167,7 +169,7 @@ function hasUsableEvidence(
 }
 
 export async function reconcileStale(
-  store: QueryableTransferStore,
+  store: TransferStore,
   options: ReconcileStaleOptions = {},
 ): Promise<StaleReconcileSummary> {
   const concurrency = options.concurrency ?? DEFAULT_STALE_CONCURRENCY;
@@ -200,11 +202,12 @@ export async function reconcileStale(
   const ownerPrefix = options.owner ?? `stale-sweeper-${randomUUID()}`;
   const sleep = options.sleep ?? defaultSleep;
 
-  const candidates = await queryCandidates(store, {
+  const candidates = await queryCandidates(
+    store,
     phases,
-    updatedBefore: now - staleAfterMs,
-    limit: options.limit,
-  });
+    now - staleAfterMs,
+    options.limit,
+  );
 
   const acquireSlot = createSharedRateLimiter(rateLimitPerSecond, clock, sleep);
 

@@ -1,10 +1,10 @@
 import {
   reconcileStale,
-  type QueryableTransferStore,
   type ReconcileStaleOptions,
   type StaleReconcileSummary,
 } from "./execution/stale-reconciler.js";
 import { arcConfig } from "./constants.js";
+import type { TransferStore } from "./execution/contracts.js";
 import {
   reportUnexpectedError,
   type ErrorReporter,
@@ -38,7 +38,7 @@ export type IndexerTaskName =
 
 export interface StaleReconcileWorkerOptions
   extends Omit<ReconcileStaleOptions, "metrics" | "signal"> {
-  store: QueryableTransferStore;
+  store: TransferStore;
   /** Minimum interval in ms between stale-reconcile sweeps (defaults to every worker cycle). */
   intervalMs?: number;
 }

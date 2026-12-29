@@ -5,11 +5,15 @@ import { describe, expect, it, vi } from "vitest";
 import { main as runCli } from "../../src/cli.js";
 import {
   FileTransferStore,
+  MAX_TRANSFER_PAGE_LIMIT,
   MemoryTransferStore,
   reconcileStale,
-  type QueryableTransferStore,
   type StaleReconcileProgress,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
   type TransferRecord,
+  type TransferStore,
 } from "../../src/execution/index.js";
 import { MemoryIndexerCursorStore } from "../../src/indexer/cursor.js";
 import { MemoryMetrics } from "../../src/observability.js";
@@ -37,13 +41,32 @@ function makeRecord(overrides: Partial<TransferRecord> = {}): TransferRecord {
 describe("reconcileStale bulk sweeper", () => {
   it("uses store.query when available and returns a stable summary", async () => {
     const base = new MemoryTransferStore();
-    const querySpy = vi.fn(async () => [
-      makeRecord({ idempotencyKey: "k1", phase: "burning", updatedAt: 1_000 }),
-    ]);
+    const querySpy = vi.fn(
+      async (
+        _filter?: TransferQuery,
+        page?: TransferPageOptions,
+      ): Promise<TransferPage> =>
+        page?.cursor === undefined
+          ? {
+              transfers: [
+                makeRecord({ idempotencyKey: "fresh", updatedAt: 940_001 }),
+              ],
+              nextCursor: "page-2",
+            }
+          : {
+              transfers: [
+                makeRecord({
+                  idempotencyKey: "k1",
+                  phase: "burning",
+                  updatedAt: 1_000,
+                }),
+              ],
+            },
+    );
     await base.put(
       makeRecord({ idempotencyKey: "k1", phase: "burning", updatedAt: 1_000 }),
     );
-    const store: QueryableTransferStore = Object.assign(base, {
+    const store: TransferStore = Object.assign(base, {
       query: querySpy,
     });
 
@@ -57,11 +80,16 @@ describe("reconcileStale bulk sweeper", () => {
       }),
     });
 
-    expect(querySpy).toHaveBeenCalledWith({
-      phases: expect.any(Array),
-      updatedBefore: 940_000,
-      limit: undefined,
-    });
+    expect(querySpy.mock.calls).toEqual([
+      [
+        { phase: expect.any(Array) },
+        { limit: MAX_TRANSFER_PAGE_LIMIT, cursor: undefined },
+      ],
+      [
+        { phase: expect.any(Array) },
+        { limit: MAX_TRANSFER_PAGE_LIMIT, cursor: "page-2" },
+      ],
+    ]);
     expect(summary).toMatchObject({
       scanned: 1,
       repaired: 1,

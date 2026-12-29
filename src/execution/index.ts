@@ -98,13 +98,11 @@ export {
   DEFAULT_STALE_PHASES,
   DEFAULT_STALE_RATE_LIMIT_PER_SEC,
   reconcileStale,
-  type QueryableTransferStore,
   type ReconcileStaleOptions,
   type StaleReconcileOutcomeStatus,
   type StaleReconcileProgress,
   type StaleReconcileRecordResult,
   type StaleReconcileSummary,
-  type TransferQueryFilter,
 } from "./stale-reconciler.js";
 export {
   DEFAULT_MAX_PHASE_ATTEMPTS,

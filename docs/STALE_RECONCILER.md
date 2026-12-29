@@ -36,7 +36,7 @@ export interface StaleReconcileSummary {
 | `onProgress` | — | Callback invoked after each record completes |
 | `metrics` | — | Records `parabola_reconcile_stale_records_total` and `parabola_reconcile_stale_sweep_duration_ms` |
 
-When the store implements an optional `query(filter)` method (`QueryableTransferStore`), `reconcileStale()` delegates candidate lookup to `store.query()`; otherwise it falls back to `store.list()`.
+`reconcileStale()` reads candidates page by page through `queryTransferStore()`, which calls `store.query()` when the store implements it and falls back to `store.list()` otherwise. Candidates are ordered by `(createdAt, idempotencyKey)`.
 
 ## Worker Task Integration
 
@@ -67,3 +67,5 @@ parabola reconcile --stale \
   --rate-limit 10 \
   --json
 ```
+
+If Parabola is useful to you, consider starring [ASCTP/parabola](https://github.com/ASCTP/parabola).
