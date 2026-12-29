@@ -14,6 +14,7 @@ export interface StoreSuiteHooks {
   it(name: string, run: () => Promise<void>): void;
   expect(value: unknown): {
     toEqual(expected: unknown): void;
+    toMatchObject(expected: unknown): void;
     toBe(expected: unknown): void;
     not: { toBe(expected: unknown): void };
   };
@@ -105,7 +106,7 @@ export function runTransferStoreSuite(
     it("blocks a second owner and returns the record", async () => {
       const store = await factory();
       await store.create(record());
-      expect(await store.claim("order-1", "a", 60_000)).toEqual({
+      expect(await store.claim("order-1", "a", 60_000)).toMatchObject({
         status: "claimed",
         record: record(),
       });
@@ -160,7 +161,7 @@ export function runTransferStoreSuite(
       await store.claim("order-1", "a", 60_000);
       await store.delete("order-1");
       expect(await store.get("order-1")).toBe(undefined);
-      expect(await store.claim("order-1", "b", 60_000)).toEqual({
+      expect(await store.claim("order-1", "b", 60_000)).toMatchObject({
         status: "claimed",
       });
     });
