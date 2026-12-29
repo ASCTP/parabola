@@ -32,6 +32,14 @@ import {
   UnsupportedSchemaVersionError,
 } from "./execution/schema-version.js";
 import {
+  applyServerHardening,
+  assertDecodablePath,
+  enforceRequestGuards,
+  type HttpServerLimits,
+  normalizeRequestPath,
+  resolveHttpLimits,
+} from "./http-hardening.js";
+import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   readJson,
@@ -98,6 +106,8 @@ export interface StoreServerOptions {
   auth?: AuthOptions;
   maxBodyBytes?: number;
   rateLimit?: RateLimitOptions;
+  /** Request, header, timeout and connection limits applied before routing. */
+  limits?: HttpServerLimits;
   eventKeepaliveMs?: number;
   metrics?: SettlementMetrics;
   /** When true, `GET /metrics` bypasses bearer token authentication for scrapers. Defaults to false. */
@@ -723,7 +733,12 @@ async function handle(
   readiness: ReadinessProbeRunner,
   authGuard: BearerAuthGuard | undefined,
   rateLimiter: RateLimiter | undefined,
+  limits: Required<HttpServerLimits>,
 ): Promise<void> {
+  if (!enforceRequestGuards(request, response, limits)) {
+    return;
+  }
+  const rawPath = normalizeRequestPath(request.url);
   const url = requestUrl(request);
   const method = request.method ?? "GET";
   const matched = matchRouteTable(STORE_ROUTE_TABLE, url.pathname, method);
@@ -743,6 +758,7 @@ async function handle(
     if (matched.route.authenticated && !(await authorizeAndLimitStore(base))) {
       return;
     }
+    assertDecodablePath(rawPath);
     await STORE_HANDLERS[matched.route.operation.operationId]({
       ...base,
       params: decodeRouteParams(matched.params),
@@ -753,6 +769,7 @@ async function handle(
     if (matched.authenticated && !(await authorizeAndLimitStore(base))) {
       return;
     }
+    assertDecodablePath(rawPath);
     if (matched.metricRoute === "/cursors/:stream" && !options.cursorStore) {
       sendJson(response, 501, { error: "Cursor store is not configured" });
       return;
@@ -763,6 +780,7 @@ async function handle(
   if (!(await authorizeAndLimitStore(base))) {
     return;
   }
+  assertDecodablePath(rawPath);
   sendJson(response, 404, { error: "Not found" });
 }
 
@@ -778,6 +796,7 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
       : undefined;
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const limits = resolveHttpLimits(options.limits);
   const eventKeepaliveMs =
     options.eventKeepaliveMs ?? DEFAULT_EVENT_KEEPALIVE_MS;
   if (!Number.isInteger(eventKeepaliveMs) || eventKeepaliveMs <= 0) {
@@ -797,93 +816,98 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
     metrics: options.metrics,
   });
 
-  const server = createServer((request, response) => {
-    const startedAt = Date.now();
-    const method = request.method ?? "GET";
-    const route = metricRouteFor(STORE_ROUTE_TABLE, requestPath(request));
-    const transferKey = transferKeyFromPath(requestPath(request));
-    const traceId = headerTraceId(request);
+  const server = createServer(
+    { maxHeaderSize: limits.maxHeaderSize },
+    (request, response) => {
+      const startedAt = Date.now();
+      const method = request.method ?? "GET";
+      const route = metricRouteFor(STORE_ROUTE_TABLE, requestPath(request));
+      const transferKey = transferKeyFromPath(requestPath(request));
+      const traceId = headerTraceId(request);
 
-    const observe = (error?: unknown) => {
-      const status = response.statusCode;
-      const durationMs = Date.now() - startedAt;
-      options.metrics?.counter("parabola_store_requests_total", 1, {
-        method,
-        route,
-        status: String(status),
-      });
-      options.metrics?.histogram(
-        "parabola_store_request_duration_ms",
-        durationMs,
-        {
+      const observe = (error?: unknown) => {
+        const status = response.statusCode;
+        const durationMs = Date.now() - startedAt;
+        options.metrics?.counter("parabola_store_requests_total", 1, {
           method,
           route,
           status: String(status),
-        },
-      );
-      if (error !== undefined) {
-        options.logger?.log({
-          time: new Date().toISOString(),
-          level: status >= 500 ? "error" : "warn",
-          component: "store-server",
-          event: "store.request.failed",
-          message: `${method} ${route} failed with ${status}`,
-          transferKey,
-          traceId,
-          context: {
+        });
+        options.metrics?.histogram(
+          "parabola_store_request_duration_ms",
+          durationMs,
+          {
             method,
             route,
-            status,
-            durationMs,
-            error: error instanceof Error ? error.message : String(error),
+            status: String(status),
           },
-        });
-      } else {
-        options.logger?.log({
-          time: new Date().toISOString(),
-          level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
-          component: "store-server",
-          event: "store.request.completed",
-          message: `${method} ${route} ${status}`,
-          transferKey,
-          traceId,
-          context: {
-            method,
-            route,
-            status,
-            durationMs,
-          },
-        });
-      }
-      options.onRequest?.({ method, route, status, durationMs });
-    };
+        );
+        if (error !== undefined) {
+          options.logger?.log({
+            time: new Date().toISOString(),
+            level: status >= 500 ? "error" : "warn",
+            component: "store-server",
+            event: "store.request.failed",
+            message: `${method} ${route} failed with ${status}`,
+            transferKey,
+            traceId,
+            context: {
+              method,
+              route,
+              status,
+              durationMs,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          });
+        } else {
+          options.logger?.log({
+            time: new Date().toISOString(),
+            level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+            component: "store-server",
+            event: "store.request.completed",
+            message: `${method} ${route} ${status}`,
+            transferKey,
+            traceId,
+            context: {
+              method,
+              route,
+              status,
+              durationMs,
+            },
+          });
+        }
+        options.onRequest?.({ method, route, status, durationMs });
+      };
 
-    void handle(
-      request,
-      response,
-      options,
-      broadcaster,
-      readiness,
-      authGuard,
-      rateLimiter,
-    ).then(observe, (error) => {
-      reportUnexpectedError(options.errorReporter, error, {
-        component: "store-server",
-        phase: route,
-        traceId,
-        extra: { method, route },
-      });
-      if (response.headersSent) {
-        response.destroy();
+      void handle(
+        request,
+        response,
+        options,
+        broadcaster,
+        readiness,
+        authGuard,
+        rateLimiter,
+        limits,
+      ).then(observe, (error) => {
+        reportUnexpectedError(options.errorReporter, error, {
+          component: "store-server",
+          phase: route,
+          traceId,
+          extra: { method, route },
+        });
+        if (response.headersSent) {
+          response.destroy();
+          observe(error);
+          return;
+        }
+        sendJson(response, statusFor(error), {
+          error: messageFor(error),
+        });
         observe(error);
-        return;
-      }
-      sendJson(response, statusFor(error), {
-        error: messageFor(error),
       });
-      observe(error);
-    });
-  });
+    },
+  );
+  applyServerHardening(server, limits);
 
   return {
     server,
