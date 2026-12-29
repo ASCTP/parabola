@@ -20,6 +20,7 @@ import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
+  StaleLeaseError,
   TransferConflictError,
   TransferLeaseLostError,
   TransferNotFoundError,
@@ -507,6 +508,7 @@ export const STORE_HANDLERS: Readonly<
     params,
     maxBodyBytes,
     broadcaster,
+    url,
   }) {
     const idempotencyKey = params.idempotencyKey as string;
     const record = parseValidatedTransferRecord(
@@ -518,13 +520,42 @@ export const STORE_HANDLERS: Readonly<
         "idempotencyKey must match the request path",
       );
     }
+    const rawToken = url.searchParams.get("fencingToken");
+    let fencingToken: number | undefined;
+    if (rawToken !== null) {
+      const parsed = Number(rawToken);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new HttpRequestError(
+          400,
+          "fencingToken must be a non-negative integer",
+        );
+      }
+      fencingToken = parsed;
+    }
     const previous =
       broadcaster &&
       !broadcaster.hasNativeSubscribe &&
       broadcaster.activeCount() > 0
         ? await options.transferStore.get(idempotencyKey)
         : undefined;
-    await options.transferStore.put(record);
+    try {
+      await options.transferStore.put(
+        record,
+        fencingToken !== undefined ? { fencingToken } : undefined,
+      );
+    } catch (err) {
+      if (err instanceof StaleLeaseError) {
+        sendJson(response, 409, {
+          error: err.message,
+          code: "STALE_LEASE",
+          idempotencyKey: err.idempotencyKey,
+          providedToken: err.providedToken,
+          currentToken: err.currentToken,
+        });
+        return;
+      }
+      throw err;
+    }
     broadcaster?.notifyFallback({
       record,
       previousPhase: previous?.phase,
