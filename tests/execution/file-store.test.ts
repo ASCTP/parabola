@@ -8,6 +8,8 @@ import type {
   TransferRecordChange,
 } from "../../src/execution/contracts.js";
 import { FileTransferStore } from "../../src/execution/file-store.js";
+import { runTransferStoreSuite } from "../../src/conformance/stores.js";
+import { transferHooks } from "../stores/hooks.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
 
@@ -369,3 +371,9 @@ describe("file transfer store", () => {
     await expect(store.list()).resolves.toHaveLength(3);
   });
 });
+
+runTransferStoreSuite(
+  "FileTransferStore",
+  () => new FileTransferStore(directory),
+  transferHooks,
+);
