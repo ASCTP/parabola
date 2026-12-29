@@ -91,14 +91,14 @@ describe("createApiClient against a real createApiServer", () => {
       cursorStore,
       runtime,
       port: 0,
-      token: "secret-token",
+      token: "api-client-test-token-0123456789abcdef",
     });
     const address = await api.listen();
 
     try {
       const client = createApiClient({
         baseUrl: address.url,
-        token: async () => "secret-token",
+        token: async () => "api-client-test-token-0123456789abcdef",
       });
 
       expect(await client.health()).toEqual({ status: "ok" });

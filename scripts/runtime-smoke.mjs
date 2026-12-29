@@ -20,6 +20,7 @@ export const REQUIRED_ENTRY_POINTS = [
   "@asctp/parabola/webhooks",
   "@asctp/parabola/postgres",
   "@asctp/parabola/redis",
+  "@asctp/parabola/api-client",
 ];
 
 function detectRuntime() {
@@ -50,6 +51,7 @@ export async function runRuntimeSmoke() {
     webhooks,
     postgres,
     redis,
+    apiClient,
   ] = await Promise.all(
     REQUIRED_ENTRY_POINTS.map((specifier) => import(specifier)),
   );
@@ -72,6 +74,11 @@ export async function runRuntimeSmoke() {
     "runtime.createSettlementRuntime",
   );
   assert.equal(typeof api.createApiServer, "function", "api.createApiServer");
+  assert.equal(
+    typeof apiClient.createApiClient,
+    "function",
+    "apiClient.createApiClient",
+  );
   assert.equal(
     typeof api.createStoreServer,
     "function",
