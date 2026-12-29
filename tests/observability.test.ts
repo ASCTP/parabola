@@ -509,6 +509,8 @@ describe("OpenTelemetry metrics adapter", () => {
       status: "repaired",
     });
     metrics.histogram("parabola_reconcile_stale_sweep_duration_ms", 125);
+    metrics.counter("parabola_transfers_archived_total", 1);
+    metrics.counter("parabola_transfers_pruned_total", 1);
 
     expect(fake.instruments).toHaveLength(
       Object.keys(PARABOLA_METRIC_DEFINITIONS).length,
@@ -536,7 +538,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(30);
+    expect(fake.counterAdds).toHaveLength(32);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
