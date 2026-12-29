@@ -425,6 +425,14 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
+    metrics.counter("parabola_rpc_pool_requests_total", 1, {
+      chain: "arc",
+      endpoint: "https://rpc.example.com",
+      outcome: "ok",
+    });
+    metrics.gauge("parabola_rpc_pool_healthy_endpoints", 2, {
+      chain: "arc",
+    });
     metrics.counter("parabola_rate_limit_rejected_total", 1, {
       route_group: "operate",
     });
@@ -528,7 +536,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(29);
+    expect(fake.counterAdds).toHaveLength(30);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
@@ -585,6 +593,11 @@ describe("OpenTelemetry metrics adapter", () => {
         name: "parabola_indexer_cursor_age_seconds",
         value: 2,
         attributes: { chain: "arc", kind: "burns", network: "mainnet" },
+      },
+      {
+        name: "parabola_rpc_pool_healthy_endpoints",
+        value: 2,
+        attributes: { chain: "arc" },
       },
       {
         name: "parabola_transfer_phase_age_seconds",
