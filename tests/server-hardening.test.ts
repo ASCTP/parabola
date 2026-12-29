@@ -87,7 +87,7 @@ describe("HTTP server hardening limits and raw-socket defenses", () => {
       store,
       cursorStore,
       port: 0,
-      token: "secret",
+      token: "test-bearer-token-0123456789abcdef",
       limits: {
         maxHeaderSize: 1_024,
         maxHeadersCount: 8,
@@ -152,13 +152,13 @@ describe("HTTP server hardening limits and raw-socket defenses", () => {
       store,
       cursorStore,
       port: 0,
-      token: "secret",
+      token: "test-bearer-token-0123456789abcdef",
     });
     const storeServer = createStoreServer({
       transferStore: store,
       cursorStore,
       port: 0,
-      token: "secret",
+      token: "test-bearer-token-0123456789abcdef",
     });
 
     const apiAddr = await api.listen();
