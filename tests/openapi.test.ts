@@ -1122,7 +1122,7 @@ describe("Store server contract tests", () => {
 
     const withExtra = {
       ...makeRecord({ idempotencyKey: "extra-1" }),
-      schemaVersion: 2,
+      schemaVersion: 3,
       customMetadata: { source: "remote-v2", flags: ["keep"] },
     };
 

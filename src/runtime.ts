@@ -10,6 +10,12 @@ import {
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
+  evaluateTransferPolicy,
+  storeUsage,
+  type TransferPolicy,
+} from "./execution/policy.js";
+import type { SettlementMetrics } from "./observability.js";
+import {
   executeTransfer,
   type ExecuteTransferOptions,
   type ExecuteTransferOutcome,
@@ -19,6 +25,7 @@ import {
   type ReconcileTransferOptions,
   type ReconcileTransferOutcome,
 } from "./execution/reconciler.js";
+import { recordTransferPhaseAges } from "./execution/slo-metrics.js";
 import { indexArcBurns } from "./indexer/arc-burns.js";
 import { indexArcMints } from "./indexer/arc-mints.js";
 import {
@@ -72,6 +79,7 @@ export {
   type IndexerTaskName,
   type IndexerWorker,
   type IndexerWorkerOptions,
+  type StaleReconcileWorkerOptions,
   type StellarWorkerStreamOptions,
   type StreamSupervisorOptions,
   type StreamSupervisorStatus,
@@ -83,8 +91,15 @@ export {
 
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  /**
+   * Applied to every `execute()` that does not pass its own, and reported as the `policy`
+   * check of `simulateTransfer()`.
+   */
+  policy?: ExecuteTransferOptions["policy"];
   durationEstimator?: DurationEstimatorOptions;
   errorReporter?: ErrorReporter;
+  /** Receives retry attempt and failure counts for every transfer's reads. */
+  metrics?: SettlementMetrics;
   tracer?: SettlementTracer;
 }
 
@@ -94,6 +109,7 @@ export interface SettlementRuntime {
     params: TransferParams,
     options: ExecuteTransferOptions,
   ): Promise<ExecuteTransferOutcome>;
+  recordPhaseAges(now?: number): Promise<void>;
   reconcile(
     options: ReconcileTransferOptions,
   ): Promise<ReconcileTransferOutcome>;
@@ -164,8 +180,20 @@ export function createSettlementRuntime(
     },
     execute(params, executeOptions) {
       return capture("execute", executeOptions.idempotencyKey, () =>
-        executeTransfer(kernel, store, params, withTracer(executeOptions)),
+        executeTransfer(
+          kernel,
+          store,
+          params,
+          withTracer({
+            ...executeOptions,
+            policy: executeOptions.policy ?? options.policy,
+            metrics: executeOptions.metrics ?? options.metrics,
+          }),
+        ),
       );
+    },
+    recordPhaseAges(now) {
+      return recordTransferPhaseAges(store, options.metrics, now);
     },
     reconcile(reconcileOptions) {
       return capture("reconcile", reconcileOptions.idempotencyKey, () =>
@@ -177,10 +205,40 @@ export function createSettlementRuntime(
         kernel.resolveBurn(params),
       );
     },
-    simulateTransfer(params) {
-      return kernel.simulateTransfer
+    async simulateTransfer(params) {
+      const report = await (kernel.simulateTransfer
         ? kernel.simulateTransfer(params)
-        : defaultKernel.simulateTransfer(params);
+        : defaultKernel.simulateTransfer(params));
+      if (!options.policy) {
+        return report;
+      }
+      const policy: TransferPolicy =
+        typeof options.policy === "function"
+          ? await options.policy()
+          : options.policy;
+      const decision = await evaluateTransferPolicy(
+        policy,
+        {
+          from: params.from,
+          to: params.to,
+          network: params.network ?? "mainnet",
+          amount: params.amount,
+          recipient: params.recipient,
+          sourceAddress: params.sourceAddress,
+        },
+        { usage: storeUsage(store, policy.id) },
+      );
+      const checks = [
+        ...report.checks,
+        {
+          name: "policy" as const,
+          status: decision.allowed ? ("pass" as const) : ("fail" as const),
+          reason: decision.allowed
+            ? `allowed by policy ${policy.id}`
+            : `rule ${decision.ruleId}: ${decision.reason}`,
+        },
+      ];
+      return { ...report, ok: report.ok && decision.allowed, checks };
     },
     indexArcBurns(indexOptions) {
       return capture("indexArcBurns", undefined, () =>
