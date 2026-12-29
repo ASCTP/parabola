@@ -472,6 +472,10 @@ describe("OpenTelemetry metrics adapter", () => {
       check: "store",
       required: "true",
     });
+    metrics.counter("parabola_reconcile_stale_records_total", 1, {
+      status: "repaired",
+    });
+    metrics.histogram("parabola_reconcile_stale_sweep_duration_ms", 125);
 
     expect(fake.instruments).toHaveLength(
       Object.keys(PARABOLA_METRIC_DEFINITIONS).length,
@@ -499,7 +503,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(26);
+    expect(fake.counterAdds).toHaveLength(27);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
@@ -510,7 +514,7 @@ describe("OpenTelemetry metrics adapter", () => {
       value: 1,
       attributes: { method: "GET", route: "/transfers", status: "200" },
     });
-    expect(fake.histogramRecords).toHaveLength(7);
+    expect(fake.histogramRecords).toHaveLength(8);
     expect(fake.collectGauges()).toEqual([
       {
         name: "parabola_api_sse_connections_active",
