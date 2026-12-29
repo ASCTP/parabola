@@ -425,6 +425,28 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.counter("parabola_webhook_replay_total", 1, {
       endpoint_id: "orders",
     });
+    metrics.counter("parabola_transfers_total", 1, {
+      outcome: "success",
+      route: "arc->stellar",
+      network: "mainnet",
+      speed: "fast",
+    });
+    metrics.histogram("parabola_transfer_duration_seconds", 12.5, {
+      outcome: "success",
+      route: "arc->stellar",
+      network: "mainnet",
+      speed: "fast",
+    });
+    metrics.gauge("parabola_transfer_phase_age_seconds", 45, {
+      phase: "attesting",
+      route: "arc->stellar",
+      network: "mainnet",
+    });
+    metrics.histogram("parabola_attestation_wait_seconds", 8.2, {
+      route: "arc->stellar",
+      network: "mainnet",
+      speed: "fast",
+    });
     metrics.counter("parabola_api_key_requests_total", 1, {
       key_id: "0123456789abcdef",
       route_group: "transfers",
@@ -503,7 +525,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(27);
+    expect(fake.counterAdds).toHaveLength(28);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
@@ -514,7 +536,7 @@ describe("OpenTelemetry metrics adapter", () => {
       value: 1,
       attributes: { method: "GET", route: "/transfers", status: "200" },
     });
-    expect(fake.histogramRecords).toHaveLength(8);
+    expect(fake.histogramRecords).toHaveLength(10);
     expect(fake.collectGauges()).toEqual([
       {
         name: "parabola_api_sse_connections_active",
@@ -560,6 +582,15 @@ describe("OpenTelemetry metrics adapter", () => {
         name: "parabola_indexer_cursor_age_seconds",
         value: 2,
         attributes: { chain: "arc", kind: "burns", network: "mainnet" },
+      },
+      {
+        name: "parabola_transfer_phase_age_seconds",
+        value: 45,
+        attributes: {
+          phase: "attesting",
+          route: "arc->stellar",
+          network: "mainnet",
+        },
       },
       {
         name: "parabola_webhook_in_flight",
