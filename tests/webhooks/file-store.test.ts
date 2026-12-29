@@ -10,6 +10,7 @@ function delivery(
   overrides: Partial<WebhookDelivery> = {},
 ): WebhookDelivery {
   return {
+    schemaVersion: 1,
     id,
     eventId: `evt_${id}`,
     endpointId: "endpoint_1",

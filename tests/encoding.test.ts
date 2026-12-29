@@ -121,6 +121,36 @@ describe("parseUsdcAmount / formatUsdcAmount", () => {
     expect(formatUsdcAmount(105_000_001n, 7)).toBe("10.5000001");
   });
 
+  it("formats zero and whole amounts without a decimal point", () => {
+    expect(formatUsdcAmount(0n, 6)).toBe("0");
+    expect(formatUsdcAmount(0n, 7)).toBe("0");
+    expect(formatUsdcAmount(-1_000_000n, 6)).toBe("-1");
+    expect(formatUsdcAmount(-1_500_000n, 6)).toBe("-1.5");
+  });
+
+  it("trims only trailing zeros from the fraction", () => {
+    expect(formatUsdcAmount(1_000_100n, 6)).toBe("1.0001");
+    expect(formatUsdcAmount(1_100_000n, 6)).toBe("1.1");
+    expect(formatUsdcAmount(1_000_000_000_000_000_000n, 6)).toBe(
+      "1000000000000",
+    );
+    expect(formatUsdcAmount(1_000_000_000_000_000_001n, 6)).toBe(
+      "1000000000000.000001",
+    );
+  });
+
+  it("keeps the output for values with no decimals", () => {
+    expect(formatUsdcAmount(7n, 0)).toBe("7");
+    expect(formatUsdcAmount(1_000n, 0)).toBe("1000");
+  });
+
+  it("formats large values and long zero runs in linear time", () => {
+    const large = 123_456_789_012_345_678_901_234_567_890n;
+    expect(formatUsdcAmount(large, 6)).toBe("123456789012345678901234.56789");
+    const zeros = 10n ** 5_000n;
+    expect(formatUsdcAmount(zeros, 6)).toBe(`${10n ** 4_994n}`);
+  });
+
   it("round-trips parse -> format", () => {
     const amounts = ["0.000001", "1234.56", "1", "999999.999999"];
     for (const amount of amounts) {
