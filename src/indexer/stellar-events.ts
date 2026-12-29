@@ -1,5 +1,6 @@
-import { rpc } from "@stellar/stellar-sdk";
+import type { rpc } from "@stellar/stellar-sdk";
 import { stellarConfig } from "../constants.js";
+import { stellarReaderFor, type RpcUrlInput } from "../rpc-pool.js";
 import type { Network } from "../types.js";
 import type {
   StellarEventReader,
@@ -19,7 +20,7 @@ export interface StellarEventRange {
   network: Network;
   startLedger: number;
   endLedger: number;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   horizonUrl?: string;
   reader?: StellarEventReader;
   horizonReader?: StellarHorizonReader;
@@ -158,8 +159,9 @@ export async function readStellarEventsWithSource<T>(
 
   const reader: StellarEventReader =
     options.reader ??
-    new rpc.Server(
-      options.rpcUrl ?? stellarConfig(options.network).sorobanRpcUrl,
+    stellarReaderFor(
+      options.rpcUrl,
+      stellarConfig(options.network).sorobanRpcUrl,
     );
 
   let oldestLedger: number | undefined;

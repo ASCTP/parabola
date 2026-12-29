@@ -43,6 +43,7 @@ import {
   rejectTransfer,
 } from "./execution/approvals.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
+import { parseRpcUrls } from "./rpc-pool.js";
 import { formatDoctorReport, runDoctor } from "./doctor.js";
 import {
   CLI_EXIT_CODES,
@@ -984,6 +985,21 @@ function arcModeFlag(parsed: ParsedArgs): "poll" | "stream" | undefined {
   return value;
 }
 
+function rpcUrlListFlag(
+  parsed: ParsedArgs,
+  name: string,
+): string | string[] | undefined {
+  const raw = stringFlag(parsed, name);
+  if (raw === undefined) {
+    return undefined;
+  }
+  const urls = parseRpcUrls(raw);
+  if (urls.length === 0) {
+    throw new Error(`--${name} must contain at least one URL`);
+  }
+  return urls.length === 1 ? urls[0] : urls;
+}
+
 function arcOptions(
   parsed: ParsedArgs,
   network: Network,
@@ -1001,6 +1017,7 @@ function arcOptions(
       DEFAULT_ARC_CONFIRMATIONS,
     ) as number,
     reorgWindow: bigintFlag(parsed, "arc-reorg-window"),
+    rpcUrl: rpcUrlListFlag(parsed, "arc-rpc-url"),
     mode: arcModeFlag(parsed),
     wsUrl: stringFlag(parsed, "arc-ws-url"),
     burns: booleanFlag(parsed, "arc-burns", true),
@@ -1019,6 +1036,7 @@ function stellarOptions(
   return {
     network,
     startLedger,
+    rpcUrl: rpcUrlListFlag(parsed, "stellar-rpc-url"),
     burns: booleanFlag(parsed, "stellar-burns", true),
     mints: booleanFlag(parsed, "stellar-mints", true),
   };

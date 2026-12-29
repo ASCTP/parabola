@@ -1,6 +1,7 @@
 import type { rpc } from "@stellar/stellar-sdk";
 import type { Hex } from "viem";
 import type { ReconcileTransferOutcome } from "../execution/reconciler.js";
+import type { RpcUrlInput } from "../rpc-pool.js";
 import type { SettlementTracer, TraceContext } from "../observability.js";
 import type { Network } from "../types.js";
 import type { InboxWebhookEvent } from "../webhooks/contracts.js";
@@ -35,7 +36,7 @@ export interface ArcBurnIndexOptions extends InboxHookOptions {
   network: Network;
   fromBlock: bigint;
   toBlock: bigint;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   logReader?: ArcLogReader;
   tracer?: SettlementTracer;
   parentTraceContext?: TraceContext;
@@ -62,7 +63,7 @@ export interface StellarBurnIndexOptions extends InboxHookOptions {
   network: Network;
   startLedger: number;
   endLedger: number;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   horizonUrl?: string;
   reader?: StellarEventReader;
   horizonReader?: StellarHorizonReader;
@@ -75,7 +76,7 @@ export interface ArcMintIndexOptions extends InboxHookOptions {
   network: Network;
   fromBlock: bigint;
   toBlock: bigint;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   logReader?: ArcLogReader;
   tracer?: SettlementTracer;
   parentTraceContext?: TraceContext;
@@ -85,7 +86,7 @@ export interface StellarMintIndexOptions extends InboxHookOptions {
   network: Network;
   startLedger: number;
   endLedger: number;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   horizonUrl?: string;
   reader?: StellarEventReader;
   horizonReader?: StellarHorizonReader;
