@@ -1,5 +1,6 @@
-import { rpc } from "@stellar/stellar-sdk";
+import type { rpc } from "@stellar/stellar-sdk";
 import { stellarConfig } from "../constants.js";
+import { stellarReaderFor, type RpcUrlInput } from "../rpc-pool.js";
 import type { Network } from "../types.js";
 import type { StellarEventReader } from "./contracts.js";
 import { InvalidLedgerRangeError } from "./errors.js";
@@ -11,7 +12,7 @@ export interface StellarEventRange {
   network: Network;
   startLedger: number;
   endLedger: number;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   reader?: StellarEventReader;
 }
 
@@ -26,8 +27,9 @@ export async function readStellarEvents<T>(
 
   const reader =
     options.reader ??
-    new rpc.Server(
-      options.rpcUrl ?? stellarConfig(options.network).sorobanRpcUrl,
+    stellarReaderFor(
+      options.rpcUrl,
+      stellarConfig(options.network).sorobanRpcUrl,
     );
   const filters = [
     {
