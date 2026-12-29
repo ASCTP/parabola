@@ -136,7 +136,7 @@ function publicClient(network: Network, rpcUrl?: RpcUrlInput) {
 export async function readArcTransactionReceiptFee(
   hash: string,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ): Promise<{ gasUsed: bigint; effectiveGasPrice: bigint }> {
   const receipt = await publicClient(network, rpcUrl).getTransactionReceipt({
     hash: hash as Hex,
@@ -183,7 +183,7 @@ async function writeAndWait(
 export async function getArcUsdcBalance(
   address: string,
   network: Network = "mainnet",
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
   retry?: RetryContext,
 ): Promise<bigint> {
   const arc = arcConfig(network);
@@ -204,7 +204,7 @@ export async function getArcUsdcBalance(
 export async function getArcUsdcAllowance(
   owner: string,
   network: Network = "mainnet",
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
   retry?: RetryContext,
 ): Promise<bigint> {
   const arc = arcConfig(network);
