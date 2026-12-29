@@ -25,6 +25,7 @@ import {
   type ReconcileTransferOptions,
   type ReconcileTransferOutcome,
 } from "./execution/reconciler.js";
+import { recordTransferPhaseAges } from "./execution/slo-metrics.js";
 import { indexArcBurns } from "./indexer/arc-burns.js";
 import { indexArcMints } from "./indexer/arc-mints.js";
 import {
@@ -108,6 +109,7 @@ export interface SettlementRuntime {
     params: TransferParams,
     options: ExecuteTransferOptions,
   ): Promise<ExecuteTransferOutcome>;
+  recordPhaseAges(now?: number): Promise<void>;
   reconcile(
     options: ReconcileTransferOptions,
   ): Promise<ReconcileTransferOutcome>;
@@ -189,6 +191,9 @@ export function createSettlementRuntime(
           }),
         ),
       );
+    },
+    recordPhaseAges(now) {
+      return recordTransferPhaseAges(store, options.metrics, now);
     },
     reconcile(reconcileOptions) {
       return capture("reconcile", reconcileOptions.idempotencyKey, () =>
