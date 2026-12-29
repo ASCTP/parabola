@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type { TransferPhase } from "../kernel/state.js";
-import type { SettlementMetrics } from "../observability.js";
+import {
+  runInSpan,
+  type SettlementMetrics,
+  type SettlementTracer,
+  type SpanAttributes,
+} from "../observability.js";
 import type { TransferWebhookEvent } from "../webhooks/contracts.js";
 import { transferWebhookEvent } from "../webhooks/transfer-event.js";
 import type { TransferRecord, TransferStore } from "./contracts.js";
@@ -9,6 +14,7 @@ import {
   TransferConflictError,
   TransferNotFoundError,
 } from "./errors.js";
+import { appendTimelineEntry } from "./timeline.js";
 
 // A transfer awaiting approval waits for a person, so the timer does not flag it as stuck.
 export type StuckPhase = Exclude<
@@ -61,6 +67,7 @@ export interface RecordPhaseFailureOptions {
   now?: number;
   metrics?: SettlementMetrics;
   onEvent?: (event: TransferWebhookEvent) => void | Promise<void>;
+  tracer?: SettlementTracer;
 }
 
 export interface RecordPhaseFailureOutcome {
@@ -74,6 +81,7 @@ export interface UnquarantineTransferOptions {
   owner?: string;
   leaseMs?: number;
   now?: number;
+  tracer?: SettlementTracer;
 }
 
 export interface UnquarantineTransferOutcome {
@@ -139,6 +147,23 @@ function errorToMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+function quarantineSpanAttributes(
+  record: TransferRecord,
+  extra?: SpanAttributes,
+): SpanAttributes {
+  const attributes: SpanAttributes = {
+    "parabola.route": `${record.from}->${record.to}`,
+    "parabola.from": record.from,
+    "parabola.to": record.to,
+    "parabola.network": record.network,
+    "parabola.idempotency_key": record.idempotencyKey,
+  };
+  if (extra) {
+    Object.assign(attributes, extra);
+  }
+  return attributes;
+}
+
 export function applyPhaseFailure(
   record: TransferRecord,
   error: unknown,
@@ -175,6 +200,12 @@ export function applyPhaseFailure(
     record.quarantined = true;
     record.quarantinedAt = now;
     record.quarantineReason = `Exceeded ${maxPhaseAttempts} failed attempts in phase ${phase}: ${message}`;
+    appendTimelineEntry(record, {
+      to: record.phase,
+      timestamp: now,
+      source: "quarantine",
+      note: record.quarantineReason,
+    });
     transitionedToQuarantined = true;
   }
 
@@ -187,16 +218,28 @@ export async function emitQuarantineTransition(
   now: number,
   metrics?: SettlementMetrics,
   onEvent?: (event: TransferWebhookEvent) => void | Promise<void>,
+  tracer?: SettlementTracer,
 ): Promise<void> {
-  metrics?.counter("parabola_transfer_quarantined_total", 1, { phase });
-  if (onEvent) {
-    await onEvent(
-      transferWebhookEvent(record, {
-        type: "transfer.quarantined",
-        createdAt: now,
-      }),
-    );
-  }
+  await runInSpan(
+    tracer,
+    "parabola.transfer.quarantine",
+    quarantineSpanAttributes(record, {
+      "parabola.phase": phase,
+      "parabola.attempts": record.phaseAttempts?.[phase] ?? 0,
+    }),
+    record.traceContext,
+    async () => {
+      metrics?.counter("parabola_transfer_quarantined_total", 1, { phase });
+      if (onEvent) {
+        await onEvent(
+          transferWebhookEvent(record, {
+            type: "transfer.quarantined",
+            createdAt: now,
+          }),
+        );
+      }
+    },
+  );
 }
 
 export async function recordPhaseFailure(
@@ -235,6 +278,7 @@ export async function recordPhaseFailure(
       now,
       options.metrics,
       options.onEvent,
+      options.tracer,
     );
   }
 
@@ -391,7 +435,21 @@ export async function unquarantineTransfer(
 
     if (wasQuarantined) {
       record.updatedAt = now;
-      await store.put(record);
+      appendTimelineEntry(record, {
+        to: record.phase,
+        timestamp: now,
+        source: "quarantine",
+        note: "Quarantine cleared",
+      });
+      await runInSpan(
+        options.tracer,
+        "parabola.transfer.unquarantine",
+        quarantineSpanAttributes(record, { "parabola.phase": record.phase }),
+        record.traceContext,
+        async () => {
+          await store.put(record);
+        },
+      );
     }
 
     return { record, cleared: wasQuarantined };

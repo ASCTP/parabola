@@ -448,6 +448,7 @@ async function resumeTransfer(
             failedAt,
             options.metrics,
             options.onEvent,
+            tracer,
           );
         }
         throw err;
@@ -608,6 +609,7 @@ async function burnTransfer(
         failedAt,
         options.metrics,
         options.onEvent,
+        options.tracer,
       );
     }
     throw err;

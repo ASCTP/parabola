@@ -23,7 +23,7 @@ import {
 } from "../../src/execution/index.js";
 import { MemoryIndexerCursorStore } from "../../src/indexer/cursor.js";
 import type { SettlementKernel } from "../../src/kernel/contracts.js";
-import { MemoryMetrics } from "../../src/observability.js";
+import { MemoryMetrics, MemoryTracer } from "../../src/observability.js";
 import type { TransferParams } from "../../src/types.js";
 import type { TransferWebhookEvent } from "../../src/webhooks/contracts.js";
 
@@ -557,5 +557,62 @@ describe("API routes and CLI commands for stuck transfers and quarantine", () =>
     } finally {
       await rm(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("quarantine timeline entries and tracer spans", () => {
+  it("records quarantine and release in the timeline and emits spans", async () => {
+    const store = new MemoryTransferStore();
+    const tracer = new MemoryTracer();
+    await store.put(
+      makeRecord({
+        idempotencyKey: "order-trace",
+        phase: "recoverable",
+        updatedAt: 1_000,
+      }),
+    );
+
+    const third = await recordPhaseFailure(
+      store,
+      "order-trace",
+      new Error("rpc timeout"),
+      { maxPhaseAttempts: 1, now: 1_300, tracer },
+    );
+    expect(third.transitionedToQuarantined).toBe(true);
+    const quarantineEntry = third.record.timeline?.at(-1);
+    expect(quarantineEntry).toMatchObject({
+      to: "recoverable",
+      timestamp: 1_300,
+      source: "quarantine",
+    });
+    expect(quarantineEntry?.note).toContain(
+      "Exceeded 1 failed attempts in phase recoverable",
+    );
+
+    const quarantineSpan = tracer
+      .snapshot()
+      .find((span) => span.name === "parabola.transfer.quarantine");
+    expect(quarantineSpan?.attributes).toMatchObject({
+      "parabola.idempotency_key": "order-trace",
+      "parabola.phase": "recoverable",
+      "parabola.attempts": 1,
+    });
+
+    const cleared = await unquarantineTransfer(store, "order-trace", {
+      now: 2_000,
+      tracer,
+    });
+    expect(cleared.cleared).toBe(true);
+    expect(cleared.record.timeline?.at(-1)).toMatchObject({
+      to: "recoverable",
+      timestamp: 2_000,
+      source: "quarantine",
+      note: "Quarantine cleared",
+    });
+    expect(
+      tracer
+        .snapshot()
+        .some((span) => span.name === "parabola.transfer.unquarantine"),
+    ).toBe(true);
   });
 });

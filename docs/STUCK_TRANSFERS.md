@@ -36,10 +36,10 @@ const stuck = await findStuckTransfers(store, Date.now(), {
 
 - Each `TransferRecord` tracks `phaseAttempts` and `phaseLastErrors` per phase.
 - The default attempt limit before quarantine is `DEFAULT_MAX_PHASE_ATTEMPTS = 5` (configurable via `maxPhaseAttempts`).
-- When a transfer reaches `maxPhaseAttempts` failed attempts in a phase (via `executeTransfer()` or `recordPhaseFailure()`), Parabola sets `quarantined: true`, `quarantinedAt`, and `quarantineReason` on the record.
+- When a transfer reaches `maxPhaseAttempts` failed attempts in a phase (via `executeTransfer()` or `recordPhaseFailure()`), Parabola sets `quarantined: true`, `quarantinedAt`, and `quarantineReason` on the record, appends a `source: "quarantine"` timeline entry, and emits a `parabola.transfer.quarantine` tracer span.
 - **Automatic retries skip quarantined records**: `executeTransfer()` throws `TransferConflictError("quarantined", record)` without invoking the settlement kernel.
 - **Reconciliation skips quarantined records**: `reconcileTransfer()` returns `{ record, result, changed: false }` without mutating the record.
-- Operators clear quarantine with `unquarantineTransfer(store, idempotencyKey)`, which clears the quarantine fields and resets the attempt counter for the record's current phase.
+- Operators clear quarantine with `unquarantineTransfer(store, idempotencyKey)`, which clears the quarantine fields, resets the attempt counter for the record's current phase, appends a `source: "quarantine"` "Quarantine cleared" timeline entry, and emits a `parabola.transfer.unquarantine` tracer span.
 
 ## Webhook Events and Metrics
 

@@ -26,6 +26,7 @@ export type TransferTimelineSource =
   | "indexer:arc-mints"
   | "indexer:stellar-burns"
   | "indexer:stellar-mints"
+  | "quarantine"
   | (string & {});
 
 export interface TransferTimelineEvidence {
