@@ -2,11 +2,11 @@ import {
   createPublicClient,
   decodeEventLog,
   encodeEventTopics,
-  http,
   type Hex,
 } from "viem";
 import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { STELLAR_DOMAIN, arcConfig, stellarConfig } from "../constants.js";
+import { arcTransportFor } from "../rpc-pool.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
 import { TransferConflictError } from "../execution/errors.js";
 import {
@@ -177,7 +177,7 @@ async function readArcMints(
     options.network === "mainnet" ? arcMainnetChain : arcTestnetChain;
   const client = createPublicClient({
     chain,
-    transport: http(options.rpcUrl ?? arc.rpcUrl),
+    transport: arcTransportFor(options.rpcUrl, arc.rpcUrl),
   });
 
   const logs = (await client.getLogs({

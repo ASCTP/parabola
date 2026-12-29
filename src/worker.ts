@@ -25,6 +25,7 @@ import {
   type SettlementTracer,
   type TraceContext,
 } from "./observability.js";
+import type { RpcUrlInput } from "./rpc-pool.js";
 import type { SettlementRuntime } from "./runtime.js";
 import type { Network } from "./types.js";
 import type { InboxWebhookEvent } from "./webhooks/contracts.js";
@@ -93,7 +94,7 @@ export interface ArcWorkerStreamOptions {
   startBlock: bigint;
   confirmations: number;
   reorgWindow?: bigint;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   wsUrl?: string;
   mode?: ArcWorkerStreamMode;
   burns?: boolean | ArcWorkerStreamMode;
@@ -106,7 +107,7 @@ export interface ArcWorkerStreamOptions {
 export interface StellarWorkerStreamOptions {
   network: Network;
   startLedger: number;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   burns?: boolean;
   mints?: boolean;
 }
