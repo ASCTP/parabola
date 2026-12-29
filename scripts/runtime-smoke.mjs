@@ -13,6 +13,7 @@ export const REQUIRED_ENTRY_POINTS = [
   "@asctp/parabola/indexer",
   "@asctp/parabola/runtime",
   "@asctp/parabola/api",
+  "@asctp/parabola/api-client",
   "@asctp/parabola/observability",
   "@asctp/parabola/otel",
   "@asctp/parabola/conformance",
@@ -20,7 +21,6 @@ export const REQUIRED_ENTRY_POINTS = [
   "@asctp/parabola/webhooks",
   "@asctp/parabola/postgres",
   "@asctp/parabola/redis",
-  "@asctp/parabola/api-client",
 ];
 
 function detectRuntime() {
@@ -44,6 +44,7 @@ export async function runRuntimeSmoke() {
     indexer,
     runtimeMod,
     api,
+    apiClient,
     observability,
     otel,
     conformance,
@@ -51,7 +52,6 @@ export async function runRuntimeSmoke() {
     webhooks,
     postgres,
     redis,
-    apiClient,
   ] = await Promise.all(
     REQUIRED_ENTRY_POINTS.map((specifier) => import(specifier)),
   );
