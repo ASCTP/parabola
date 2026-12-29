@@ -114,10 +114,15 @@ export interface TransferListQuery {
 export interface TransferLease {
   owner: string;
   expiresAt: number;
+  fencingToken?: number;
+}
+
+export interface TransferPutOptions {
+  fencingToken?: number;
 }
 
 export type TransferClaim =
-  | { status: "claimed"; record?: TransferRecord }
+  | { status: "claimed"; fencingToken?: number; record?: TransferRecord }
   | { status: "busy"; record?: TransferRecord };
 
 export interface TransferRecordChange {
@@ -142,7 +147,7 @@ export interface TransferStore {
    */
   listRecentDurations?(query: TransferDurationQuery): Promise<number[]>;
   create(record: TransferRecord): Promise<boolean>;
-  put(record: TransferRecord): Promise<void>;
+  put(record: TransferRecord, options?: TransferPutOptions): Promise<void>;
   delete(idempotencyKey: string): Promise<void>;
   claim(
     idempotencyKey: string,
