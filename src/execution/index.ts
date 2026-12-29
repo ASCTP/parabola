@@ -93,6 +93,15 @@ export {
   type TransferEvidence,
 } from "./reconciler.js";
 export {
+  TRANSFER_SLO_OUTCOMES,
+  recordAttestationWaitMetrics,
+  recordTransferOutcomeMetrics,
+  recordTransferPhaseAges,
+  routeLabelFor,
+  type TransferRouteLabel,
+  type TransferSloOutcome,
+} from "./slo-metrics.js";
+export {
   DEFAULT_STALE_AFTER_MS,
   DEFAULT_STALE_CONCURRENCY,
   DEFAULT_STALE_PHASES,
