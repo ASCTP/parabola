@@ -25,6 +25,11 @@ const entrypoints = [
   { name: "runtime", source: "src/runtime.ts", subpath: "./runtime" },
   { name: "api", source: "src/api.ts", subpath: "./api" },
   {
+    name: "api-client",
+    source: "src/api-client.ts",
+    subpath: "./api-client",
+  },
+  {
     name: "observability",
     source: "src/observability.ts",
     subpath: "./observability",
