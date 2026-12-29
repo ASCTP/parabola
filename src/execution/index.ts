@@ -1,11 +1,23 @@
-export type {
-  TransferClaim,
-  TransferLease,
-  TransferRecord,
-  TransferStore,
+export {
+  TRANSFER_RECORD_SCHEMA_VERSION,
+  type TransferChangeListener,
+  type TransferChangeUnsubscribe,
+  type TransferClaim,
+  type TransferDurationQuery,
+  type TransferLease,
+  type TransferListQuery,
+  type TransferMetadata,
+  type TransferRecord,
+  type TransferRecordChange,
+  type TransferStore,
+  type TransferTimelineEntry,
+  type TransferTimelineEvidence,
+  type TransferTimelineSource,
 } from "./contracts.js";
 export {
   InvalidIdempotencyKeyError,
+  InvalidTransferMetadataError,
+  PolicyDeniedError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,
@@ -18,9 +30,58 @@ export {
   type ExecuteTransferOptions,
   type ExecuteTransferOutcome,
 } from "./executor.js";
-export { FileTransferStore } from "./file-store.js";
+export {
+  FileTransferStore,
+  type FileTransferStoreOptions,
+} from "./file-store.js";
 export { MemoryTransferStore } from "./memory-store.js";
-export { RemoteTransferStore } from "./remote-store.js";
+export {
+  ApprovalError,
+  type ApprovalDecisionInput,
+  type ApprovalErrorReason,
+  type ApprovalRequirement,
+  approveTransfer,
+  expireApprovals,
+  listPendingApprovals,
+  rejectTransfer,
+  type TransferApproval,
+  type TransferApprovalState,
+  TransferAwaitingApprovalError,
+} from "./approvals.js";
+export {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  SETTLEMENT_REPORT_CSV_COLUMNS,
+  type SettlementDurationSummary,
+  type SettlementInFlightTransfer,
+  type SettlementReport,
+  type SettlementReportGroup,
+  type SettlementReportOptions,
+  type SettlementReportPeriod,
+  type SettlementReportSpeed,
+  type SettlementRouteSummary,
+  settlementReportPeriod,
+} from "./report.js";
+export {
+  evaluateTransferPolicy,
+  InvalidTransferPolicyError,
+  loadTransferPolicyFile,
+  parseTransferPolicy,
+  POLICY_COUNTED_PHASES,
+  type PolicyTransfer,
+  type RollingLimitRule,
+  storeUsage,
+  type TransferPolicy,
+  type TransferPolicyContext,
+  type TransferPolicyDecision,
+  type TransferPolicyRule,
+  type TransferPolicyRuleType,
+  type TransferPolicyWindow,
+} from "./policy.js";
+export {
+  RemoteTransferStore,
+  type RemoteTransferStoreOptions,
+} from "./remote-store.js";
 export {
   RemoteStoreError,
   type RemoteStoreOptions,
@@ -31,4 +92,82 @@ export {
   type ReconcileTransferOutcome,
   type TransferEvidence,
 } from "./reconciler.js";
-export { resultFromRecord } from "./record.js";
+export {
+  DEFAULT_MAX_PHASE_ATTEMPTS,
+  DEFAULT_STUCK_THRESHOLDS,
+  applyPhaseFailure,
+  findStuckTransfers,
+  recordPhaseFailure,
+  resolveStuckThresholds,
+  unquarantineTransfer,
+  type FindStuckTransfersOptions,
+  type RecordPhaseFailureOptions,
+  type RecordPhaseFailureOutcome,
+  type StuckPhase,
+  type StuckReason,
+  type StuckThresholds,
+  type StuckTransfer,
+  type UnquarantineTransferOptions,
+  type UnquarantineTransferOutcome,
+} from "./stuck.js";
+export {
+  DEFAULT_TRANSFER_PAGE_LIMIT,
+  MAX_TRANSFER_PAGE_LIMIT,
+  parseTransferQueryParams,
+  queryTransferRecords,
+  queryTransferStore,
+  serializeTransferQueryParams,
+  validateTransferQuery,
+  type TransferPage,
+  type TransferPageOptions,
+  type TransferQuery,
+  type TransferSortOrder,
+} from "./query.js";
+export {
+  CURRENT_SCHEMA_VERSIONS,
+  cursorSchemaRegistry,
+  defaultRegistryForKind,
+  InvalidSchemaVersionError,
+  migrateFileStoreDirectory,
+  PACKAGE_NAME,
+  PACKAGE_VERSION,
+  SchemaMigrationRegistry,
+  transferSchemaRegistry,
+  UnsupportedSchemaVersionError,
+  webhookDeliverySchemaRegistry,
+  webhookEndpointSchemaRegistry,
+  type MigrateDirectoryOptions,
+  type MigrateDirectoryResult,
+  type SchemaMigrationFn,
+  type SchemaMigrationRegistryOptions,
+  type SchemaMigrationStep,
+  type SchemaUpgradeResult,
+  type VersionedRecordKind,
+} from "./schema-version.js";
+export {
+  MAX_METADATA_ENTRIES,
+  MAX_METADATA_KEY_LENGTH,
+  MAX_METADATA_VALUE_LENGTH,
+  MAX_TAG_LENGTH,
+  MAX_TRANSFER_TAGS,
+  validateTransferMetadata,
+  validateTransferMetadataAndTags,
+  validateTransferTags,
+} from "./metadata.js";
+export {
+  extractRecentDurations,
+  matchesTransferQuery,
+  parseTransferListQuery,
+  resultFromRecord,
+} from "./record.js";
+export {
+  appendTimelineEntry,
+  compactTimeline,
+  DEFAULT_MAX_TIMELINE_ENTRIES,
+  migrateTransferRecord,
+  migrateTransferStore,
+  type AppendTimelineOptions,
+  type CompactTimelineEntry,
+  type MigrateTransferStoreOptions,
+  type MigrateTransferStoreResult,
+} from "./timeline.js";

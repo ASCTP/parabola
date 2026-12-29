@@ -13,7 +13,7 @@ When a rate limit rule applies to a request's route group:
   - `RateLimit-Remaining`: Whole tokens remaining after the request.
   - `RateLimit-Reset`: Seconds until the bucket refills to full capacity.
 - Exceeding the limit returns HTTP `429 Too Many Requests` with `Retry-After: <seconds>` and increments the `parabola_rate_limit_rejected_total` counter labeled with `{ route_group: "read" | "operate" }`.
-- `GET /health` is exempt from rate limiting.
+- Limits apply to requests that pass authentication. Requests with rejected credentials, and routes that need no authentication such as `GET /health`, are not counted.
 
 ## Identity & Memory Bounds
 

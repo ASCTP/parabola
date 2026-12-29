@@ -1,0 +1,46 @@
+# Generated from src/observability-assets.ts via scripts/generate-observability.mjs.
+# Do not edit by hand.
+groups:
+  - name: "parabola.settlement"
+    interval: "30s"
+    rules:
+      - alert: "ParabolaIndexerLagHigh"
+        expr: "max by (chain, network, kind) (parabola_indexer_lag) > 100"
+        for: "5m"
+        labels:
+          severity: "warning"
+          service: "parabola"
+          component: "indexer"
+        annotations:
+          summary: "Indexer lag on {{ $labels.chain }}/{{ $labels.network }}/{{ $labels.kind }} is high"
+          description: "Stream {{ $labels.chain }}/{{ $labels.network }}/{{ $labels.kind }} is {{ $value }} blocks behind chain head for more than 5 minutes."
+      - alert: "ParabolaWebhookDeadLetterGrowth"
+        expr: "increase(parabola_webhook_delivery_total{outcome=\"failed\"}[15m]) > 0"
+        for: "5m"
+        labels:
+          severity: "warning"
+          service: "parabola"
+          component: "webhooks"
+        annotations:
+          summary: "Webhook dead-letter deliveries are growing"
+          description: "{{ $value }} webhook deliveries reached terminal failure in the last 15 minutes."
+      - alert: "ParabolaStoreServerErrorsHigh"
+        expr: "sum(rate(parabola_store_requests_total{status=~\"5..\"}[5m])) / clamp_min(sum(rate(parabola_store_requests_total[5m])), 1e-9) > 0.01"
+        for: "5m"
+        labels:
+          severity: "critical"
+          service: "parabola"
+          component: "store-server"
+        annotations:
+          summary: "Remote store server 5xx error rate exceeds 1%"
+          description: "Remote store server is returning 5xx responses on {{ $value | humanizePercentage }} of requests."
+      - alert: "ParabolaWorkerStoppedCycling"
+        expr: "sum(increase(parabola_indexer_cycle_total[10m])) == 0"
+        for: "5m"
+        labels:
+          severity: "critical"
+          service: "parabola"
+          component: "worker"
+        annotations:
+          summary: "Indexer worker has stopped cycling"
+          description: "No indexer worker cycles have completed in the last 10 minutes."
