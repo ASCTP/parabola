@@ -237,6 +237,9 @@ describe("Solana burn resolution and attestation lookup", () => {
               message: "0xdeadbeef",
               attestation: "0xcafebabe",
               status: "complete",
+              eventNonce:
+                "0x0000000000000000000000000000000000000000000000000000000000000001",
+              cctpVersion: 2,
             },
           ],
         }),
@@ -268,6 +271,9 @@ describe("Solana burn resolution and attestation lookup", () => {
               message: "0xdeadbeef",
               attestation: "0xcafebabe",
               status: "complete",
+              eventNonce:
+                "0x0000000000000000000000000000000000000000000000000000000000000001",
+              cctpVersion: 2,
             },
           ],
         }),
