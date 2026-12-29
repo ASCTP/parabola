@@ -1,4 +1,10 @@
+import {
+  reconcileStale,
+  type ReconcileStaleOptions,
+  type StaleReconcileSummary,
+} from "./execution/stale-reconciler.js";
 import { arcConfig } from "./constants.js";
+import type { TransferStore } from "./execution/contracts.js";
 import {
   reportUnexpectedError,
   type ErrorReporter,
@@ -28,7 +34,15 @@ export type IndexerTaskName =
   | "arc-burns"
   | "arc-mints"
   | "stellar-burns"
-  | "stellar-mints";
+  | "stellar-mints"
+  | "stale-reconcile";
+
+export interface StaleReconcileWorkerOptions
+  extends Omit<ReconcileStaleOptions, "metrics" | "signal"> {
+  store: TransferStore;
+  /** Minimum interval in ms between stale-reconcile sweeps (defaults to every worker cycle). */
+  intervalMs?: number;
+}
 
 export type CircuitBreakerState = "closed" | "open" | "half_open";
 
@@ -111,6 +125,7 @@ export interface IndexerWorkerOptions {
   onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
   arc?: ArcWorkerStreamOptions;
   stellar?: StellarWorkerStreamOptions;
+  staleReconcile?: StaleReconcileWorkerOptions;
   intervalMs?: number;
   signal?: AbortSignal;
   metrics?: SettlementMetrics;
@@ -136,7 +151,7 @@ export interface WorkerTaskResult {
   ok: boolean;
   skipped?: boolean;
   skipReason?: "backoff" | "circuit_open";
-  result?: ArcSyncResult | StellarSyncResult;
+  result?: ArcSyncResult | StellarSyncResult | StaleReconcileSummary;
   error?: unknown;
 }
 
@@ -167,7 +182,7 @@ interface Task {
   name: IndexerTaskName;
   run: (
     parentTraceContext?: TraceContext,
-  ) => Promise<ArcSyncResult | StellarSyncResult>;
+  ) => Promise<ArcSyncResult | StellarSyncResult | StaleReconcileSummary>;
 }
 
 interface StreamTask {
@@ -410,6 +425,49 @@ function configuredStreams(options: IndexerWorkerOptions): ConfiguredStreams {
       allTasks.push(task);
       pollTasks.push(task);
     }
+  }
+
+  if (options.staleReconcile) {
+    const staleOptions = options.staleReconcile;
+    if (
+      staleOptions.intervalMs !== undefined &&
+      (!Number.isInteger(staleOptions.intervalMs) ||
+        staleOptions.intervalMs <= 0)
+    ) {
+      throw new RangeError(
+        "staleReconcile.intervalMs must be a positive integer",
+      );
+    }
+    let lastRunAt = -Infinity;
+    const task: Task = {
+      name: "stale-reconcile",
+      run: async () => {
+        const now = (staleOptions.clock ?? (() => Date.now()))();
+        if (
+          staleOptions.intervalMs !== undefined &&
+          now - lastRunAt < staleOptions.intervalMs
+        ) {
+          return {
+            scanned: 0,
+            repaired: 0,
+            unchanged: 0,
+            failed: 0,
+            skipped: 0,
+            startedAt: now,
+            finishedAt: now,
+            results: [],
+          };
+        }
+        lastRunAt = now;
+        return await reconcileStale(staleOptions.store, {
+          ...staleOptions,
+          metrics: options.metrics,
+          signal: options.signal,
+        });
+      },
+    };
+    allTasks.push(task);
+    pollTasks.push(task);
   }
 
   return { allTasks, pollTasks, streamTasks };
