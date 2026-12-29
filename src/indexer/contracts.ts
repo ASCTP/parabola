@@ -42,10 +42,21 @@ export interface ArcBurnIndexOptions extends InboxHookOptions {
   parentTraceContext?: TraceContext;
 }
 
+export type StellarEventSource = "rpc" | "horizon";
+
 export interface StellarEventReader {
   getEvents(
     request: rpc.Api.GetEventsRequest,
   ): Promise<rpc.Api.GetEventsResponse>;
+  getHealth?(): Promise<{ oldestLedger?: number; latestLedger?: number }>;
+}
+
+export interface StellarHorizonReader {
+  getContractEvents(request: {
+    contractId: string;
+    startLedger: number;
+    endLedger: number;
+  }): Promise<rpc.Api.EventResponse[]>;
 }
 
 export interface StellarBurnIndexOptions extends InboxHookOptions {
@@ -53,7 +64,10 @@ export interface StellarBurnIndexOptions extends InboxHookOptions {
   startLedger: number;
   endLedger: number;
   rpcUrl?: RpcUrlInput;
+  horizonUrl?: string;
   reader?: StellarEventReader;
+  horizonReader?: StellarHorizonReader;
+  fetch?: typeof globalThis.fetch;
   tracer?: SettlementTracer;
   parentTraceContext?: TraceContext;
 }
@@ -73,7 +87,10 @@ export interface StellarMintIndexOptions extends InboxHookOptions {
   startLedger: number;
   endLedger: number;
   rpcUrl?: RpcUrlInput;
+  horizonUrl?: string;
   reader?: StellarEventReader;
+  horizonReader?: StellarHorizonReader;
+  fetch?: typeof globalThis.fetch;
   tracer?: SettlementTracer;
   parentTraceContext?: TraceContext;
 }
@@ -84,4 +101,5 @@ export interface IndexerSummary {
   ambiguous: string[];
   skipped: string[];
   busy: string[];
+  sources?: Partial<Record<StellarEventSource, number>>;
 }
