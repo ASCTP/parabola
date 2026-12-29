@@ -151,6 +151,9 @@ export const RECOMMENDED_HISTOGRAM_BOUNDARIES = {
   ],
   transferDurationSeconds: [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1_200],
   attestationWaitSeconds: [0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300],
+  staleSweepDurationMs: [
+    10, 25, 50, 100, 250, 500, 1_000, 2_500, 5_000, 15_000, 30_000, 60_000,
+  ],
 } as const;
 
 export const PARABOLA_METRIC_DEFINITIONS: Readonly<
@@ -437,6 +440,21 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Time spent waiting for Circle Iris attestation in seconds.",
     labels: ["route", "network", "speed"],
     boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.attestationWaitSeconds,
+  },
+  parabola_reconcile_stale_records_total: {
+    name: "parabola_reconcile_stale_records_total",
+    kind: "counter",
+    unit: "{record}",
+    description:
+      "Total stale transfer records processed by the bulk reconciler.",
+    labels: ["status"],
+  },
+  parabola_reconcile_stale_sweep_duration_ms: {
+    name: "parabola_reconcile_stale_sweep_duration_ms",
+    kind: "histogram",
+    unit: "ms",
+    description: "Duration of bulk stale transfer reconciliation sweeps.",
+    boundaries: RECOMMENDED_HISTOGRAM_BOUNDARIES.staleSweepDurationMs,
   },
   parabola_api_key_requests_total: {
     name: "parabola_api_key_requests_total",
