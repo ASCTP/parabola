@@ -7,6 +7,7 @@ export default defineConfig({
     "src/indexer/index.ts",
     "src/runtime.ts",
     "src/api.ts",
+    "src/api-client.ts",
     "src/observability.ts",
     "src/otel.ts",
     "src/conformance/index.ts",

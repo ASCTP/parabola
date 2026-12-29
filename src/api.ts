@@ -871,6 +871,24 @@ async function handle(
 }
 
 export {
+  ApiClientError,
+  createApiClient,
+  type ApiCallOptions,
+  type ApiClient,
+  type ApiClientOptions,
+  type ApiErrorCode,
+  type ApiStreamEvent,
+  type ApiTokenProvider,
+  type HealthResponse,
+  type IndexArcRequest,
+  type IndexStellarRequest,
+  type ListTransfersOptions,
+  type ListTransfersPage,
+  type StreamEventsOptions,
+  type SyncArcRequest,
+  type SyncStellarRequest,
+} from "./api-client.js";
+export {
   checkEventLoopLiveness,
   createIndexerFreshnessCheck,
   createIrisReadinessCheck,
