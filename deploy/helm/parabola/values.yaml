@@ -1,0 +1,184 @@
+nameOverride: ""
+fullnameOverride: ""
+
+image:
+  repository: ghcr.io/asctp/parabola
+  tag: ""
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+
+serviceAccount:
+  create: true
+  name: ""
+  annotations: {}
+  automountServiceAccountToken: false
+
+podAnnotations: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 1000
+  runAsGroup: 1000
+  fsGroup: 1000
+  seccompProfile:
+    type: RuntimeDefault
+
+containerSecurityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop:
+      - ALL
+
+# Exactly one store mode must be enabled. Secrets are always referenced from
+# existing Kubernetes Secrets; inline secret values are rejected by the chart.
+store:
+  file:
+    enabled: true
+    existingClaim: ""
+    storageClass: ""
+    accessModes:
+      - ReadWriteOnce
+    size: 10Gi
+    mountPath: /var/lib/parabola
+  postgres:
+    enabled: false
+    existingSecret: ""
+    urlKey: database-url
+  remote:
+    enabled: false
+    url: ""
+    existingSecret: ""
+    tokenKey: token
+
+api:
+  replicaCount: 1
+  port: 8787
+  service:
+    type: ClusterIP
+    port: 8787
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    hosts: []
+    tls: []
+  auth:
+    existingSecret: ""
+    tokenKey: token
+  livenessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+  readinessProbe:
+    initialDelaySeconds: 2
+    periodSeconds: 5
+    timeoutSeconds: 2
+    failureThreshold: 3
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraPodLabels: {}
+  extraPodAnnotations: {}
+
+worker:
+  enabled: true
+  replicaCount: 1
+  network: mainnet
+  intervalMs: 15000
+  arc:
+    enabled: true
+    startBlock: 0
+    confirmations: 12
+    reorgWindow: 0
+    burns: true
+    mints: true
+  stellar:
+    enabled: false
+    startLedger: 1
+    burns: true
+    mints: true
+  livenessProbe:
+    initialDelaySeconds: 10
+    periodSeconds: 15
+    timeoutSeconds: 2
+    failureThreshold: 3
+  readinessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraPodLabels: {}
+  extraPodAnnotations: {}
+
+storeServer:
+  replicaCount: 1
+  port: 8788
+  service:
+    type: ClusterIP
+    port: 8788
+    annotations: {}
+  ingress:
+    enabled: false
+    className: ""
+    annotations: {}
+    hosts: []
+    tls: []
+  auth:
+    existingSecret: ""
+    tokenKey: token
+  startupProbe:
+    periodSeconds: 2
+    timeoutSeconds: 1
+    failureThreshold: 30
+  livenessProbe:
+    initialDelaySeconds: 5
+    periodSeconds: 10
+    timeoutSeconds: 2
+    failureThreshold: 3
+  readinessProbe:
+    initialDelaySeconds: 2
+    periodSeconds: 5
+    timeoutSeconds: 2
+    failureThreshold: 3
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+  podDisruptionBudget:
+    enabled: true
+    minAvailable: 1
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+  extraPodLabels: {}
+  extraPodAnnotations: {}
