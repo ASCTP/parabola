@@ -12,6 +12,13 @@ export {
   type SettlementDependenciesConformanceOptions,
 } from "./chain-adapter.js";
 export {
+  runTransferStoreSuite,
+  runIndexerCursorStoreSuite,
+  runWebhookDeliveryStoreSuite,
+  runWebhookEndpointStoreSuite,
+  type StoreSuiteHooks,
+} from "./stores.js";
+export {
   createSimulatedNetwork,
   type SimulatedBurnRecord,
   type SimulatedFault,

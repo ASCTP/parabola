@@ -61,9 +61,13 @@ export class MemoryTransferStore implements TransferStore {
     }
   }
 
-  async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
+  private read(idempotencyKey: string): TransferRecord | undefined {
     const record = this.records.get(idempotencyKey);
     return record ? clone(record) : undefined;
+  }
+
+  async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
+    return this.read(idempotencyKey);
   }
 
   async list(query: TransferListQuery = {}): Promise<TransferRecord[]> {
