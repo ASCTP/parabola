@@ -39,6 +39,7 @@ import {
 } from "./execution/errors.js";
 import {
   applyServerHardening,
+  assertDecodablePath,
   enforceRequestGuards,
   type HttpServerLimits,
   normalizeRequestPath,
@@ -734,7 +735,7 @@ async function handle(
   if (!enforceRequestGuards(request, response, limits)) {
     return;
   }
-  normalizeRequestPath(request.url);
+  const rawPath = normalizeRequestPath(request.url);
   const url = new URL(
     request.url ?? "/",
     `http://${request.headers.host ?? "localhost"}`,
@@ -778,6 +779,7 @@ async function handle(
     if ((await authorizeRequest(base)) === undefined) {
       return;
     }
+    assertDecodablePath(rawPath);
     if (method !== "POST") {
       methodNotAllowed(response);
       return;
@@ -795,6 +797,7 @@ async function handle(
     if (tokenBucket === undefined) {
       return;
     }
+    assertDecodablePath(rawPath);
     await API_HANDLERS[matched.route.operation.operationId]({
       ...base,
       params: decodeRouteParams(matched.params),
@@ -806,12 +809,14 @@ async function handle(
     if (matched.authenticated && (await authorizeRequest(base)) === undefined) {
       return;
     }
+    assertDecodablePath(rawPath);
     methodNotAllowed(response);
     return;
   }
   if ((await authorizeRequest(base)) === undefined) {
     return;
   }
+  assertDecodablePath(rawPath);
 
   const path = url.pathname;
   if (

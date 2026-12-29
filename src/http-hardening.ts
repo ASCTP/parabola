@@ -69,7 +69,8 @@ export function resolveHttpLimits(
 /**
  * Validates and normalizes an incoming HTTP request path so repeated slashes,
  * encoded slashes, null bytes, or dot-segment traversal cannot bypass routing
- * or authentication.
+ * or authentication. Undecodable segments are left to
+ * {@link assertDecodablePath}, which runs after authentication.
  */
 export function normalizeRequestPath(rawUrl: string | undefined): string {
   const input = rawUrl ?? "/";
@@ -99,7 +100,7 @@ export function normalizeRequestPath(rawUrl: string | undefined): string {
     try {
       decoded = decodeURIComponent(segment);
     } catch {
-      throw new HttpRequestError(400, "Invalid path encoding");
+      continue;
     }
     if (
       decoded === "." ||
@@ -112,6 +113,17 @@ export function normalizeRequestPath(rawUrl: string | undefined): string {
   }
 
   return rawPath;
+}
+
+/** Rejects a path holding a segment that cannot be percent-decoded. */
+export function assertDecodablePath(path: string): void {
+  try {
+    for (const segment of path.split("/")) {
+      decodeURIComponent(segment);
+    }
+  } catch {
+    throw new HttpRequestError(400, "Invalid path encoding");
+  }
 }
 
 export function enforceRequestGuards(

@@ -33,6 +33,7 @@ import {
 } from "./execution/schema-version.js";
 import {
   applyServerHardening,
+  assertDecodablePath,
   enforceRequestGuards,
   type HttpServerLimits,
   normalizeRequestPath,
@@ -706,7 +707,7 @@ async function handle(
   if (!enforceRequestGuards(request, response, limits)) {
     return;
   }
-  normalizeRequestPath(request.url);
+  const rawPath = normalizeRequestPath(request.url);
   const url = requestUrl(request);
   const method = request.method ?? "GET";
   const matched = matchRouteTable(STORE_ROUTE_TABLE, url.pathname, method);
@@ -725,6 +726,7 @@ async function handle(
     if (matched.route.authenticated && !(await authorizeStoreRequest(base))) {
       return;
     }
+    assertDecodablePath(rawPath);
     await STORE_HANDLERS[matched.route.operation.operationId]({
       ...base,
       params: decodeRouteParams(matched.params),
@@ -735,6 +737,7 @@ async function handle(
     if (matched.authenticated && !(await authorizeStoreRequest(base))) {
       return;
     }
+    assertDecodablePath(rawPath);
     if (matched.metricRoute === "/cursors/:stream" && !options.cursorStore) {
       sendJson(response, 501, { error: "Cursor store is not configured" });
       return;
@@ -745,6 +748,7 @@ async function handle(
   if (!(await authorizeStoreRequest(base))) {
     return;
   }
+  assertDecodablePath(rawPath);
   sendJson(response, 404, { error: "Not found" });
 }
 
