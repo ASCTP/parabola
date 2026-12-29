@@ -433,6 +433,9 @@ describe("OpenTelemetry metrics adapter", () => {
     metrics.gauge("parabola_rpc_pool_healthy_endpoints", 2, {
       chain: "arc",
     });
+    metrics.counter("parabola_rate_limit_rejected_total", 1, {
+      route_group: "operate",
+    });
     metrics.counter("parabola_transfers_total", 1, {
       outcome: "success",
       route: "arc->stellar",
@@ -533,7 +536,7 @@ describe("OpenTelemetry metrics adapter", () => {
         },
       },
     });
-    expect(fake.counterAdds).toHaveLength(29);
+    expect(fake.counterAdds).toHaveLength(30);
     expect(fake.counterAdds[0]).toEqual({
       name: "parabola_api_requests_total",
       value: 1,
