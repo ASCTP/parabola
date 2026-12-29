@@ -44,6 +44,7 @@ import {
   rejectTransfer,
 } from "./execution/approvals.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
+import { parseRpcUrls } from "./rpc-pool.js";
 import { formatDoctorReport, runDoctor } from "./doctor.js";
 import {
   CLI_EXIT_CODES,
@@ -95,6 +96,7 @@ import type {
 } from "./indexer/status.js";
 import { createSettlementRuntime } from "./runtime.js";
 import { createStoreServer } from "./store-server.js";
+import { loadWatchSnapshot, runWatch } from "./watch.js";
 import type {
   ChainId,
   Network,
@@ -802,6 +804,41 @@ async function unquarantineCommand(
   return CLI_EXIT_CODES.OK;
 }
 
+async function watchCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "watch");
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const runtime = createSettlementRuntime(store);
+
+  if (booleanFlag(parsed, "json")) {
+    const snapshot = await loadWatchSnapshot(store);
+    write(io, json(snapshot));
+    return CLI_EXIT_CODES.OK;
+  }
+
+  return (await runWatch({
+    loadSnapshot: () => loadWatchSnapshot(store),
+    intervalMs: integerFlag(parsed, "interval", 2_000),
+    allowReconcile: booleanFlag(parsed, "allow-reconcile"),
+    stdout: io.stdout,
+    onReconcile: async (record) => {
+      const outcome = await runtime.reconcile({
+        idempotencyKey: record.idempotencyKey,
+        evidence: {
+          burnTxHash: record.burnTxHash,
+          attestationHash: record.attestationHash,
+          mintTxHash: record.mintTxHash,
+        },
+      });
+      return `${outcome.record.idempotencyKey}: ${outcome.record.phase} (${outcome.changed ? "changed" : "unchanged"})`;
+    },
+  })) as CliExitCode;
+}
+
 async function reconcileCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -1000,6 +1037,21 @@ function arcModeFlag(parsed: ParsedArgs): "poll" | "stream" | undefined {
   return value;
 }
 
+function rpcUrlListFlag(
+  parsed: ParsedArgs,
+  name: string,
+): string | string[] | undefined {
+  const raw = stringFlag(parsed, name);
+  if (raw === undefined) {
+    return undefined;
+  }
+  const urls = parseRpcUrls(raw);
+  if (urls.length === 0) {
+    throw new Error(`--${name} must contain at least one URL`);
+  }
+  return urls.length === 1 ? urls[0] : urls;
+}
+
 function arcOptions(
   parsed: ParsedArgs,
   network: Network,
@@ -1017,6 +1069,7 @@ function arcOptions(
       DEFAULT_ARC_CONFIRMATIONS,
     ) as number,
     reorgWindow: bigintFlag(parsed, "arc-reorg-window"),
+    rpcUrl: rpcUrlListFlag(parsed, "arc-rpc-url"),
     mode: arcModeFlag(parsed),
     wsUrl: stringFlag(parsed, "arc-ws-url"),
     burns: booleanFlag(parsed, "arc-burns", true),
@@ -1035,6 +1088,7 @@ function stellarOptions(
   return {
     network,
     startLedger,
+    rpcUrl: rpcUrlListFlag(parsed, "stellar-rpc-url"),
     burns: booleanFlag(parsed, "stellar-burns", true),
     mints: booleanFlag(parsed, "stellar-mints", true),
   };
@@ -2013,6 +2067,8 @@ async function runCli(
         return await doctorCommand(parsed, io, format);
       case "list":
         return await listCommand(parsed, io, format);
+      case "watch":
+        return await watchCommand(parsed, io);
       case "report":
         return await reportCommand(parsed, io, format);
       case "stuck":

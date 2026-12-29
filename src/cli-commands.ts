@@ -197,6 +197,20 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     examples: ["parabola config show --profile production --json"],
   },
   {
+    name: "watch",
+    summary: "Live terminal dashboard of transfers and indexer status",
+    flags: [
+      STORE[0] as CliFlag,
+      flag("interval", "Refresh interval in ms", {
+        value: "ms",
+        default: 2_000,
+      }),
+      flag("allow-reconcile", "Allow triggering reconcile with 'r' key"),
+      flag("json", "Print one snapshot as JSON"),
+    ],
+    examples: ["parabola watch --interval 5000"],
+  },
+  {
     name: "reconcile",
     summary: "Apply burn, attestation, or mint evidence to a record",
     flags: [
@@ -309,7 +323,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         default: "poll",
       }),
       optional("arc-ws-url", "url", "WebSocket endpoint for Arc streaming"),
+      optional(
+        "arc-rpc-url",
+        "urls",
+        "Arc RPC URL or comma-separated list of URLs",
+      ),
       optional("stellar-start-ledger", "n", "First Stellar ledger to index"),
+      optional(
+        "stellar-rpc-url",
+        "urls",
+        "Stellar RPC URL or comma-separated list of URLs",
+      ),
       flag("arc-burns", "Disable Arc burn indexing", { negated: true }),
       flag("arc-mints", "Disable Arc mint indexing", { negated: true }),
       flag("stellar-burns", "Disable Stellar burn indexing", { negated: true }),

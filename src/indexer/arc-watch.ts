@@ -3,6 +3,7 @@ import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { arcConfig } from "../constants.js";
 import type { TransferStore } from "../execution/contracts.js";
 import type { SettlementLogger, SettlementMetrics } from "../observability.js";
+import type { RpcUrlInput } from "../rpc-pool.js";
 import type { Network } from "../types.js";
 import {
   decodeArcBurnLog,
@@ -78,7 +79,7 @@ export interface ArcWatchOptions {
   startBlock?: bigint;
   confirmations?: number;
   reorgWindow?: bigint;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   wsUrl?: string;
   stream?: string;
   signal?: AbortSignal;
