@@ -106,6 +106,24 @@ describe("chain adapter conformance", () => {
     );
   });
 
+  it("rejects non-function optional read methods on chain adapters", () => {
+    const badBalance = {
+      ...fakeChainAdapter("arc"),
+      getUsdcBalance: "not-a-fn",
+    } as unknown as ChainAdapter;
+    expect(() => assertChainAdapterConforms(badBalance)).toThrow(
+      /getUsdcBalance must be a function when present/,
+    );
+
+    const badAllowance = {
+      ...fakeChainAdapter("arc"),
+      getUsdcAllowance: 123,
+    } as unknown as ChainAdapter;
+    expect(() => assertChainAdapterConforms(badAllowance)).toThrow(
+      /getUsdcAllowance must be a function when present/,
+    );
+  });
+
   it("probes burn, mint, and the recipient check", async () => {
     const adapter = fakeChainAdapter("arc");
 
@@ -220,6 +238,18 @@ describe("settlement dependency conformance", () => {
 
     expect(() => assertSettlementDependenciesConform(value)).toThrow(
       /fees: fastTransferFeeBps must be a function/,
+    );
+  });
+
+  it("rejects non-function checkReachable on attestation adapter", () => {
+    const value = dependencies();
+    value.attestations = {
+      ...value.attestations,
+      checkReachable: "nope",
+    } as unknown as SettlementDependencies["attestations"];
+
+    expect(() => assertSettlementDependenciesConform(value)).toThrow(
+      /checkReachable must be a function when present/,
     );
   });
 
