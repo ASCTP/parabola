@@ -1,8 +1,11 @@
+import type { TransferCosts } from "./costs.js";
 import type { WalletClient } from "viem";
 import type { Keypair } from "@stellar/stellar-sdk";
+import type { TransferMetadata } from "./execution/contracts.js";
 import type { CctpBurnMessage } from "./utils/message.js";
+import type { RetryOption } from "./utils/retry.js";
 
-export type { CctpBurnMessage };
+export type { CctpBurnMessage, TransferMetadata };
 
 export type ChainId = "arc" | "stellar";
 /** Which deployment to transact against. Defaults to "mainnet" wherever it is accepted. */
@@ -52,10 +55,36 @@ export interface TransferOptionsBase {
    */
   stellarRpcUrl?: string;
   /**
+   * Maximum total Stellar fee in stroops tolerated after adding resource and inclusion fee headroom.
+   */
+  maxStellarFee?: number;
+  /**
    * Overrides the Arc RPC URL. Only used for reading receipts; the signer's own
    * client broadcasts. No effect on Stellar.
    */
   arcRpcUrl?: string;
+  /**
+   * Controls EIP-5792 atomic approve+burn batching on Arc smart-account signers.
+   * Default: "auto" (uses atomic batching when supported, falls back to two transactions).
+   */
+  batching?: "auto" | "off";
+  /**
+   * Optional destination-chain address permitted to submit the mint.
+   * When omitted, CCTP sets destinationCaller to zero (any relayer may mint).
+   */
+  destinationCaller?: string;
+  /**
+   * Retry policy for the reads a transfer makes: the Iris fee quote and attestation read,
+   * balance, allowance and recipient checks, and the account and status reads around each
+   * send. Fields left out keep their defaults (3 attempts, 500 ms base, 5 s cap, 30 s
+   * budget). `false` turns retries off. Sends are never retried.
+   */
+  retry?: RetryOption;
+  /**
+   * Stops the transfer between steps with a TransferAbortedError. A request or
+   * transaction already sent is allowed to finish, so the outcome is always known.
+   */
+  signal?: AbortSignal;
 }
 
 /**
@@ -113,6 +142,18 @@ interface TransferParamsBase {
   speed: TransferSpeed;
   /** Which deployment to transact against. Default "mainnet". */
   network?: Network;
+  /**
+   * Caller-supplied string metadata for the durable runtime. Stored in the transfer
+   * store and sent to webhook receivers, never placed on chain. At most 32 entries,
+   * keys 1-64 chars from A-Za-z0-9._-, values up to 256 printable ASCII chars.
+   */
+  metadata?: TransferMetadata;
+  /**
+   * Caller-supplied labels for the durable runtime. Stored and filtered in the
+   * transfer store, never placed on chain. At most 32 unique tags, 1-64 chars from
+   * A-Za-z0-9._:/-.
+   */
+  tags?: string[];
 }
 
 export interface TransferResult {
@@ -123,6 +164,28 @@ export interface TransferResult {
   mintTxHash: string;
   fee: string;
   durationMs: number;
+  /** What the transfer actually paid, when the dependencies can read it. */
+  costs?: TransferCosts;
+}
+
+export type EstimatedDurationSource = "default" | "observed";
+
+export interface DurationEstimate {
+  /** Median (p50) observed completion time in whole seconds. */
+  medianSeconds: number;
+  /** Ninetieth-percentile (p90) observed completion time in whole seconds. */
+  p90Seconds: number;
+  /** Number of completed transfers used to compute the percentiles. */
+  sampleCount: number;
+}
+
+export interface DurationEstimator {
+  estimate(query: {
+    from: ChainId;
+    to: ChainId;
+    network: Network;
+    speed: TransferMode;
+  }): Promise<DurationEstimate | undefined>;
 }
 
 export interface EstimateFeeParams {
@@ -132,11 +195,17 @@ export interface EstimateFeeParams {
   speed: TransferSpeed;
   /** Which deployment to quote against. Default "mainnet". */
   network?: Network;
+  /** Optional observed-duration estimator backed by a durable transfer store. */
+  durationEstimator?: DurationEstimator;
 }
 
 export interface FeeEstimate {
   protocolFee: string;
   estimatedDurationSeconds: number;
+  /** Ninetieth-percentile observed duration in seconds when `estimatedDurationSource` is `"observed"`. */
+  estimatedDurationP90Seconds?: number;
+  /** Whether `estimatedDurationSeconds` came from fixed defaults or observed transfer history. */
+  estimatedDurationSource: EstimatedDurationSource;
   transferMode: TransferMode;
 }
 
@@ -154,8 +223,16 @@ export interface CompleteMintOptions {
    * rate-limited; supply your own provider for real usage. No effect on Arc.
    */
   stellarRpcUrl?: string;
+  /**
+   * Maximum total Stellar fee in stroops tolerated after adding resource and inclusion fee headroom.
+   */
+  maxStellarFee?: number;
   /** Overrides the Arc RPC URL. No effect on Stellar. */
   arcRpcUrl?: string;
+  /** Retry policy for reads. See TransferOptionsBase.retry. */
+  retry?: RetryOption;
+  /** Stops the completion between steps. See TransferOptionsBase.signal. */
+  signal?: AbortSignal;
 }
 
 /**
@@ -188,6 +265,7 @@ interface CompleteMintParamsBase {
 export interface CompleteMintResult {
   mintTxHash: string;
   attestationHash: string;
+  costs?: TransferCosts;
 }
 
 export interface ResolveBurnParams {
@@ -207,4 +285,80 @@ export interface ResolveBurnParams {
 export interface ResolvedBurn extends CctpBurnMessage {
   /** Circle's attestation for the burn, or null while it is still pending. */
   attestation: string | null;
+}
+
+export type SimulationCheckStatus = "pass" | "fail" | "unknown";
+
+export type SimulationCheckName =
+  | "route"
+  | "iris"
+  | "fee"
+  | "source_balance"
+  | "allowance"
+  | "destination_recipient"
+  | "destination_signer"
+  | "policy";
+
+export interface SimulationCheck {
+  name: SimulationCheckName;
+  status: SimulationCheckStatus;
+  reason: string;
+}
+
+/**
+ * Parameters for simulateTransfer(). Accepts any TransferParams directly, and also allows
+ * omitting `signer` (optionally supplying `sourceAddress` instead) for read-only callers
+ * such as the CLI or HTTP API.
+ */
+export type SimulateTransferParams = TransferParamsBase & {
+  /**
+   * Optional source account address used for balance and allowance checks when `signer`
+   * is not provided (for example from the CLI or HTTP API). When `signer` carries an
+   * address, the signer's address takes precedence.
+   */
+  sourceAddress?: string;
+} & (
+    | {
+        from: "arc";
+        to: "stellar";
+        signer?: ArcSigner;
+        options?: StellarDestinationOptions;
+      }
+    | {
+        from: "stellar";
+        to: "arc";
+        signer?: StellarSigner;
+        options?: ArcDestinationOptions;
+      }
+    | {
+        from: ChainId;
+        to: ChainId;
+        signer?: undefined;
+        options?: TransferOptionsBase;
+      }
+  );
+
+export interface SimulateTransferReport {
+  /**
+   * True when no check failed. Checks with status `"unknown"` mean the check could not be
+   * performed with the supplied inputs and do not mark `ok` false.
+   */
+  ok: boolean;
+  from: ChainId;
+  to: ChainId;
+  network: Network;
+  amount: string;
+  recipient: string;
+  /** Resolved transfer mode after applying maxFee/maxWait fallback, or null when unknown. */
+  transferMode: TransferMode | null;
+  /** Quoted protocol fee in whole USDC ("0" for standard), or null when unknown. */
+  fee: string | null;
+  /** CCTP minFinalityThreshold (1000 for fast, 2000 for standard), or null when unknown. */
+  minFinalityThreshold: number | null;
+  /** Whether a USDC approve transaction will be needed before burning, or null when unknown. */
+  approvalNeeded: boolean | null;
+  /** Whether a valid destinationSigner is supplied so transfer() can finish minting in one call. */
+  singleCallCompletion: boolean;
+  /** Ordered list of pre-flight check outcomes. */
+  checks: SimulationCheck[];
 }

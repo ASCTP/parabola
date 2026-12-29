@@ -1,0 +1,129 @@
+openapi: 3.1.0
+info:
+  title: Parabola Operations & Store HTTP API
+  version: 0.5.0
+  description: HTTP operations API and remote store endpoints for @asctp/parabola.
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+paths:
+  /health:
+    get:
+      summary: Health check
+      responses:
+        "200":
+          description: Service is healthy.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status:
+                    type: string
+                    example: ok
+  /metrics:
+    get:
+      summary: Prometheus text exposition metrics
+      description: >-
+        Exposes aggregated counters, gauges, and histograms in Prometheus text
+        format 0.0.4 when a Prometheus-exposable `metrics` sink (`PrometheusMetrics`
+        or `MemoryMetrics`) is configured on the API or store server. Protected by
+        bearer authentication when `token` is set unless `metricsPublic: true`.
+        Returns 404 when no exposable metrics sink is configured.
+      security:
+        - bearerAuth: []
+        - {}
+      responses:
+        "200":
+          description: Prometheus text exposition payload.
+          content:
+            text/plain; version=0.0.4; charset=utf-8:
+              schema:
+                type: string
+        "401":
+          description: Unauthorized when token auth is enabled and metricsPublic is false.
+        "404":
+          description: No exposable metrics sink is configured.
+  /transfers:
+    get:
+      summary: List transfers
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: List of stored transfer records.
+  /transfers/{idempotencyKey}:
+    get:
+      summary: Get transfer by idempotency key
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: idempotencyKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Transfer record found.
+        "404":
+          description: Transfer not found.
+  /transfers/{idempotencyKey}/reconcile:
+    post:
+      summary: Reconcile transfer evidence
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: idempotencyKey
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Reconciliation outcome.
+  /index/{chain}/{kind}:
+    post:
+      summary: Index chain events in a block or ledger range
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: chain
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [arc, stellar]
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [burns, mints]
+      responses:
+        "200":
+          description: Indexing summary.
+  /sync/{chain}/{kind}:
+    post:
+      summary: Advance cursor and sync chain events
+      security:
+        - bearerAuth: []
+      parameters:
+        - name: chain
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [arc, stellar]
+        - name: kind
+          in: path
+          required: true
+          schema:
+            type: string
+            enum: [burns, mints]
+      responses:
+        "200":
+          description: Sync result.
