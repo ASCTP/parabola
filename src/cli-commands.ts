@@ -414,6 +414,34 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     examples: ["parabola store migrate --backup-dir .parabola/backups"],
   },
   {
+    name: "store prune",
+    summary: "Archive and delete old terminal transfer records",
+    flags: [
+      STORE[0] as CliFlag,
+      ...CLI_OUTPUT_FLAGS,
+      required(
+        "older-than",
+        "days",
+        "Prune terminal records older than N days",
+      ),
+      optional("archive-dir", "path", "Directory for daily NDJSON archives"),
+      flag("yes", "Execute archival and deletion (default: dry-run)"),
+    ],
+    examples: [
+      "parabola store prune --older-than 90 --archive-dir .parabola/archive --yes",
+    ],
+  },
+  {
+    name: "store import",
+    summary: "Re-import archived transfer records",
+    flags: [
+      STORE[0] as CliFlag,
+      ...CLI_OUTPUT_FLAGS,
+      required("from", "path", "NDJSON archive file or directory"),
+    ],
+    examples: ["parabola store import --from .parabola/archive"],
+  },
+  {
     name: "webhooks failed",
     summary: "List failed webhook deliveries",
     flags: [

@@ -194,3 +194,13 @@ export {
   type MigrateTransferStoreOptions,
   type MigrateTransferStoreResult,
 } from "./timeline.js";
+export {
+  createDirectoryArchiveSink,
+  createFunctionArchiveSink,
+  importArchivedTransfers,
+  pruneTransfers,
+  type ArchiveSink,
+  type ImportArchiveSummary,
+  type PrunePolicy,
+  type PruneSummary,
+} from "./prune.js";

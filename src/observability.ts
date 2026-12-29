@@ -561,6 +561,18 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
       "Total webhook deliveries deferred due to rate limits or adaptive backoff.",
     labels: ["endpoint_id", "reason"],
   },
+  parabola_transfers_archived_total: {
+    name: "parabola_transfers_archived_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description: "Total terminal transfer records written to an archive sink.",
+  },
+  parabola_transfers_pruned_total: {
+    name: "parabola_transfers_pruned_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description: "Total terminal transfer records pruned from the store.",
+  },
 };
 
 export interface OpenTelemetryMetricsOptions {
@@ -854,6 +866,13 @@ export const PARABOLA_LOG_EVENTS = {
     component: "indexer",
     level: "warn",
     description: "An indexer cursor was rewound after detecting a chain reorg.",
+  },
+  "transfers.pruned": {
+    event: "transfers.pruned",
+    component: "executor",
+    level: "info",
+    description:
+      "A retention pass archived or pruned terminal transfer records.",
   },
 } as const satisfies Record<string, LogEventDefinition>;
 
