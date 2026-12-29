@@ -57,6 +57,7 @@ import type { TransferStore } from "./execution/contracts.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { findStuckTransfers, unquarantineTransfer } from "./execution/stuck.js";
 import { RemoteTransferStore } from "./execution/remote-store.js";
+import { reconcileStale } from "./execution/stale-reconciler.js";
 import {
   parseTransferQueryParams,
   queryTransferStore,
@@ -755,6 +756,22 @@ async function reconcileCommand(
   deps: CliDependencies,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, "reconcile");
+  const { store } = openStores(parsed);
+  if (booleanFlag(parsed, "stale")) {
+    const summary = await reconcileStale(store, {
+      staleAfterMs: integerFlag(parsed, "stale-after"),
+      concurrency: integerFlag(parsed, "concurrency"),
+      rateLimitPerSecond: integerFlag(parsed, "rate-limit"),
+      limit: integerFlag(parsed, "limit"),
+    });
+    write(
+      io,
+      formatOutput(format, summary, () => {
+        return `scanned: ${summary.scanned}, repaired: ${summary.repaired}, unchanged: ${summary.unchanged}, skipped: ${summary.skipped}, failed: ${summary.failed}`;
+      }),
+    );
+    return summary.failed > 0 ? CLI_EXIT_CODES.ERROR : CLI_EXIT_CODES.OK;
+  }
   const idempotencyKey = requiredStringFlag(parsed, "key");
   const evidence = {
     burnTxHash: stringFlag(parsed, "burn-tx"),
@@ -771,7 +788,6 @@ async function reconcileCommand(
     );
   }
 
-  const { store } = openStores(parsed);
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const outcome = await runtime.reconcile({ idempotencyKey, evidence });
 

@@ -93,6 +93,18 @@ export {
   type TransferEvidence,
 } from "./reconciler.js";
 export {
+  DEFAULT_STALE_AFTER_MS,
+  DEFAULT_STALE_CONCURRENCY,
+  DEFAULT_STALE_PHASES,
+  DEFAULT_STALE_RATE_LIMIT_PER_SEC,
+  reconcileStale,
+  type ReconcileStaleOptions,
+  type StaleReconcileOutcomeStatus,
+  type StaleReconcileProgress,
+  type StaleReconcileRecordResult,
+  type StaleReconcileSummary,
+} from "./stale-reconciler.js";
+export {
   DEFAULT_MAX_PHASE_ATTEMPTS,
   DEFAULT_STUCK_THRESHOLDS,
   applyPhaseFailure,
