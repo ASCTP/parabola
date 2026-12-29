@@ -179,6 +179,20 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     ],
   },
   {
+    name: "watch",
+    summary: "Live terminal dashboard of transfers and indexer status",
+    flags: [
+      STORE[0] as CliFlag,
+      flag("interval", "Refresh interval in ms", {
+        value: "ms",
+        default: 2_000,
+      }),
+      flag("allow-reconcile", "Allow triggering reconcile with 'r' key"),
+      flag("json", "Print one snapshot as JSON"),
+    ],
+    examples: ["parabola watch --interval 5000"],
+  },
+  {
     name: "reconcile",
     summary: "Apply burn, attestation, or mint evidence to a record",
     flags: [
