@@ -1,14 +1,21 @@
 import {
   approveUsdcOnArc,
   burnUsdcOnArcWithStellarForward,
+  getArcUsdcAllowance,
+  getArcUsdcBalance,
+  readArcTransactionReceiptFee,
   receiveMessageOnArc,
 } from "../chains/arc.js";
 import {
   approveUsdcOnStellar,
   burnUsdcOnStellar,
   checkStellarRecipientReady,
+  getStellarUsdcAllowance,
+  getStellarUsdcBalance,
   mintAndForwardOnStellar,
+  readStellarTransactionFee,
 } from "../chains/stellar.js";
+import { arcNetworkFee, type CostReader, stellarNetworkFee } from "../costs.js";
 import { ARC_DOMAIN, STELLAR_DOMAIN, stellarConfig } from "../constants.js";
 import {
   fetchFastTransferFeeBps,
@@ -21,6 +28,7 @@ import type {
   FeeAdapter,
   SettlementDependencies,
 } from "../kernel/contracts.js";
+import type { SettlementTracer } from "../observability.js";
 import type {
   ArcSigner,
   ChainId,
@@ -105,6 +113,24 @@ const arcChainAdapter: ChainAdapter = {
     });
     return { transactionHash };
   },
+
+  async getUsdcBalance(request) {
+    return getArcUsdcBalance(
+      request.address,
+      request.network,
+      request.rpcUrl,
+      request.retry,
+    );
+  },
+
+  async getUsdcAllowance(request) {
+    return getArcUsdcAllowance(
+      request.owner,
+      request.network,
+      request.rpcUrl,
+      request.retry,
+    );
+  },
 };
 
 const stellarChainAdapter: ChainAdapter = {
@@ -122,6 +148,7 @@ const stellarChainAdapter: ChainAdapter = {
       signer,
       request.network,
       request.rpcUrl,
+      request.retry,
     );
     const transactionHash = await burnUsdcOnStellar({
       amountRaw: request.amountRaw,
@@ -132,6 +159,7 @@ const stellarChainAdapter: ChainAdapter = {
       signer,
       network: request.network,
       rpcUrl: request.rpcUrl,
+      retry: request.retry,
     });
     return { transactionHash };
   },
@@ -147,6 +175,7 @@ const stellarChainAdapter: ChainAdapter = {
       signer,
       network: request.network,
       rpcUrl: request.rpcUrl,
+      retry: request.retry,
     });
     return { transactionHash };
   },
@@ -156,6 +185,7 @@ const stellarChainAdapter: ChainAdapter = {
       request.recipient,
       request.network,
       request.rpcUrl,
+      request.retry,
     );
     if (!status.exists) {
       throw new Error(
@@ -168,55 +198,151 @@ const stellarChainAdapter: ChainAdapter = {
       );
     }
   },
-};
 
-const irisAttestationAdapter: AttestationAdapter = {
-  async read(request) {
-    const message = await getAttestation({
-      sourceDomain: domainFor(request.source),
-      transactionHash: request.transactionHash,
-      useSandbox: useSandbox(request.network),
-    });
-    return {
-      attestation: message.attestation,
-      message: message.message,
-      status: message.status,
-    };
+  async getUsdcBalance(request) {
+    return getStellarUsdcBalance(
+      request.address,
+      request.network,
+      request.rpcUrl,
+      request.retry,
+    );
   },
 
-  async poll(request) {
-    const message = await pollForAttestation({
-      sourceDomain: domainFor(request.source),
-      transactionHash: request.transactionHash,
-      useSandbox: useSandbox(request.network),
-      pollInterval: request.pollInterval,
-      pollTimeout: request.pollTimeout,
-    });
-    return {
-      attestation: message.attestation,
-      message: message.message,
-      status: message.status,
-    };
-  },
-};
-
-const irisFeeAdapter: FeeAdapter = {
-  fastTransferFeeBps(request) {
-    return fetchFastTransferFeeBps(
-      domainFor(request.from),
-      domainFor(request.to),
-      useSandbox(request.network),
+  async getUsdcAllowance(request) {
+    return getStellarUsdcAllowance(
+      request.owner,
+      request.network,
+      request.rpcUrl,
+      request.retry,
     );
   },
 };
+
+export interface DefaultSettlementDependenciesOptions {
+  tracer?: SettlementTracer;
+}
+
+function createIrisAttestationAdapter(
+  tracer?: SettlementTracer,
+): AttestationAdapter {
+  return {
+    async read(request) {
+      const message = await getAttestation({
+        sourceDomain: domainFor(request.source),
+        transactionHash: request.transactionHash,
+        useSandbox: useSandbox(request.network),
+        retry: request.retry,
+        ...(tracer
+          ? {
+              tracer,
+              parentTraceContext: request.traceContext,
+              route: request.route,
+              network: request.network,
+              idempotencyKey: request.idempotencyKey,
+            }
+          : {}),
+      });
+      return {
+        attestation: message.attestation,
+        message: message.message,
+        status: message.status,
+      };
+    },
+
+    async poll(request) {
+      const message = await pollForAttestation({
+        sourceDomain: domainFor(request.source),
+        transactionHash: request.transactionHash,
+        useSandbox: useSandbox(request.network),
+        pollInterval: request.pollInterval,
+        pollTimeout: request.pollTimeout,
+        signal: request.signal,
+        ...(tracer
+          ? {
+              tracer,
+              parentTraceContext: request.traceContext,
+              route: request.route,
+              network: request.network,
+              idempotencyKey: request.idempotencyKey,
+            }
+          : {}),
+      });
+      return {
+        attestation: message.attestation,
+        message: message.message,
+        status: message.status,
+      };
+    },
+  };
+}
+
+function createIrisFeeAdapter(tracer?: SettlementTracer): FeeAdapter {
+  return {
+    fastTransferFeeBps(request) {
+      if (!tracer) {
+        return fetchFastTransferFeeBps(
+          domainFor(request.from),
+          domainFor(request.to),
+          useSandbox(request.network),
+          undefined,
+          request.retry,
+        );
+      }
+      return fetchFastTransferFeeBps(
+        domainFor(request.from),
+        domainFor(request.to),
+        useSandbox(request.network),
+        {
+          tracer,
+          parentTraceContext: request.traceContext,
+          route: `${request.from}->${request.to}`,
+          network: request.network,
+          idempotencyKey: request.idempotencyKey,
+        },
+        request.retry,
+      );
+    },
+  };
+}
 
 const chainAdapters = new ChainAdapterRegistry([
   arcChainAdapter,
   stellarChainAdapter,
 ]);
 
-export const defaultSettlementDependencies: SettlementDependencies = {
-  chains: chainAdapters.toRecord(),
-  attestations: irisAttestationAdapter,
-  fees: irisFeeAdapter,
+/** Reads fees from the Arc receipt and from Stellar `getTransaction`. */
+export const rpcCostReader: CostReader = {
+  async networkFee(request) {
+    if (request.chain === "arc") {
+      const receipt = await readArcTransactionReceiptFee(
+        request.transactionHash,
+        request.network,
+        request.rpcUrl,
+      );
+      return arcNetworkFee(request.step, request.transactionHash, receipt);
+    }
+    const report = await readStellarTransactionFee(
+      request.transactionHash,
+      request.network,
+      request.rpcUrl,
+    );
+    return report
+      ? stellarNetworkFee(request.step, request.transactionHash, report)
+      : undefined;
+  },
 };
+
+export function createDefaultSettlementDependencies(
+  options: DefaultSettlementDependenciesOptions = {},
+): SettlementDependencies {
+  return {
+    chains: chainAdapters.toRecord(),
+    attestations: createIrisAttestationAdapter(options.tracer),
+    fees: createIrisFeeAdapter(options.tracer),
+    costs: rpcCostReader,
+    ...(options.tracer ? { tracer: options.tracer } : {}),
+  };
+}
+
+export const defaultSettlementDependencies: SettlementDependencies =
+  createDefaultSettlementDependencies();

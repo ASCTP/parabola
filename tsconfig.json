@@ -13,8 +13,20 @@
     "forceConsistentCasingInFileNames": true,
     "resolveJsonModule": true,
     "isolatedModules": true,
-    "outDir": "dist"
+    "outDir": "dist",
+    "baseUrl": ".",
+    "paths": {
+      "@asctp/parabola": ["./src/index.ts"],
+      "@asctp/parabola/execution": ["./src/execution/index.ts"],
+      "@asctp/parabola/indexer": ["./src/indexer/index.ts"],
+      "@asctp/parabola/runtime": ["./src/runtime.ts"],
+      "@asctp/parabola/api": ["./src/api.ts"],
+      "@asctp/parabola/observability": ["./src/observability.ts"],
+      "@asctp/parabola/conformance": ["./src/conformance/index.ts"],
+      "@asctp/parabola/providers": ["./src/providers/index.ts"],
+      "@asctp/parabola/webhooks": ["./src/webhooks/index.ts"]
+    }
   },
-  "include": ["src", "tests"],
+  "include": ["src", "tests", "packages/create-parabola-app/src"],
   "exclude": ["dist", "node_modules"]
 }
