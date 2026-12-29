@@ -1,4 +1,5 @@
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
+import { CURRENT_SCHEMA_VERSIONS } from "../execution/schema-version.js";
 import type { IndexerCursor, IndexerCursorStore } from "../indexer/cursor.js";
 import type {
   WebhookEndpoint,
@@ -22,6 +23,7 @@ const RECIPIENT = "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
 
 function record(overrides: Partial<TransferRecord> = {}): TransferRecord {
   return {
+    schemaVersion: CURRENT_SCHEMA_VERSIONS.transfer,
     idempotencyKey: "order-1",
     phase: "planned",
     from: "arc",
@@ -167,6 +169,7 @@ export function runTransferStoreSuite(
 
 function cursor(overrides: Partial<IndexerCursor> = {}): IndexerCursor {
   return {
+    schemaVersion: CURRENT_SCHEMA_VERSIONS.cursor,
     stream: "arc:mainnet:burns",
     blockNumber: 100n,
     blockHash: `0x${"a".repeat(64)}`,
@@ -223,6 +226,7 @@ function endpoint(
   overrides: Partial<WebhookEndpoint> = {},
 ): WebhookEndpoint {
   return {
+    schemaVersion: CURRENT_SCHEMA_VERSIONS.webhookEndpoint,
     id,
     url: `https://example.com/${id}`,
     secret: `secret_${id}`,
@@ -270,7 +274,7 @@ function delivery(
   overrides: Partial<WebhookDelivery> = {},
 ): WebhookDelivery {
   return {
-    schemaVersion: 1,
+    schemaVersion: CURRENT_SCHEMA_VERSIONS.webhookDelivery,
     id,
     eventId: `evt_${id}`,
     endpointId: "endpoint_1",
