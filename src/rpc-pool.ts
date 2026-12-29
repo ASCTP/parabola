@@ -1,5 +1,5 @@
 import { rpc } from "@stellar/stellar-sdk";
-import { custom, http, type Transport } from "viem";
+import { custom, http, type HttpTransportConfig, type Transport } from "viem";
 import type { SettlementMetrics } from "./observability.js";
 
 export type RpcUrlInput = string | readonly string[];
@@ -516,15 +516,17 @@ export function createRpcPool(
 /**
  * Returns a standard single-endpoint viem `http()` transport when a single URL is
  * configured (preserving exact single-URL behavior), or a health-scored pooled
- * transport when multiple URLs (or a comma-separated list) are provided.
+ * transport when multiple URLs (or a comma-separated list) are provided. The optional
+ * httpOptions apply to the single-URL http() transport only.
  */
 export function arcTransportFor(
   rpcUrl: RpcUrlInput | undefined,
   fallbackUrl: string,
+  httpOptions?: HttpTransportConfig,
 ): Transport {
   const urls = parseRpcUrls(rpcUrl, fallbackUrl);
   if (urls.length <= 1) {
-    return http(urls[0] ?? fallbackUrl);
+    return http(urls[0] ?? fallbackUrl, httpOptions);
   }
   return createRpcPool(urls, { chain: "arc" }).viemTransport();
 }

@@ -1,0 +1,10 @@
+{
+  "endpoint": "messages/26?transactionHash=<unknown>",
+  "network": "testnet",
+  "status": 404,
+  "contentType": "application/json",
+  "recordedAt": "2026-12-16",
+  "body": {
+    "error": "Message not found for provided parameters"
+  }
+}

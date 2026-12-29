@@ -1,3 +1,4 @@
+import type { SettlementTracer, TraceContext } from "../observability.js";
 import type { RpcUrlInput } from "../rpc-pool.js";
 import type {
   ChainId,
@@ -7,10 +8,15 @@ import type {
   ResolveBurnParams,
   ResolvedBurn,
   Signer,
+  SimulateTransferParams,
+  SimulateTransferReport,
   TransferMode,
   TransferParams,
   TransferResult,
 } from "../types.js";
+import type { SettlementMetrics } from "../observability.js";
+import type { RetryContext } from "../utils/retry.js";
+import type { CostReader, TransferCosts } from "../costs.js";
 import type { TransferPhase } from "./state.js";
 
 export interface BurnRequest {
@@ -23,6 +29,8 @@ export interface BurnRequest {
   minFinalityThreshold: number;
   signer: Signer;
   rpcUrl?: RpcUrlInput;
+  /** Applies to the reads around the send (account, status), never to the send itself. */
+  retry?: RetryContext;
 }
 
 export interface BurnReceipt {
@@ -37,6 +45,8 @@ export interface MintRequest {
   attestation: `0x${string}`;
   signer: Signer;
   rpcUrl?: RpcUrlInput;
+  /** Applies to the reads around the send (account, status), never to the send itself. */
+  retry?: RetryContext;
 }
 
 export interface MintReceipt {
@@ -47,6 +57,21 @@ export interface RecipientCheckRequest {
   recipient: string;
   network: Network;
   rpcUrl?: RpcUrlInput;
+  retry?: RetryContext;
+}
+
+export interface BalanceCheckRequest {
+  address: string;
+  network: Network;
+  rpcUrl?: RpcUrlInput;
+  retry?: RetryContext;
+}
+
+export interface AllowanceCheckRequest {
+  owner: string;
+  network: Network;
+  rpcUrl?: RpcUrlInput;
+  retry?: RetryContext;
 }
 
 export interface ChainAdapter {
@@ -54,6 +79,8 @@ export interface ChainAdapter {
   burn(request: BurnRequest): Promise<BurnReceipt>;
   mint(request: MintRequest): Promise<MintReceipt>;
   assertCanReceive?(request: RecipientCheckRequest): Promise<void>;
+  getUsdcBalance?(request: BalanceCheckRequest): Promise<bigint>;
+  getUsdcAllowance?(request: AllowanceCheckRequest): Promise<bigint>;
 }
 
 export interface AttestationRecord {
@@ -66,22 +93,38 @@ export interface AttestationReadRequest {
   source: ChainId;
   transactionHash: string;
   network: Network;
+  retry?: RetryContext;
+  traceContext?: TraceContext;
+  route?: string;
+  idempotencyKey?: string;
 }
 
 export interface AttestationPollRequest extends AttestationReadRequest {
   pollInterval?: number;
   pollTimeout?: number;
+  /** Stops polling between requests. A request already sent is allowed to finish. */
+  signal?: AbortSignal;
+}
+
+export interface AttestationReachabilityRequest {
+  from: ChainId;
+  to: ChainId;
+  network: Network;
 }
 
 export interface AttestationAdapter {
   read(request: AttestationReadRequest): Promise<AttestationRecord>;
   poll(request: AttestationPollRequest): Promise<AttestationRecord>;
+  checkReachable?(request: AttestationReachabilityRequest): Promise<void>;
 }
 
 export interface FeeRequest {
   from: ChainId;
   to: ChainId;
   network: Network;
+  retry?: RetryContext;
+  traceContext?: TraceContext;
+  idempotencyKey?: string;
 }
 
 export interface FeeAdapter {
@@ -92,6 +135,9 @@ export interface SettlementDependencies {
   chains: Record<ChainId, ChainAdapter>;
   attestations: AttestationAdapter;
   fees: FeeAdapter;
+  /** Reads what each confirmed step paid. Without it, records carry no `costs`. */
+  costs?: CostReader;
+  tracer?: SettlementTracer;
 }
 
 export interface TransferProgress {
@@ -101,6 +147,8 @@ export interface TransferProgress {
   mintTxHash?: string;
   transferMode?: TransferMode;
   fee?: string;
+  /** Costs learned so far. Merge into what the record already has. */
+  costs?: Partial<TransferCosts>;
 }
 
 export type TransferProgressHandler = (
@@ -109,6 +157,12 @@ export type TransferProgressHandler = (
 
 export interface TransferRunOptions {
   onProgress?: TransferProgressHandler;
+  /** Receives retry attempt and failure counts for the reads this run makes. */
+  metrics?: SettlementMetrics;
+  /** Checked between phases. Takes precedence over `options.signal` on the params. */
+  signal?: AbortSignal;
+  traceContext?: TraceContext;
+  idempotencyKey?: string;
 }
 
 export interface SettlementKernel {
@@ -121,4 +175,13 @@ export interface SettlementKernel {
     options?: TransferRunOptions,
   ): Promise<CompleteMintResult>;
   resolveBurn(params: ResolveBurnParams): Promise<ResolvedBurn>;
+  simulateTransfer?(
+    params: SimulateTransferParams,
+  ): Promise<SimulateTransferReport>;
+}
+
+export interface DefaultSettlementKernel extends SettlementKernel {
+  simulateTransfer(
+    params: SimulateTransferParams,
+  ): Promise<SimulateTransferReport>;
 }
