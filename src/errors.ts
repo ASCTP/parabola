@@ -1,3 +1,5 @@
+import type { TransferPhase } from "./kernel/state.js";
+
 /**
  * Thrown by transfer() for any failure that happens after the source-chain burn has
  * already succeeded: attestation polling (timeout or otherwise), or the destination-chain
@@ -14,6 +16,7 @@ export class TransferError extends Error {
    * treat the transfer as lost. Undefined for failures with no more specific classification.
    */
   readonly code?: TransferErrorCode;
+  readonly retryable: boolean;
 
   constructor(
     message: string,
@@ -26,10 +29,11 @@ export class TransferError extends Error {
     this.burnTxHash = burnTxHash;
     this.attestationHash = attestationHash;
     this.code = code;
+    this.retryable = code === "ATTESTATION_NOT_READY";
   }
 }
 
-export type TransferErrorCode = "ATTESTATION_NOT_READY";
+export type TransferErrorCode = "ATTESTATION_NOT_READY" | "TRANSFER_FAILED";
 
 /**
  * Thrown when a burn has been confirmed on the source chain but Circle has not attested it
@@ -42,6 +46,8 @@ export type TransferErrorCode = "ATTESTATION_NOT_READY";
  * Carries burnTxHash so the caller can retry with completeMint() after a delay.
  */
 export class AttestationNotReadyError extends Error {
+  readonly code = "ATTESTATION_NOT_READY" as const;
+  readonly retryable = true as const;
   readonly burnTxHash: string;
 
   constructor(message: string, burnTxHash: string) {
@@ -57,13 +63,21 @@ export class AttestationNotReadyError extends Error {
  * being slow, and the caller only learns something is wrong when the poll window expires.
  */
 export class IrisRequestError extends Error {
+  readonly code = "IRIS_REQUEST_FAILED" as const;
+  readonly retryable: boolean;
   /** HTTP status, or undefined when the request failed before a response arrived. */
   readonly status?: number;
+  /** How long Iris asked callers to wait, from its Retry-After header. */
+  readonly retryAfterMs?: number;
 
-  constructor(message: string, status?: number) {
+  constructor(message: string, status?: number, retryAfterMs?: number) {
     super(message);
     this.name = "IrisRequestError";
     this.status = status;
+    if (retryAfterMs !== undefined) {
+      this.retryAfterMs = retryAfterMs;
+    }
+    this.retryable = status === undefined || status >= 500 || status === 429;
   }
 }
 
@@ -76,11 +90,173 @@ export class IrisRequestError extends Error {
  * rather than the hash being silently discarded along with the thrown error.
  */
 export class SubmissionTimeoutError extends Error {
+  readonly code = "SUBMISSION_TIMEOUT" as const;
+  readonly retryable = true as const;
   readonly hash: string;
 
   constructor(message: string, hash: string) {
     super(message);
     this.name = "SubmissionTimeoutError";
     this.hash = hash;
+  }
+}
+
+export interface ParabolaErrorMetadata {
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly description: string;
+}
+
+export const PARABOLA_ERROR_CODES = {
+  TRANSFER_FAILED: {
+    code: "TRANSFER_FAILED",
+    retryable: false,
+    description: "Transfer failed after burn submission",
+  },
+  ATTESTATION_NOT_READY: {
+    code: "ATTESTATION_NOT_READY",
+    retryable: true,
+    description: "Circle Iris has not attested the burn yet",
+  },
+  IRIS_REQUEST_FAILED: {
+    code: "IRIS_REQUEST_FAILED",
+    retryable: true,
+    description: "Circle Iris HTTP request failed",
+  },
+  SUBMISSION_TIMEOUT: {
+    code: "SUBMISSION_TIMEOUT",
+    retryable: true,
+    description: "Transaction broadcast timed out waiting for confirmation",
+  },
+  INVALID_STATE_TRANSITION: {
+    code: "INVALID_STATE_TRANSITION",
+    retryable: false,
+    description: "Illegal transfer state machine transition",
+  },
+  TRANSFER_PROGRESS_ERROR: {
+    code: "TRANSFER_PROGRESS_ERROR",
+    retryable: false,
+    description: "Progress callback or kernel step failed",
+  },
+  INVALID_IDEMPOTENCY_KEY: {
+    code: "INVALID_IDEMPOTENCY_KEY",
+    retryable: false,
+    description: "Idempotency key is empty or invalid",
+  },
+  TRANSFER_CONFLICT: {
+    code: "TRANSFER_CONFLICT",
+    retryable: false,
+    description: "Transfer record conflicts with existing state or parameters",
+  },
+  TRANSFER_NOT_FOUND: {
+    code: "TRANSFER_NOT_FOUND",
+    retryable: false,
+    description: "Transfer record was not found",
+  },
+  TRANSFER_EVIDENCE_CONFLICT: {
+    code: "TRANSFER_EVIDENCE_CONFLICT",
+    retryable: false,
+    description: "Reconciliation evidence conflicts with recorded hashes",
+  },
+  TRANSFER_LEASE_LOST: {
+    code: "TRANSFER_LEASE_LOST",
+    retryable: true,
+    description: "Worker lost its execution lease before completing",
+  },
+  TRANSFER_PERSISTENCE_FAILED: {
+    code: "TRANSFER_PERSISTENCE_FAILED",
+    retryable: true,
+    description: "Persisting a transfer record to the store failed",
+  },
+  REMOTE_STORE_ERROR: {
+    code: "REMOTE_STORE_ERROR",
+    retryable: true,
+    description: "Remote transfer/cursor store HTTP request failed",
+  },
+} as const satisfies Record<string, ParabolaErrorMetadata>;
+
+const CLASS_NAME_TO_METADATA: Record<
+  string,
+  { code: string; retryable: boolean }
+> = {
+  TransferError: PARABOLA_ERROR_CODES.TRANSFER_FAILED,
+  InvalidStateTransitionError: PARABOLA_ERROR_CODES.INVALID_STATE_TRANSITION,
+  TransferProgressError: PARABOLA_ERROR_CODES.TRANSFER_PROGRESS_ERROR,
+  InvalidIdempotencyKeyError: PARABOLA_ERROR_CODES.INVALID_IDEMPOTENCY_KEY,
+  TransferConflictError: PARABOLA_ERROR_CODES.TRANSFER_CONFLICT,
+  TransferNotFoundError: PARABOLA_ERROR_CODES.TRANSFER_NOT_FOUND,
+  TransferEvidenceError: PARABOLA_ERROR_CODES.TRANSFER_EVIDENCE_CONFLICT,
+  TransferLeaseLostError: PARABOLA_ERROR_CODES.TRANSFER_LEASE_LOST,
+  TransferPersistenceError: PARABOLA_ERROR_CODES.TRANSFER_PERSISTENCE_FAILED,
+  RemoteStoreError: PARABOLA_ERROR_CODES.REMOTE_STORE_ERROR,
+};
+
+/**
+ * Extract the machine-readable Parabola error code from any thrown value,
+ * or `undefined` if the value is not a classified Parabola error.
+ */
+export function errorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) {
+    return undefined;
+  }
+  const candidate = error as { code?: unknown; name?: unknown };
+  if (typeof candidate.code === "string" && candidate.code.length > 0) {
+    return candidate.code;
+  }
+  if (
+    typeof candidate.name === "string" &&
+    candidate.name in CLASS_NAME_TO_METADATA
+  ) {
+    return CLASS_NAME_TO_METADATA[candidate.name]?.code;
+  }
+  return undefined;
+}
+
+/**
+ * Determine whether a thrown error represents a retryable condition.
+ */
+export function isRetryable(error: unknown): boolean {
+  if (typeof error !== "object" || error === null) {
+    return false;
+  }
+  const candidate = error as { retryable?: unknown; name?: unknown };
+  if (typeof candidate.retryable === "boolean") {
+    return candidate.retryable;
+  }
+  if (
+    typeof candidate.name === "string" &&
+    candidate.name in CLASS_NAME_TO_METADATA
+  ) {
+    return CLASS_NAME_TO_METADATA[candidate.name]?.retryable ?? false;
+  }
+  return false;
+}
+
+/**
+ * Thrown when a caller's AbortSignal stops a transfer between two steps. A request or
+ * transaction already sent is never interrupted, so the outcome is always known:
+ *
+ * - No `burnTxHash`: the transfer stopped before the burn was broadcast and nothing was
+ *   sent. A durable execution removes its record, so the same idempotency key can run again.
+ * - With `burnTxHash`: the burn is on chain. A durable execution keeps its record in
+ *   `phase`, the last one it confirmed, and running the same key again resumes it.
+ */
+export class TransferAbortedError extends Error {
+  /** The last phase the transfer confirmed before it stopped. */
+  readonly phase: TransferPhase;
+  readonly burnTxHash?: string;
+
+  constructor(phase: TransferPhase, burnTxHash?: string, reason?: unknown) {
+    super(
+      burnTxHash === undefined
+        ? `Transfer aborted in phase ${phase}, before the burn was sent`
+        : `Transfer aborted in phase ${phase}, after burn ${burnTxHash}; it can be resumed`,
+      { cause: reason },
+    );
+    this.name = "TransferAbortedError";
+    this.phase = phase;
+    if (burnTxHash !== undefined) {
+      this.burnTxHash = burnTxHash;
+    }
   }
 }
