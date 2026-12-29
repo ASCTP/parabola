@@ -4,13 +4,31 @@ import {
   type Server,
   type ServerResponse,
 } from "node:http";
+import { ApiKeyNotFoundError, type ApiKeyStore } from "./api-keys.js";
+import {
+  apiRouteGroup,
+  handleApiKeysRequest,
+  hasApiScope,
+  requiredApiScope,
+  sendInsufficientScope,
+} from "./api-keys-http.js";
 import { CONSOLE_CSP_HEADER, renderOperatorConsoleHtml } from "./console.js";
 import {
   reportUnexpectedError,
   type ErrorReporter,
 } from "./error-reporting.js";
 import type { TransferStore } from "./execution/contracts.js";
+import {
+  findStuckTransfers,
+  unquarantineTransfer,
+  type StuckThresholds,
+} from "./execution/stuck.js";
 import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
+import {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  settlementReportPeriod,
+} from "./execution/report.js";
 import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
@@ -96,6 +114,7 @@ import {
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
 import { WebhookDeliveryNotFoundError } from "./webhooks/errors.js";
+import type { TransferWebhookEvent } from "./webhooks/contracts.js";
 import {
   TransferEventHub,
   type ApiEventsOptions,
@@ -148,6 +167,11 @@ export interface ApiServerOptions {
   token?: string;
   /** Additional bearer tokens accepted alongside `token`. Each must meet the minimum token length. */
   tokens?: readonly string[];
+  /**
+   * Accepts managed API keys alongside the static tokens, enforces each key's scopes,
+   * counts its usage, and serves `/keys` for management with the operate scope.
+   */
+  apiKeys?: ApiKeyStore;
   /** Enable the read-only operator console at `/console`. Default: false. */
   console?: boolean;
   auth?: AuthOptions;
@@ -155,6 +179,10 @@ export interface ApiServerOptions {
   /** Options for the `GET /events` transfer change stream. */
   events?: ApiEventsOptions;
   metrics?: SettlementMetrics;
+  /** Per-phase thresholds used by `GET /transfers/stuck`. Defaults to `DEFAULT_STUCK_THRESHOLDS`. */
+  stuckThresholds?: StuckThresholds;
+  /** Receives `transfer.stuck` and `transfer.quarantined` events raised while listing stuck transfers. */
+  onEvent?: (event: TransferWebhookEvent) => void | Promise<void>;
   /** Optional indexer streams checked on `GET /health` for lag/freshness degradation. */
   indexerStreams?: readonly IndexerStreamConfig[];
   /** Lag and freshness thresholds used when evaluating `indexerStreams` on `GET /health`. */
@@ -200,7 +228,10 @@ interface ApiHandlerContext {
 }
 
 async function authorizeRequest(
-  context: Pick<ApiHandlerContext, "request" | "response" | "authGuard">,
+  context: Pick<
+    ApiHandlerContext,
+    "request" | "response" | "authGuard" | "options" | "url"
+  >,
 ): Promise<string | undefined> {
   if (context.authGuard === undefined) {
     return "anonymous";
@@ -213,7 +244,29 @@ async function authorizeRequest(
     sendAuthFailure(context.response, auth);
     return undefined;
   }
-  return `token:${auth.tokenIndex}`;
+  if (!auth.apiKey) {
+    return `token:${auth.tokenIndex}`;
+  }
+  const bucket = `key:${auth.apiKey.id}`;
+  const apiKeys = context.options.apiKeys;
+  if (apiKeys) {
+    const path = context.url.pathname;
+    const scope = requiredApiScope(context.request.method, path);
+    if (!hasApiScope(auth.apiKey, scope)) {
+      sendInsufficientScope(context.response, scope);
+      return undefined;
+    }
+    const group = apiRouteGroup(path);
+    context.options.metrics?.counter("parabola_api_key_requests_total", 1, {
+      key_id: auth.apiKey.id,
+      route_group: group,
+    });
+    // Metering must never fail the request it is counting.
+    await apiKeys
+      .recordUsage(auth.apiKey.id, group, Date.now())
+      .catch(() => undefined);
+  }
+  return bucket;
 }
 
 function requireInboxStore(options: ApiServerOptions): EventInboxStore {
@@ -232,7 +285,8 @@ function statusFor(error: unknown): number {
   if (
     error instanceof TransferNotFoundError ||
     error instanceof WebhookDeliveryNotFoundError ||
-    error instanceof InboxEventNotFoundError
+    error instanceof InboxEventNotFoundError ||
+    error instanceof ApiKeyNotFoundError
   ) {
     return 404;
   }
@@ -412,6 +466,34 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       transfers: await options.store.list(parsed.list),
     });
   },
+  async getSettlementReport({ response, options, url }) {
+    const params = url.searchParams;
+    const format = params.get("format") ?? "json";
+    let period: ReturnType<typeof settlementReportPeriod>;
+    try {
+      if (format !== "json" && format !== "csv") {
+        throw new RangeError("format must be json or csv");
+      }
+      period = settlementReportPeriod(
+        params.get("from") ?? "",
+        params.get("to") ?? "",
+        params.get("tz") ?? "UTC",
+      );
+    } catch (error) {
+      if (error instanceof RangeError) {
+        sendJson(response, 400, { error: error.message });
+        return;
+      }
+      throw error;
+    }
+    const report = await buildSettlementReport(options.store, period);
+    if (format === "csv") {
+      response.writeHead(200, { "content-type": "text/csv; charset=utf-8" });
+      response.end(formatSettlementReportCsv(report));
+      return;
+    }
+    sendJson(response, 200, report);
+  },
   async getTransfer({ response, options, params }) {
     const idempotencyKey = params.idempotencyKey as string;
     const record = await options.store.get(idempotencyKey);
@@ -534,9 +616,15 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
     const report = await readiness.run();
     sendJson(response, report.status === "ok" ? 200 : 503, report);
   },
-  async getApiMetrics({ request, response, options, authGuard }) {
+  async getApiMetrics({ request, response, options, authGuard, url }) {
     if (options.metricsPublic !== true) {
-      const bucket = await authorizeRequest({ request, response, authGuard });
+      const bucket = await authorizeRequest({
+        request,
+        response,
+        authGuard,
+        options,
+        url,
+      });
       if (bucket === undefined) {
         return;
       }
@@ -646,6 +734,40 @@ async function handle(
     maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
   };
 
+  if (url.pathname === "/transfers/stuck") {
+    if ((await authorizeRequest(base)) === undefined) {
+      return;
+    }
+    if (method !== "GET") {
+      methodNotAllowed(response);
+      return;
+    }
+    const stuck = await findStuckTransfers(options.store, Date.now(), {
+      thresholds: options.stuckThresholds,
+      metrics: options.metrics,
+      onEvent: options.onEvent,
+    });
+    sendJson(response, 200, { stuck });
+    return;
+  }
+
+  const unquarantineMatch = /^\/transfers\/([^/]+)\/unquarantine$/.exec(
+    url.pathname,
+  );
+  if (unquarantineMatch) {
+    if ((await authorizeRequest(base)) === undefined) {
+      return;
+    }
+    if (method !== "POST") {
+      methodNotAllowed(response);
+      return;
+    }
+    const idempotencyKey = decodeURIComponent(unquarantineMatch[1] as string);
+    const outcome = await unquarantineTransfer(options.store, idempotencyKey);
+    sendJson(response, 200, outcome);
+    return;
+  }
+
   if (matched.status === "matched") {
     const tokenBucket = matched.route.authenticated
       ? await authorizeRequest(base)
@@ -672,6 +794,21 @@ async function handle(
   }
 
   const path = url.pathname;
+  if (
+    options.apiKeys &&
+    authGuard !== undefined &&
+    (path === "/keys" || path.startsWith("/keys/")) &&
+    (await handleApiKeysRequest(
+      request,
+      response,
+      path,
+      options.apiKeys,
+      base.maxBodyBytes,
+    ))
+  ) {
+    return;
+  }
+
   if (path === "/webhooks/deliveries" && options.webhookDeliveryStore) {
     if (request.method !== "GET") {
       methodNotAllowed(response);
@@ -757,6 +894,28 @@ export {
 };
 export type { ApiEventsOptions, TransferEventRoute };
 export {
+  API_KEY_PREFIX,
+  API_KEY_SCOPES,
+  API_KEY_SQL_SCHEMA,
+  type ApiKeyInfo,
+  ApiKeyNotFoundError,
+  type ApiKeyRecord,
+  type ApiKeyStore,
+  type ApiKeyUsage,
+  type ApiKeyVerification,
+  createApiKey,
+  type CreateApiKeyInput,
+  FileApiKeyStore,
+  MemoryApiKeyStore,
+  PARABOLA_OPERATE_SCOPE,
+  PARABOLA_READ_SCOPE,
+  revokeApiKey,
+  rotateApiKey,
+  type SqlClient,
+  SqlApiKeyStore,
+  verifyApiKey,
+} from "./api-keys.js";
+export {
   createStoreServer,
   type StoreAddress,
   type StoreRequestEvent,
@@ -764,11 +923,36 @@ export {
   type StoreServerOptions,
 } from "./store-server.js";
 
+function transferKeyFromPath(path: string): string | undefined {
+  const match = /^\/transfers\/([^/]+)$/.exec(path);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function headerTraceId(request: IncomingMessage): string | undefined {
+  const raw = request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return raw.trim();
+  }
+  return undefined;
+}
+
 export function createApiServer(options: ApiServerOptions): ApiServer {
   const allowedTokens = resolveAllowedTokens(options);
   const authGuard =
-    allowedTokens.length > 0
-      ? new BearerAuthGuard(allowedTokens, options.auth, options.logger)
+    allowedTokens.length > 0 || options.apiKeys !== undefined
+      ? new BearerAuthGuard(
+          allowedTokens,
+          options.auth,
+          options.logger,
+          options.apiKeys,
+        )
       : undefined;
   const eventHub = new TransferEventHub(
     options.store,
@@ -797,8 +981,10 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     const startedAt = Date.now();
     const method = request.method ?? "GET";
     const route = metricRouteFor(API_ROUTE_TABLE, requestPath(request));
+    const transferKey = transferKeyFromPath(requestPath(request));
+    const traceId = headerTraceId(request);
 
-    const observe = () => {
+    const observe = (error?: unknown) => {
       const status = response.statusCode;
       const durationMs = Date.now() - startedAt;
       options.metrics?.counter("parabola_api_requests_total", 1, {
@@ -815,6 +1001,40 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           status: String(status),
         },
       );
+      if (error !== undefined) {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : "warn",
+          component: "api",
+          event: "api.request.failed",
+          message: `${method} ${route} failed with ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        });
+      } else {
+        options.logger?.log({
+          time: new Date().toISOString(),
+          level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+          component: "api",
+          event: "api.request.completed",
+          message: `${method} ${route} ${status}`,
+          transferKey,
+          traceId,
+          context: {
+            method,
+            route,
+            status,
+            durationMs,
+          },
+        });
+      }
       options.onRequest?.({ method, route, status, durationMs });
     };
 
@@ -828,9 +1048,6 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       eventHub,
       openApiDocument,
     ).then(observe, (error) => {
-      const traceHeader =
-        request.headers["x-trace-id"] ?? request.headers["x-request-id"];
-      const traceId = Array.isArray(traceHeader) ? traceHeader[0] : traceHeader;
       reportUnexpectedError(options.errorReporter, error, {
         component: "api",
         phase: route,
@@ -839,7 +1056,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
       });
       if (response.headersSent) {
         response.destroy();
-        observe();
+        observe(error);
         return;
       }
       const body =
@@ -847,7 +1064,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
           ? { error: messageFor(error), differences: error.differences }
           : { error: messageFor(error) };
       sendJson(response, statusFor(error), body);
-      observe();
+      observe(error);
     });
   });
 

@@ -204,7 +204,8 @@ export function createTransferEventBus(
   }
 
   async function dispatch(event: TransferWebhookEvent): Promise<void> {
-    const name = event.type;
+    // Types outside the map have no listeners, since only mapped names register.
+    const name = event.type as TransferEventName;
     const list = listeners.get(name);
     if (!list || list.length === 0) {
       return;
