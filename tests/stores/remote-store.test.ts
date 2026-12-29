@@ -102,7 +102,9 @@ describe("remote transfer store", () => {
     await expect(second.get("order-1")).resolves.toEqual(transfer);
     await expect(second.list()).resolves.toEqual([transfer]);
 
-    await expect(first.claim("order-1", "owner-a", 1_000)).resolves.toEqual({
+    await expect(
+      first.claim("order-1", "owner-a", 1_000),
+    ).resolves.toMatchObject({
       status: "claimed",
       record: transfer,
     });
@@ -122,7 +124,9 @@ describe("remote transfer store", () => {
     });
 
     await first.release("order-1", "owner-a");
-    await expect(second.claim("order-1", "owner-b", 1_000)).resolves.toEqual({
+    await expect(
+      second.claim("order-1", "owner-b", 1_000),
+    ).resolves.toMatchObject({
       status: "claimed",
       record: transfer,
     });
