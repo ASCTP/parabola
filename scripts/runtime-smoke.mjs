@@ -13,6 +13,7 @@ export const REQUIRED_ENTRY_POINTS = [
   "@asctp/parabola/indexer",
   "@asctp/parabola/runtime",
   "@asctp/parabola/api",
+  "@asctp/parabola/api-client",
   "@asctp/parabola/observability",
   "@asctp/parabola/otel",
   "@asctp/parabola/conformance",
@@ -43,6 +44,7 @@ export async function runRuntimeSmoke() {
     indexer,
     runtimeMod,
     api,
+    apiClient,
     observability,
     otel,
     conformance,
@@ -72,6 +74,11 @@ export async function runRuntimeSmoke() {
     "runtime.createSettlementRuntime",
   );
   assert.equal(typeof api.createApiServer, "function", "api.createApiServer");
+  assert.equal(
+    typeof apiClient.createApiClient,
+    "function",
+    "apiClient.createApiClient",
+  );
   assert.equal(
     typeof api.createStoreServer,
     "function",
