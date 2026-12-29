@@ -1,11 +1,20 @@
 import type { TransferResult } from "../types.js";
 import type { TransferRecord } from "./contracts.js";
+import type { TransferPolicyDecision } from "./policy.js";
 
 export type TransferConflictReason =
   | "in_progress"
   | "recoverable"
   | "failed"
+  | "quarantined"
   | "mismatch";
+
+export class InvalidTransferMetadataError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = new.target.name;
+  }
+}
 
 export class InvalidIdempotencyKeyError extends Error {
   constructor() {
@@ -27,6 +36,19 @@ export class TransferConflictError extends Error {
     this.name = new.target.name;
     this.reason = reason;
     this.record = record;
+  }
+}
+
+/** A transfer policy denied the transfer before the burn, so nothing was sent. */
+export class PolicyDeniedError extends Error {
+  constructor(
+    readonly decision: TransferPolicyDecision,
+    readonly record?: TransferRecord,
+  ) {
+    super(
+      `Transfer policy ${decision.policyId} denied the transfer (rule ${decision.ruleId}): ${decision.reason}`,
+    );
+    this.name = new.target.name;
   }
 }
 
