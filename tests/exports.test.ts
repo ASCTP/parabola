@@ -53,6 +53,13 @@ describe("package subpath exports", () => {
     expect(execution.UnsupportedSchemaVersionError).toBeTypeOf("function");
     expect(execution.migrateFileStoreDirectory).toBeTypeOf("function");
     expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(3);
+    expect(execution.MemoryAuditLog).toBeTypeOf("function");
+    expect(execution.FileAuditLog).toBeTypeOf("function");
+    expect(execution.RemoteAuditLog).toBeTypeOf("function");
+    expect(execution.computeAuditEntryHash).toBeTypeOf("function");
+    expect(execution.verifyAuditChain).toBeTypeOf("function");
+    expect(execution.redactAuditDetails).toBeTypeOf("function");
+    expect(execution.defaultCliActor).toBeTypeOf("function");
   });
 
   it("exposes the indexer surface", () => {
@@ -150,6 +157,7 @@ describe("package subpath exports", () => {
     expect(conformance.arcAdapterValidators).toBeDefined();
     expect(conformance.stellarAdapterValidators).toBeDefined();
     expect(conformance.solanaAdapterValidators).toBeDefined();
+    expect(conformance.assertAuditLogConforms).toBeTypeOf("function");
   });
 
   it("exposes the provider surface", () => {

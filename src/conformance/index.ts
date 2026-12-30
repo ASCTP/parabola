@@ -55,3 +55,4 @@ export {
   type ChainAdapterValidators,
 } from "./validators.js";
 export { assertApiKeyStoreConforms } from "./api-key-store.js";
+export { assertAuditLogConforms } from "./audit-log.js";

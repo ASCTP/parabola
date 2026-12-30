@@ -13,6 +13,7 @@ import {
   CLI_COMMANDS,
   DEFAULT_API_KEYS_FILE,
   DEFAULT_ARC_CONFIRMATIONS,
+  DEFAULT_AUDIT_DIR,
   DEFAULT_CURSOR_DIR,
   DEFAULT_DRAIN_DEADLINE_MS,
   DEFAULT_INBOX_DIR,
@@ -62,6 +63,8 @@ import {
   formatOutput,
 } from "./cli-format.js";
 import type { TransferStore } from "./execution/contracts.js";
+import { type AuditOutcome, defaultCliActor } from "./execution/audit.js";
+import { FileAuditLog } from "./execution/audit-file.js";
 import { FileTransferStore } from "./execution/file-store.js";
 import { findStuckTransfers, unquarantineTransfer } from "./execution/stuck.js";
 import { RemoteTransferStore } from "./execution/remote-store.js";
@@ -421,6 +424,12 @@ interface StoreHandles {
   store: TransferStore;
   cursorStore: IndexerCursorStore;
   inboxStore: EventInboxStore;
+}
+
+function auditLogFor(parsed: ParsedArgs): FileAuditLog {
+  return new FileAuditLog(
+    stringFlag(parsed, "audit-dir", DEFAULT_AUDIT_DIR) as string,
+  );
 }
 
 function openStores(
@@ -883,7 +892,10 @@ async function reconcileCommand(
     );
   }
 
-  const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
+  const runtime = (deps.createRuntime ?? createSettlementRuntime)(store, {
+    auditLog: auditLogFor(parsed),
+    actor: defaultCliActor(),
+  });
   const outcome = await runtime.reconcile({ idempotencyKey, evidence });
 
   write(
@@ -1319,7 +1331,10 @@ async function syncCommand(
   }
 
   const { store, cursorStore, inboxStore } = openStores(parsed);
-  const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
+  const runtime = (deps.createRuntime ?? createSettlementRuntime)(store, {
+    auditLog: auditLogFor(parsed),
+    actor: defaultCliActor(),
+  });
   const watch = booleanFlag(parsed, "watch");
   const drainDeadlineMs = integerFlag(
     parsed,
@@ -1469,6 +1484,7 @@ async function serveCommand(
   const api = createApiServer({
     store,
     cursorStore,
+    auditLog: auditLogFor(parsed),
     inboxStore,
     webhookDeliveryStore,
     host: stringFlag(parsed, "host", "127.0.0.1"),
@@ -1677,6 +1693,7 @@ async function storeCommand(
     transferStore: new FileTransferStore(
       stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
     ),
+    auditLog: auditLogFor(parsed),
     cursorStore: new FileIndexerCursorStore(
       stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
     ),
@@ -1955,16 +1972,7 @@ async function auditListCommand(
   parsed: ParsedArgs,
   io: CliIo,
 ): Promise<number> {
-  assertKnownFlags(parsed, [
-    "audit-dir",
-    "action",
-    "actor",
-    "target",
-    "outcome",
-    "limit",
-    "offset",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "audit list");
   const outcomeRaw = stringFlag(parsed, "outcome");
   if (
     outcomeRaw !== undefined &&
@@ -2018,7 +2026,7 @@ async function auditVerifyCommand(
   parsed: ParsedArgs,
   io: CliIo,
 ): Promise<number> {
-  assertKnownFlags(parsed, ["audit-dir", "json"]);
+  assertKnownFlags(parsed, "audit verify");
   const auditLog = new FileAuditLog(
     stringFlag(parsed, "audit-dir", DEFAULT_AUDIT_DIR) as string,
   );

@@ -1,3 +1,4 @@
+import { type AuditLog, defaultCliActor } from "../execution/audit.js";
 import type {
   WebhookEndpoint,
   WebhookEndpointStore,
@@ -24,6 +25,10 @@ export interface WebhookEndpointManagerOptions {
   /** Milliseconds since the epoch. Defaults to `Date.now`. */
   now?: () => number;
   transports?: WebhookTransportRegistry;
+  /** Receives `webhook.endpoint.*` entries for successful writes. */
+  auditLog?: AuditLog;
+  /** Default actor for audit entries when a call does not pass one. */
+  actor?: string;
 }
 
 export interface RotateWebhookEndpointOptions {
@@ -67,6 +72,8 @@ function withSecretAlias(endpoint: WebhookEndpoint): WebhookEndpoint {
 export class WebhookEndpointManager {
   private readonly now: () => number;
   private readonly transports?: WebhookTransportRegistry;
+  private readonly auditLog?: AuditLog;
+  private readonly actor?: string;
 
   constructor(
     private readonly store: WebhookEndpointStore,
@@ -74,6 +81,8 @@ export class WebhookEndpointManager {
   ) {
     this.now = options.now ?? Date.now;
     this.transports = resolveManagerTransports(options.transports);
+    this.auditLog = options.auditLog;
+    this.actor = options.actor;
   }
 
   /**
@@ -94,22 +103,54 @@ export class WebhookEndpointManager {
     return endpoint;
   }
 
-  async create(endpoint: WebhookEndpoint): Promise<WebhookEndpoint> {
+  async create(
+    endpoint: WebhookEndpoint,
+    actor?: string,
+  ): Promise<WebhookEndpoint> {
     const normalized = withSecretAlias(endpoint);
     assertWebhookEndpoint(normalized, { transports: this.transports });
     if (!(await this.store.create(normalized))) {
       throw new WebhookEndpointConflictError(endpoint.id);
     }
+    if (this.auditLog) {
+      await this.auditLog.append({
+        action: "webhook.endpoint.create",
+        actor: actor ?? this.actor ?? defaultCliActor(),
+        target: endpoint.id,
+        outcome: "ok",
+        details: {
+          url: endpoint.url,
+          enabled: endpoint.enabled ?? true,
+          events: endpoint.events,
+        },
+      });
+    }
     return normalized;
   }
 
-  async update(endpoint: WebhookEndpoint): Promise<WebhookEndpoint> {
+  async update(
+    endpoint: WebhookEndpoint,
+    actor?: string,
+  ): Promise<WebhookEndpoint> {
     const normalized = withSecretAlias(endpoint);
     assertWebhookEndpoint(normalized, { transports: this.transports });
     if (!(await this.store.get(endpoint.id))) {
       throw new WebhookEndpointNotFoundError(endpoint.id);
     }
     await this.store.put(normalized);
+    if (this.auditLog) {
+      await this.auditLog.append({
+        action: "webhook.endpoint.update",
+        actor: actor ?? this.actor ?? defaultCliActor(),
+        target: endpoint.id,
+        outcome: "ok",
+        details: {
+          url: endpoint.url,
+          enabled: endpoint.enabled ?? true,
+          events: endpoint.events,
+        },
+      });
+    }
     return normalized;
   }
 

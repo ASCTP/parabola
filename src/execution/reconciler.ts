@@ -21,6 +21,7 @@ import {
 import { resultFromRecord } from "./record.js";
 import { throwIfAborted } from "../utils/abort.js";
 import { appendTransitionEntry } from "./timeline.js";
+import { type AuditLog, defaultCliActor } from "./audit.js";
 
 const DEFAULT_LEASE_MS = 60_000;
 

@@ -17,6 +17,14 @@ import {
   reportUnexpectedError,
   type ErrorReporter,
 } from "./error-reporting.js";
+import {
+  type AuditEntryInput,
+  type AuditFilter,
+  type AuditLog,
+  type AuditOutcome,
+  type AuditPage,
+  defaultCliActor,
+} from "./execution/audit.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   findStuckTransfers,
@@ -173,6 +181,14 @@ export interface ApiRequestEvent {
 export interface ApiServerOptions {
   store: TransferStore;
   cursorStore: IndexerCursorStore;
+  /**
+   * Receives `transfer.reconcile`, `index.run` and `cursor.sync` entries for successful
+   * mutating routes. Pass the same log to `createSettlementRuntime()` only when the runtime
+   * is built outside this server, otherwise each call is recorded twice.
+   */
+  auditLog?: AuditLog;
+  /** Resolves the actor recorded on audit entries. Falls back to `api:token` or the local CLI actor. */
+  resolveActor?: (request: IncomingMessage) => string | undefined;
   inboxStore?: EventInboxStore;
   onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
   webhookDeliveryStore?: WebhookDeliveryStore;
@@ -557,6 +573,7 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
   async reconcileTransfer({
     request,
     response,
+    options,
     runtime,
     params,
     maxBodyBytes,
@@ -566,6 +583,17 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       await readJson(request, maxBodyBytes),
     );
     const outcome = await runtime.reconcile({ idempotencyKey, evidence });
+    await recordApiAudit(request, options, {
+      action: "transfer.reconcile",
+      target: idempotencyKey,
+      details: {
+        changed: outcome.changed,
+        phase: outcome.record.phase,
+        burnTxHash: evidence.burnTxHash,
+        attestationHash: evidence.attestationHash,
+        mintTxHash: evidence.mintTxHash,
+      },
+    });
     sendJson(response, 200, outcome);
   },
   async indexArcRange({
@@ -586,6 +614,18 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       kind === "burns"
         ? await runtime.indexArcBurns(indexOptions)
         : await runtime.indexArcMints(indexOptions);
+    await recordApiAudit(request, options, {
+      action: "index.run",
+      target: `arc:${indexOptions.network}:${kind}`,
+      details: {
+        chain: "arc",
+        kind,
+        network: indexOptions.network,
+        reconciled: summary.reconciled.length,
+        unmatched: summary.unmatched.length,
+        skipped: summary.skipped.length,
+      },
+    });
     sendJson(response, 200, { summary });
   },
   async indexStellarRange({
@@ -606,6 +646,18 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       kind === "burns"
         ? await runtime.indexStellarBurns(indexOptions)
         : await runtime.indexStellarMints(indexOptions);
+    await recordApiAudit(request, options, {
+      action: "index.run",
+      target: `stellar:${indexOptions.network}:${kind}`,
+      details: {
+        chain: "stellar",
+        kind,
+        network: indexOptions.network,
+        reconciled: summary.reconciled.length,
+        unmatched: summary.unmatched.length,
+        skipped: summary.skipped.length,
+      },
+    });
     sendJson(response, 200, { summary });
   },
   async syncArcCursor({
@@ -627,6 +679,16 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       kind === "burns"
         ? await runtime.syncArcBurns(syncOptions)
         : await runtime.syncArcMints(syncOptions);
+    await recordApiAudit(request, options, {
+      action: "cursor.sync",
+      target: result.cursor?.stream ?? `arc:${syncOptions.network}:${kind}`,
+      details: {
+        chain: "arc",
+        kind,
+        network: syncOptions.network,
+        rewound: result.rewound,
+      },
+    });
     sendJson(response, 200, { result });
   },
   async syncStellarCursor({
@@ -648,6 +710,16 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
       kind === "burns"
         ? await runtime.syncStellarBurns(syncOptions)
         : await runtime.syncStellarMints(syncOptions);
+    await recordApiAudit(request, options, {
+      action: "cursor.sync",
+      target: result.cursor?.stream ?? `stellar:${syncOptions.network}:${kind}`,
+      details: {
+        chain: "stellar",
+        kind,
+        network: syncOptions.network,
+        rewound: false,
+      },
+    });
     sendJson(response, 200, { result });
   },
   async getApiLiveness({ response }) {
@@ -754,6 +826,75 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
     });
   },
 };
+
+function resolveRequestActor(
+  request: IncomingMessage,
+  options: ApiServerOptions,
+): string {
+  const custom = options.resolveActor?.(request);
+  if (custom && custom.trim() !== "") {
+    return custom.trim();
+  }
+  if (options.token !== undefined) {
+    return "api:token";
+  }
+  return defaultCliActor();
+}
+
+async function recordApiAudit(
+  request: IncomingMessage,
+  options: ApiServerOptions,
+  input: Omit<AuditEntryInput, "actor" | "outcome">,
+): Promise<void> {
+  if (!options.auditLog) {
+    return;
+  }
+  await options.auditLog.append({
+    ...input,
+    actor: resolveRequestActor(request, options),
+    outcome: "ok",
+  });
+}
+
+function optionalQueryNumber(
+  params: URLSearchParams,
+  name: string,
+): number | undefined {
+  const raw = params.get(name);
+  if (raw === null || raw === "") {
+    return undefined;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value)) {
+    throw new HttpRequestError(400, `${name} must be a valid number`);
+  }
+  return value;
+}
+
+function parseAuditQuery(url: URL): { filter: AuditFilter; page: AuditPage } {
+  const params = url.searchParams;
+  const outcomeRaw = params.get("outcome") ?? undefined;
+  if (
+    outcomeRaw !== undefined &&
+    outcomeRaw !== "ok" &&
+    outcomeRaw !== "error"
+  ) {
+    throw new HttpRequestError(400, "outcome must be ok or error");
+  }
+  const filter: AuditFilter = {
+    action: params.get("action") ?? undefined,
+    actor: params.get("actor") ?? undefined,
+    target: params.get("target") ?? undefined,
+    outcome: outcomeRaw as AuditOutcome | undefined,
+    since: optionalQueryNumber(params, "since"),
+    until: optionalQueryNumber(params, "until"),
+  };
+  const page: AuditPage = {
+    limit: optionalQueryNumber(params, "limit"),
+    offset: optionalQueryNumber(params, "offset"),
+  };
+  return { filter, page };
+}
 
 async function handle(
   request: IncomingMessage,
