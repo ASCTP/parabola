@@ -46,6 +46,11 @@
       "import": "./dist/api.js",
       "require": "./dist/api.cjs"
     },
+    "./api-client": {
+      "types": "./dist/api-client.d.ts",
+      "import": "./dist/api-client.js",
+      "require": "./dist/api-client.cjs"
+    },
     "./observability": {
       "types": "./dist/observability.d.ts",
       "import": "./dist/observability.js",
