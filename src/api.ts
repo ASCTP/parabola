@@ -38,6 +38,14 @@ import {
   TransferNotFoundError,
 } from "./execution/errors.js";
 import {
+  applyServerHardening,
+  assertDecodablePath,
+  enforceRequestGuards,
+  type HttpServerLimits,
+  normalizeRequestPath,
+  resolveHttpLimits,
+} from "./http-hardening.js";
+import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   readJson,
@@ -63,6 +71,12 @@ export {
   type OpenApiDocument,
   type OpenApiRouteSpec,
 } from "./api-explorer.js";
+export {
+  DEFAULT_HTTP_LIMITS,
+  type HttpServerLimits,
+  normalizeRequestPath,
+  resolveHttpLimits,
+} from "./http-hardening.js";
 import {
   attachInboxEvent,
   serializeInboxEvent,
@@ -86,6 +100,7 @@ import {
   type ReadinessCheck,
   type ReadinessProbeRunner,
 } from "./probes.js";
+import { RateLimiter, type RateLimitOptions } from "./rate-limit.js";
 import {
   type AuthOptions,
   BearerAuthGuard,
@@ -176,6 +191,9 @@ export interface ApiServerOptions {
   console?: boolean;
   auth?: AuthOptions;
   maxBodyBytes?: number;
+  rateLimit?: RateLimitOptions;
+  /** Request, header, timeout and connection limits applied before routing. */
+  limits?: HttpServerLimits;
   /** Options for the `GET /events` transfer change stream. */
   events?: ApiEventsOptions;
   metrics?: SettlementMetrics;
@@ -225,6 +243,7 @@ interface ApiHandlerContext {
   tokenBucket?: string;
   eventHub?: TransferEventHub;
   openApiDocument?: OpenApiDocument;
+  rateLimiter?: RateLimiter;
 }
 
 async function authorizeRequest(
@@ -267,6 +286,29 @@ async function authorizeRequest(
       .catch(() => undefined);
   }
   return bucket;
+}
+
+/**
+ * Charges the caller's rate limit only after authorizeRequest accepts the request.
+ * Returns undefined once a response has been sent.
+ */
+async function authorizeAndLimit(
+  context: Pick<
+    ApiHandlerContext,
+    "request" | "response" | "authGuard" | "options" | "url" | "rateLimiter"
+  >,
+): Promise<string | undefined> {
+  const bucket = await authorizeRequest(context);
+  if (bucket === undefined) {
+    return undefined;
+  }
+  const allowed =
+    context.rateLimiter?.checkRequest(
+      context.request,
+      context.response,
+      context.options.metrics,
+    ) ?? true;
+  return allowed ? bucket : undefined;
 }
 
 function requireInboxStore(options: ApiServerOptions): EventInboxStore {
@@ -616,14 +658,22 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
     const report = await readiness.run();
     sendJson(response, report.status === "ok" ? 200 : 503, report);
   },
-  async getApiMetrics({ request, response, options, authGuard, url }) {
+  async getApiMetrics({
+    request,
+    response,
+    options,
+    authGuard,
+    url,
+    rateLimiter,
+  }) {
     if (options.metricsPublic !== true) {
-      const bucket = await authorizeRequest({
+      const bucket = await authorizeAndLimit({
         request,
         response,
         authGuard,
         options,
         url,
+        rateLimiter,
       });
       if (bucket === undefined) {
         return;
@@ -714,7 +764,13 @@ async function handle(
   authGuard: BearerAuthGuard | undefined,
   eventHub: TransferEventHub,
   openApiDocument: OpenApiDocument,
+  rateLimiter: RateLimiter | undefined,
+  limits: Required<HttpServerLimits>,
 ): Promise<void> {
+  if (!enforceRequestGuards(request, response, limits)) {
+    return;
+  }
+  const rawPath = normalizeRequestPath(request.url);
   const url = new URL(
     request.url ?? "/",
     `http://${request.headers.host ?? "localhost"}`,
@@ -731,11 +787,12 @@ async function handle(
     url,
     eventHub,
     openApiDocument,
+    rateLimiter,
     maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
   };
 
   if (url.pathname === "/transfers/stuck") {
-    if ((await authorizeRequest(base)) === undefined) {
+    if ((await authorizeAndLimit(base)) === undefined) {
       return;
     }
     if (method !== "GET") {
@@ -755,9 +812,10 @@ async function handle(
     url.pathname,
   );
   if (unquarantineMatch) {
-    if ((await authorizeRequest(base)) === undefined) {
+    if ((await authorizeAndLimit(base)) === undefined) {
       return;
     }
+    assertDecodablePath(rawPath);
     if (method !== "POST") {
       methodNotAllowed(response);
       return;
@@ -770,11 +828,12 @@ async function handle(
 
   if (matched.status === "matched") {
     const tokenBucket = matched.route.authenticated
-      ? await authorizeRequest(base)
+      ? await authorizeAndLimit(base)
       : "anonymous";
     if (tokenBucket === undefined) {
       return;
     }
+    assertDecodablePath(rawPath);
     await API_HANDLERS[matched.route.operation.operationId]({
       ...base,
       params: decodeRouteParams(matched.params),
@@ -783,15 +842,20 @@ async function handle(
     return;
   }
   if (matched.status === "method_not_allowed") {
-    if (matched.authenticated && (await authorizeRequest(base)) === undefined) {
+    if (
+      matched.authenticated &&
+      (await authorizeAndLimit(base)) === undefined
+    ) {
       return;
     }
+    assertDecodablePath(rawPath);
     methodNotAllowed(response);
     return;
   }
-  if ((await authorizeRequest(base)) === undefined) {
+  if ((await authorizeAndLimit(base)) === undefined) {
     return;
   }
+  assertDecodablePath(rawPath);
 
   const path = url.pathname;
   if (
@@ -845,6 +909,16 @@ async function handle(
   sendJson(response, 404, { error: "Not found" });
 }
 
+export {
+  RateLimiter,
+  createRateLimiter,
+  defaultRateLimitIdentity,
+  routeGroupForMethod,
+  type RateLimitDecision,
+  type RateLimitOptions,
+  type RateLimitRouteGroup,
+  type RateLimitRule,
+} from "./rate-limit.js";
 export {
   ApiClientError,
   createApiClient,
@@ -978,6 +1052,9 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     options.metrics,
   );
   const openApiDocument = createApiOpenApiDocument();
+  const rateLimiter = options.rateLimit
+    ? new RateLimiter(options.rateLimit)
+    : undefined;
   const runtime =
     options.runtime ??
     createSettlementRuntime(options.store, {
@@ -985,6 +1062,7 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     });
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const limits = resolveHttpLimits(options.limits);
   const readiness = createReadinessProbeRunner({
     checks: [
       createStoreReadinessCheck(options.store),
@@ -995,96 +1073,102 @@ export function createApiServer(options: ApiServerOptions): ApiServer {
     metrics: options.metrics,
   });
 
-  const server = createServer((request, response) => {
-    const startedAt = Date.now();
-    const method = request.method ?? "GET";
-    const route = metricRouteFor(API_ROUTE_TABLE, requestPath(request));
-    const transferKey = transferKeyFromPath(requestPath(request));
-    const traceId = headerTraceId(request);
+  const server = createServer(
+    { maxHeaderSize: limits.maxHeaderSize },
+    (request, response) => {
+      const startedAt = Date.now();
+      const method = request.method ?? "GET";
+      const route = metricRouteFor(API_ROUTE_TABLE, requestPath(request));
+      const transferKey = transferKeyFromPath(requestPath(request));
+      const traceId = headerTraceId(request);
 
-    const observe = (error?: unknown) => {
-      const status = response.statusCode;
-      const durationMs = Date.now() - startedAt;
-      options.metrics?.counter("parabola_api_requests_total", 1, {
-        method,
-        route,
-        status: String(status),
-      });
-      options.metrics?.histogram(
-        "parabola_api_request_duration_ms",
-        durationMs,
-        {
+      const observe = (error?: unknown) => {
+        const status = response.statusCode;
+        const durationMs = Date.now() - startedAt;
+        options.metrics?.counter("parabola_api_requests_total", 1, {
           method,
           route,
           status: String(status),
-        },
-      );
-      if (error !== undefined) {
-        options.logger?.log({
-          time: new Date().toISOString(),
-          level: status >= 500 ? "error" : "warn",
-          component: "api",
-          event: "api.request.failed",
-          message: `${method} ${route} failed with ${status}`,
-          transferKey,
-          traceId,
-          context: {
+        });
+        options.metrics?.histogram(
+          "parabola_api_request_duration_ms",
+          durationMs,
+          {
             method,
             route,
-            status,
-            durationMs,
-            error: error instanceof Error ? error.message : String(error),
+            status: String(status),
           },
-        });
-      } else {
-        options.logger?.log({
-          time: new Date().toISOString(),
-          level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
-          component: "api",
-          event: "api.request.completed",
-          message: `${method} ${route} ${status}`,
-          transferKey,
-          traceId,
-          context: {
-            method,
-            route,
-            status,
-            durationMs,
-          },
-        });
-      }
-      options.onRequest?.({ method, route, status, durationMs });
-    };
+        );
+        if (error !== undefined) {
+          options.logger?.log({
+            time: new Date().toISOString(),
+            level: status >= 500 ? "error" : "warn",
+            component: "api",
+            event: "api.request.failed",
+            message: `${method} ${route} failed with ${status}`,
+            transferKey,
+            traceId,
+            context: {
+              method,
+              route,
+              status,
+              durationMs,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          });
+        } else {
+          options.logger?.log({
+            time: new Date().toISOString(),
+            level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+            component: "api",
+            event: "api.request.completed",
+            message: `${method} ${route} ${status}`,
+            transferKey,
+            traceId,
+            context: {
+              method,
+              route,
+              status,
+              durationMs,
+            },
+          });
+        }
+        options.onRequest?.({ method, route, status, durationMs });
+      };
 
-    void handle(
-      request,
-      response,
-      options,
-      runtime,
-      readiness,
-      authGuard,
-      eventHub,
-      openApiDocument,
-    ).then(observe, (error) => {
-      reportUnexpectedError(options.errorReporter, error, {
-        component: "api",
-        phase: route,
-        traceId,
-        extra: { method, route },
-      });
-      if (response.headersSent) {
-        response.destroy();
+      void handle(
+        request,
+        response,
+        options,
+        runtime,
+        readiness,
+        authGuard,
+        eventHub,
+        openApiDocument,
+        rateLimiter,
+        limits,
+      ).then(observe, (error) => {
+        reportUnexpectedError(options.errorReporter, error, {
+          component: "api",
+          phase: route,
+          traceId,
+          extra: { method, route },
+        });
+        if (response.headersSent) {
+          response.destroy();
+          observe(error);
+          return;
+        }
+        const body =
+          error instanceof InboxEventMismatchError
+            ? { error: messageFor(error), differences: error.differences }
+            : { error: messageFor(error) };
+        sendJson(response, statusFor(error), body);
         observe(error);
-        return;
-      }
-      const body =
-        error instanceof InboxEventMismatchError
-          ? { error: messageFor(error), differences: error.differences }
-          : { error: messageFor(error) };
-      sendJson(response, statusFor(error), body);
-      observe(error);
-    });
-  });
+      });
+    },
+  );
+  applyServerHardening(server, limits);
 
   return {
     server,

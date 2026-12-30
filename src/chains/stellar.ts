@@ -14,6 +14,11 @@ import {
   STELLAR_CONFIRMATION_TIMEOUT_MS,
   STELLAR_INCLUSION_FEE,
 } from "../constants.js";
+import {
+  stellarReaderFor,
+  type PooledStellarReader,
+  type RpcUrlInput,
+} from "../rpc-pool.js";
 import type { StellarSigner, Network } from "../types.js";
 import { SubmissionTimeoutError } from "../errors.js";
 import {
@@ -23,12 +28,15 @@ import {
 } from "../utils/retry.js";
 import type { StellarFeeReport } from "../costs.js";
 
-function getServer(network: Network, rpcUrl?: string): rpc.Server {
-  return new rpc.Server(rpcUrl ?? stellarConfig(network).sorobanRpcUrl);
+function getServer(
+  network: Network,
+  rpcUrl?: RpcUrlInput,
+): rpc.Server | PooledStellarReader {
+  return stellarReaderFor(rpcUrl, stellarConfig(network).sorobanRpcUrl);
 }
 
 function readAccount(
-  server: rpc.Server,
+  server: rpc.Server | PooledStellarReader,
   address: string,
   retry?: RetryContext,
 ) {
@@ -40,7 +48,7 @@ function readAccount(
 }
 
 function simulate(
-  server: rpc.Server,
+  server: rpc.Server | PooledStellarReader,
   tx: Parameters<rpc.Server["simulateTransaction"]>[0],
   retry?: RetryContext,
 ) {
@@ -80,7 +88,7 @@ async function invokeContract(
   args: ReturnType<typeof nativeToScVal>[],
   signer: StellarSigner,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
   retry?: RetryContext,
 ): Promise<string> {
   const server = getServer(network, rpcUrl);
@@ -113,7 +121,7 @@ async function invokeContract(
 }
 
 async function pollTransactionStatus(
-  server: rpc.Server,
+  server: rpc.Server | PooledStellarReader,
   hash: string,
   retry?: RetryContext,
 ): Promise<string> {
@@ -161,7 +169,7 @@ export async function approveUsdcOnStellar(
   amountRaw: bigint,
   signer: StellarSigner,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
   retry?: RetryContext,
 ): Promise<string> {
   const stellar = stellarConfig(network);
@@ -226,7 +234,7 @@ const MISSING_TRUSTLINE_MESSAGE = "trustline entry is missing for account";
 export async function checkStellarRecipientReady(
   recipient: string,
   network: Network = "mainnet",
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
   retry?: RetryContext,
 ): Promise<StellarRecipientStatus> {
   const stellar = stellarConfig(network);
@@ -275,7 +283,7 @@ export async function checkStellarRecipientReady(
 export async function getStellarUsdcBalance(
   address: string,
   network: Network = "mainnet",
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
   retry?: RetryContext,
 ): Promise<bigint> {
   const stellar = stellarConfig(network);
@@ -326,7 +334,7 @@ export async function getStellarUsdcBalance(
 export async function getStellarUsdcAllowance(
   owner: string,
   network: Network = "mainnet",
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
   retry?: RetryContext,
 ): Promise<bigint> {
   const stellar = stellarConfig(network);
@@ -343,7 +351,7 @@ async function getUsdcAllowance(
   owner: string,
   spender: string,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
   retry?: RetryContext,
 ): Promise<bigint> {
   const stellar = stellarConfig(network);
@@ -380,7 +388,7 @@ async function waitForAllowance(
   spender: string,
   minimum: bigint,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
   retry?: RetryContext,
 ): Promise<void> {
   const attempts = 6;
@@ -413,7 +421,7 @@ export async function burnUsdcOnStellar(params: {
   minFinalityThreshold: number;
   signer: StellarSigner;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   retry?: RetryContext;
 }): Promise<string> {
   const stellar = stellarConfig(params.network);
@@ -495,7 +503,7 @@ export async function mintAndForwardOnStellar(params: {
   attestation: `0x${string}`;
   signer: StellarSigner;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   retry?: RetryContext;
 }): Promise<string> {
   const stellar = stellarConfig(params.network);
@@ -572,7 +580,7 @@ export function stellarFeeReport(
 export async function readStellarTransactionFee(
   hash: string,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ): Promise<StellarFeeReport | undefined> {
   const result = await getServer(network, rpcUrl).getTransaction(hash);
   if (result.status !== "SUCCESS") {
