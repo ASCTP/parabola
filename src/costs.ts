@@ -1,4 +1,5 @@
 import type { SettlementMetrics } from "./observability.js";
+import type { RpcUrlInput } from "./rpc-pool.js";
 import type { ChainId, Network } from "./types.js";
 import { fromRawAmount } from "./utils/amount.js";
 import { formatUsdcAmount } from "./utils/encoding.js";
@@ -46,7 +47,7 @@ export interface NetworkFeeRequest {
   chain: ChainId;
   transactionHash: string;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }
 
 /** Reads what a confirmed transaction paid. Resolves undefined when the chain cannot say. */

@@ -8,13 +8,13 @@ import {
   reportUnexpectedError,
   type ErrorReporter,
 } from "./error-reporting.js";
+import { createTransferEventBus, type TransferEventEmitter } from "./events.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   evaluateTransferPolicy,
   storeUsage,
   type TransferPolicy,
 } from "./execution/policy.js";
-import type { SettlementMetrics } from "./observability.js";
 import {
   executeTransfer,
   type ExecuteTransferOptions,
@@ -57,7 +57,11 @@ import {
 } from "./indexer/stellar-sync.js";
 import type { SettlementKernel } from "./kernel/contracts.js";
 import { createSettlementKernel } from "./kernel/kernel.js";
-import type { SettlementTracer } from "./observability.js";
+import type {
+  SettlementLogger,
+  SettlementMetrics,
+  SettlementTracer,
+} from "./observability.js";
 import {
   createDefaultSettlementDependencies,
   defaultSettlementDependencies,
@@ -89,21 +93,34 @@ export {
   type WorkerTaskResult,
 } from "./worker.js";
 
+export type {
+  TransferEventEmitter,
+  TransferEventHandler,
+  TransferEventMap,
+  TransferEventName,
+} from "./events.js";
+
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
+  logger?: SettlementLogger;
+  errorReporter?: ErrorReporter;
+  handlerTimeoutMs?: number;
   /**
    * Applied to every `execute()` that does not pass its own, and reported as the `policy`
    * check of `simulateTransfer()`.
    */
   policy?: ExecuteTransferOptions["policy"];
   durationEstimator?: DurationEstimatorOptions;
-  errorReporter?: ErrorReporter;
   /** Receives retry attempt and failure counts for every transfer's reads. */
   metrics?: SettlementMetrics;
   tracer?: SettlementTracer;
 }
 
 export interface SettlementRuntime {
+  readonly events: TransferEventEmitter;
+  on: TransferEventEmitter["on"];
+  once: TransferEventEmitter["once"];
+  off: TransferEventEmitter["off"];
   estimateFee(params: EstimateFeeParams): Promise<FeeEstimate>;
   execute(
     params: TransferParams,
@@ -148,6 +165,11 @@ export function createSettlementRuntime(
     options.durationEstimator,
   );
   const errorReporter = options.errorReporter ?? noopErrorReporter;
+  const bus = createTransferEventBus({
+    logger: options.logger,
+    errorReporter,
+    handlerTimeoutMs: options.handlerTimeoutMs,
+  });
   // An explicit undefined tracer on a call would otherwise hide the runtime tracer.
   const withTracer = <T extends { tracer?: SettlementTracer }>(
     callOptions: T,
@@ -172,6 +194,10 @@ export function createSettlementRuntime(
 
   return {
     tracer,
+    events: bus.emitter,
+    on: bus.emitter.on,
+    once: bus.emitter.once,
+    off: bus.emitter.off,
     estimateFee(params) {
       return estimateFee({
         ...params,
@@ -189,6 +215,7 @@ export function createSettlementRuntime(
             policy: executeOptions.policy ?? options.policy,
             metrics: executeOptions.metrics ?? options.metrics,
           }),
+          bus.emit,
         ),
       );
     },
@@ -197,7 +224,7 @@ export function createSettlementRuntime(
     },
     reconcile(reconcileOptions) {
       return capture("reconcile", reconcileOptions.idempotencyKey, () =>
-        reconcileTransfer(store, reconcileOptions),
+        reconcileTransfer(store, reconcileOptions, bus.emit),
       );
     },
     resolveBurn(params) {
@@ -242,32 +269,32 @@ export function createSettlementRuntime(
     },
     indexArcBurns(indexOptions) {
       return capture("indexArcBurns", undefined, () =>
-        indexArcBurns(store, withTracer(indexOptions)),
+        indexArcBurns(store, withTracer(indexOptions), bus.emit),
       );
     },
     indexArcMints(indexOptions) {
       return capture("indexArcMints", undefined, () =>
-        indexArcMints(store, withTracer(indexOptions)),
+        indexArcMints(store, withTracer(indexOptions), bus.emit),
       );
     },
     indexStellarBurns(indexOptions) {
       return capture("indexStellarBurns", undefined, () =>
-        indexStellarBurns(store, withTracer(indexOptions)),
+        indexStellarBurns(store, withTracer(indexOptions), bus.emit),
       );
     },
     indexStellarMints(indexOptions) {
       return capture("indexStellarMints", undefined, () =>
-        indexStellarMints(store, withTracer(indexOptions)),
+        indexStellarMints(store, withTracer(indexOptions), bus.emit),
       );
     },
     syncArcBurns(syncOptions) {
       return capture("syncArcBurns", undefined, () =>
-        syncArcBurns(store, withTracer(syncOptions)),
+        syncArcBurns(store, withTracer(syncOptions), bus.emit),
       );
     },
     syncArcMints(syncOptions) {
       return capture("syncArcMints", undefined, () =>
-        syncArcMints(store, withTracer(syncOptions)),
+        syncArcMints(store, withTracer(syncOptions), bus.emit),
       );
     },
     watchArcBurns(watchOptions) {
@@ -278,12 +305,12 @@ export function createSettlementRuntime(
     },
     syncStellarBurns(syncOptions) {
       return capture("syncStellarBurns", undefined, () =>
-        syncStellarBurns(store, withTracer(syncOptions)),
+        syncStellarBurns(store, withTracer(syncOptions), bus.emit),
       );
     },
     syncStellarMints(syncOptions) {
       return capture("syncStellarMints", undefined, () =>
-        syncStellarMints(store, withTracer(syncOptions)),
+        syncStellarMints(store, withTracer(syncOptions), bus.emit),
       );
     },
   };
