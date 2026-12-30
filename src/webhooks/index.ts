@@ -142,3 +142,13 @@ export type {
   WebhookDispatcherOptions,
   WebhookEndpointRateLimit,
 } from "./dispatcher.js";
+export {
+  WebhookSsrfError,
+  assertSafeWebhookDestination,
+  isBlockedIpAddress,
+} from "./ssrf.js";
+export type {
+  DnsLookupAddress,
+  DnsLookupFn,
+  WebhookSsrfPolicy,
+} from "./ssrf.js";
