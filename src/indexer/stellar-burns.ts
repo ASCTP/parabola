@@ -3,6 +3,7 @@ import { toHex, type Hex } from "viem";
 import { ARC_DOMAIN, stellarConfig } from "../constants.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
 import { TransferConflictError } from "../execution/errors.js";
+import type { TransferEventSink } from "../events.js";
 import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
@@ -10,10 +11,14 @@ import {
 import { runInSpan } from "../observability.js";
 import { toRawAmount } from "../utils/amount.js";
 import { evmAddressToBytes32 } from "../utils/encoding.js";
-import type { IndexerSummary, StellarBurnIndexOptions } from "./contracts.js";
+import type {
+  IndexerSummary,
+  StellarBurnIndexOptions,
+  StellarEventSource,
+} from "./contracts.js";
 import { InvalidLedgerRangeError } from "./errors.js";
 import { recordInboxOutcomes } from "./inbox.js";
-import { readStellarEvents } from "./stellar-events.js";
+import { readStellarEventsWithSource } from "./stellar-events.js";
 
 const EVENT_NAME = "deposit_for_burn";
 
@@ -26,6 +31,7 @@ interface StellarBurnLog {
   mintRecipient: Hex;
   destinationDomain: number;
   hookData: Hex;
+  source?: StellarEventSource;
 }
 
 interface ExpectedBurn {
@@ -97,11 +103,12 @@ export function decodeBurn(
 export async function readStellarBurns(
   options: StellarBurnIndexOptions,
 ): Promise<StellarBurnLog[]> {
-  return readStellarEvents(
+  const tagged = await readStellarEventsWithSource(
     options,
     stellarConfig(options.network).tokenMessengerMinter,
     decodeBurn,
   );
+  return tagged.map(({ event, source }) => ({ ...event, source }));
 }
 
 function expectedBurn(record: TransferRecord): ExpectedBurn {
@@ -141,6 +148,7 @@ function isStellarBurnCandidate(
 export async function indexStellarBurns(
   store: TransferStore,
   options: StellarBurnIndexOptions,
+  emit?: TransferEventSink,
 ): Promise<IndexerSummary> {
   if (options.startLedger > options.endLedger) {
     throw new InvalidLedgerRangeError(options.startLedger, options.endLedger);
@@ -183,6 +191,15 @@ export async function indexStellarBurns(
         indexSpan.context,
         () => readStellarBurns(options),
       );
+      const sources: Partial<Record<StellarEventSource, number>> = {};
+      for (const burn of burns) {
+        if (burn.source) {
+          sources[burn.source] = (sources[burn.source] ?? 0) + 1;
+        }
+      }
+      if (Object.keys(sources).length > 0) {
+        summary.sources = sources;
+      }
       const matchedTxHashes = new Set<string>();
       const ambiguousTxHashes = new Set<string>();
       const knownTxHashes = new Set<string>(
@@ -235,11 +252,15 @@ export async function indexStellarBurns(
             },
             record.traceContext ?? indexSpan.context,
             () =>
-              reconcileTransfer(store, {
-                idempotencyKey: record.idempotencyKey,
-                evidence: { burnTxHash: match.transactionHash },
-                source: "indexer:stellar-burns",
-              }),
+              reconcileTransfer(
+                store,
+                {
+                  idempotencyKey: record.idempotencyKey,
+                  evidence: { burnTxHash: match.transactionHash },
+                  source: "indexer:stellar-burns",
+                },
+                emit,
+              ),
           );
           summary.reconciled.push(outcome);
           matchedTxHashes.add(match.transactionHash.toLowerCase());

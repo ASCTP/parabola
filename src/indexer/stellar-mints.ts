@@ -2,16 +2,21 @@ import { scValToNative, type rpc } from "@stellar/stellar-sdk";
 import { stellarConfig } from "../constants.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
 import { TransferConflictError } from "../execution/errors.js";
+import type { TransferEventSink } from "../events.js";
 import {
   reconcileTransfer,
   type ReconcileTransferOutcome,
 } from "../execution/reconciler.js";
 import { runInSpan } from "../observability.js";
 import { toRawAmount } from "../utils/amount.js";
-import type { IndexerSummary, StellarMintIndexOptions } from "./contracts.js";
+import type {
+  IndexerSummary,
+  StellarEventSource,
+  StellarMintIndexOptions,
+} from "./contracts.js";
 import { InvalidLedgerRangeError } from "./errors.js";
 import { recordInboxOutcomes } from "./inbox.js";
-import { readStellarEvents } from "./stellar-events.js";
+import { readStellarEventsWithSource } from "./stellar-events.js";
 
 const EVENT_NAME = "mint_and_forward";
 
@@ -21,6 +26,7 @@ interface StellarMintLog {
   forwardRecipient: string;
   token: string;
   amount: bigint;
+  source?: StellarEventSource;
 }
 
 /** @internal Exported for the decoder fuzz tests; not part of the package API. */
@@ -65,11 +71,12 @@ export function decodeMint(
 export async function readStellarMints(
   options: StellarMintIndexOptions,
 ): Promise<StellarMintLog[]> {
-  return readStellarEvents(
+  const tagged = await readStellarEventsWithSource(
     options,
     stellarConfig(options.network).cctpForwarder,
     decodeMint,
   );
+  return tagged.map(({ event, source }) => ({ ...event, source }));
 }
 
 function matchesMint(record: TransferRecord, mint: StellarMintLog): boolean {
@@ -97,6 +104,7 @@ function isStellarMintCandidate(
 export async function indexStellarMints(
   store: TransferStore,
   options: StellarMintIndexOptions,
+  emit?: TransferEventSink,
 ): Promise<IndexerSummary> {
   if (options.startLedger > options.endLedger) {
     throw new InvalidLedgerRangeError(options.startLedger, options.endLedger);
@@ -139,6 +147,15 @@ export async function indexStellarMints(
         indexSpan.context,
         () => readStellarMints(options),
       );
+      const sources: Partial<Record<StellarEventSource, number>> = {};
+      for (const mint of mints) {
+        if (mint.source) {
+          sources[mint.source] = (sources[mint.source] ?? 0) + 1;
+        }
+      }
+      if (Object.keys(sources).length > 0) {
+        summary.sources = sources;
+      }
       const matchedTxHashes = new Set<string>();
       const ambiguousTxHashes = new Set<string>();
       const knownTxHashes = new Set<string>(
@@ -188,11 +205,15 @@ export async function indexStellarMints(
             },
             record.traceContext ?? indexSpan.context,
             () =>
-              reconcileTransfer(store, {
-                idempotencyKey: record.idempotencyKey,
-                evidence: { mintTxHash: match.transactionHash },
-                source: "indexer:stellar-mints",
-              }),
+              reconcileTransfer(
+                store,
+                {
+                  idempotencyKey: record.idempotencyKey,
+                  evidence: { mintTxHash: match.transactionHash },
+                  source: "indexer:stellar-mints",
+                },
+                emit,
+              ),
           );
           summary.reconciled.push(outcome);
           matchedTxHashes.add(match.transactionHash.toLowerCase());
