@@ -880,6 +880,12 @@ export const PARABOLA_LOG_EVENTS = {
     level: "error",
     description: "An in-process transfer event handler threw an error.",
   },
+  "transfer.event.reporter_failed": {
+    event: "transfer.event.reporter_failed",
+    component: "events",
+    level: "error",
+    description: "An in-process transfer event error reporter threw an error.",
+  },
 } as const satisfies Record<string, LogEventDefinition>;
 
 export type SettlementLogEventName = keyof typeof PARABOLA_LOG_EVENTS;
