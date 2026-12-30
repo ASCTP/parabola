@@ -1,14 +1,19 @@
-import { createPublicClient, http, defineChain, type Hex } from "viem";
+import { createPublicClient, defineChain, type Hex } from "viem";
 import { ARC_TESTNET, ARC_MAINNET, arcConfig } from "../constants.js";
+import { arcTransportFor, type RpcUrlInput } from "../rpc-pool.js";
 import type { ArcSigner, Network } from "../types.js";
 import { SubmissionTimeoutError } from "../errors.js";
+import { type RetryContext, retryRead } from "../utils/retry.js";
 
 export const arcTestnetChain = defineChain({
   id: ARC_TESTNET.chainId,
   name: "Arc Testnet",
   nativeCurrency: { name: "USDC", symbol: "USDC", decimals: 18 },
   rpcUrls: {
-    default: { http: [ARC_TESTNET.rpcUrl] },
+    default: {
+      http: [ARC_TESTNET.rpcUrl],
+      webSocket: [ARC_TESTNET.wsUrl],
+    },
   },
   blockExplorers: {
     default: { name: "Arc Explorer", url: ARC_TESTNET.explorerUrl },
@@ -91,6 +96,23 @@ const erc20Abi = [
     ],
     outputs: [{ name: "", type: "bool" }],
   },
+  {
+    type: "function",
+    name: "balanceOf",
+    stateMutability: "view",
+    inputs: [{ name: "account", type: "address" }],
+    outputs: [{ name: "", type: "uint256" }],
+  },
+  {
+    type: "function",
+    name: "allowance",
+    stateMutability: "view",
+    inputs: [
+      { name: "owner", type: "address" },
+      { name: "spender", type: "address" },
+    ],
+    outputs: [{ name: "", type: "uint256" }],
+  },
 ] as const;
 
 /**
@@ -98,12 +120,31 @@ const erc20Abi = [
  * viem prefers a supplied transport over the chain's rpcUrls.default, so a caller routing
  * around the public endpoint gets it for the receipt waits too.
  */
-function publicClient(network: Network, rpcUrl?: string) {
+function publicClient(network: Network, rpcUrl?: RpcUrlInput) {
   const chain = chainFor(network);
   return createPublicClient({
     chain,
-    transport: http(rpcUrl ?? arcConfig(network).rpcUrl),
+    // Reads retry under the SDK's own policy (utils/retry.ts), so the transport does not
+    // retry underneath it as well. The pool transport handles its own retries.
+    transport: arcTransportFor(rpcUrl, arcConfig(network).rpcUrl, {
+      retryCount: 0,
+    }),
   });
+}
+
+/** The gas figures of a confirmed Arc transaction, from its receipt. */
+export async function readArcTransactionReceiptFee(
+  hash: string,
+  network: Network,
+  rpcUrl?: RpcUrlInput,
+): Promise<{ gasUsed: bigint; effectiveGasPrice: bigint }> {
+  const receipt = await publicClient(network, rpcUrl).getTransactionReceipt({
+    hash: hash as Hex,
+  });
+  return {
+    gasUsed: receipt.gasUsed,
+    effectiveGasPrice: receipt.effectiveGasPrice,
+  };
 }
 
 type WriteContractRequest = Omit<
@@ -115,7 +156,7 @@ async function writeAndWait(
   signer: ArcSigner,
   request: WriteContractRequest,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ) {
   const account = signer.walletClient.account;
   if (!account) {
@@ -138,12 +179,54 @@ async function writeAndWait(
   return hash;
 }
 
+/** Reads an address's ERC-20 USDC balance (6-decimal subunits) on Arc without signing. */
+export async function getArcUsdcBalance(
+  address: string,
+  network: Network = "mainnet",
+  rpcUrl?: RpcUrlInput,
+  retry?: RetryContext,
+): Promise<bigint> {
+  const arc = arcConfig(network);
+  return retryRead(
+    "arc.readContract",
+    () =>
+      publicClient(network, rpcUrl).readContract({
+        address: arc.usdc as Hex,
+        abi: erc20Abi,
+        functionName: "balanceOf",
+        args: [address as Hex],
+      }),
+    retry,
+  );
+}
+
+/** Reads an owner's ERC-20 USDC allowance granted to TokenMessengerV2 on Arc without signing. */
+export async function getArcUsdcAllowance(
+  owner: string,
+  network: Network = "mainnet",
+  rpcUrl?: RpcUrlInput,
+  retry?: RetryContext,
+): Promise<bigint> {
+  const arc = arcConfig(network);
+  return retryRead(
+    "arc.readContract",
+    () =>
+      publicClient(network, rpcUrl).readContract({
+        address: arc.usdc as Hex,
+        abi: erc20Abi,
+        functionName: "allowance",
+        args: [owner as Hex, arc.tokenMessengerV2 as Hex],
+      }),
+    retry,
+  );
+}
+
 /** Approves the TokenMessengerV2 contract to spend USDC on the signer's behalf. */
 export async function approveUsdcOnArc(
   signer: ArcSigner,
   amountRaw: bigint,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ): Promise<Hex> {
   const arc = arcConfig(network);
   return writeAndWait(
@@ -169,7 +252,7 @@ export async function burnUsdcOnArc(params: {
   signer: ArcSigner;
   network: Network;
   /** Overrides the Arc RPC endpoint. Falls back to the network's public default. */
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }): Promise<Hex> {
   const arc = arcConfig(params.network);
   return writeAndWait(
@@ -208,7 +291,7 @@ export async function burnUsdcOnArcWithStellarForward(params: {
   signer: ArcSigner;
   network: Network;
   /** Overrides the Arc RPC endpoint. Falls back to the network's public default. */
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }): Promise<Hex> {
   const arc = arcConfig(params.network);
   return writeAndWait(
@@ -240,7 +323,7 @@ export async function receiveMessageOnArc(params: {
   signer: ArcSigner;
   network: Network;
   /** Overrides the Arc RPC endpoint. Falls back to the network's public default. */
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
 }): Promise<Hex> {
   const arc = arcConfig(params.network);
   return writeAndWait(

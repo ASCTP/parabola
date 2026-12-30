@@ -51,7 +51,7 @@ Participation in this project is governed by the [Parabola Code of Conduct](CODE
 - Unsolicited refactors of code you did not introduce (if cleanup is needed, open a `[Chore]` issue first)
 - Features that have not been approved in a GitHub Discussion: PRs for unapproved features will be closed without review
 - PRs that bundle multiple unrelated changes: one PR per issue, always
-- New runtime dependencies beyond `viem` and `@stellar/stellar-sdk` without prior discussion, since Parabola is deliberately dependency-light
+- New runtime dependencies beyond `viem` and `@stellar/stellar-sdk` without prior discussion, since Parabola is deliberately dependency-light. Production dependency rules (allowed licenses, banned packages, direct/total dependency limits, approved install scripts, and registry-only resolution) are codified in [`dependency-policy.json`](dependency-policy.json) and enforced in CI via `pnpm check:deps`
 - Support for CCTP V1: out of scope for this SDK
 
 If you are unsure whether a contribution fits, open a GitHub Discussion before writing any code.
@@ -225,6 +225,38 @@ Two checks need no keys. `pnpm check:endpoints` confirms that the Arc and Stella
 
 You do not need funded Arc or Stellar accounts to work on the SDK day-to-day; layers 1 and 2 cover most contributions. Layer 3 matters most for changes to the transfer/mint/burn flow itself.
 
+### Testing a new store
+
+Import the suites from `@asctp/parabola/conformance`. Each test calls the
+factory for a fresh, empty store. The factory can return a promise. Use your
+runner's teardown hook to close clients and remove temporary data.
+
+```ts
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runTransferStoreSuite } from "@asctp/parabola/conformance";
+import { MemoryTransferStore } from "@asctp/parabola/execution";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+runTransferStoreSuite("my transfer store", () => new MemoryTransferStore(), {
+  describe, it, expect,
+  advanceTime(ms) {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + ms);
+  },
+});
+```
+
+Replace the memory store with your implementation and run
+`pnpm vitest run tests/my-store.test.ts` using the path of your test.
+The transfer suite calls `advanceTime(0)` to freeze the lease clock and
+then advances it in milliseconds. For a remote store, control the server's
+clock. The other suites take just `{ describe, it, expect }` as their third
+argument: `runIndexerCursorStoreSuite`, `runWebhookEndpointStoreSuite` and
+`runWebhookDeliveryStoreSuite`. Keep backend-specific tests alongside them.
+
 ---
 
 ## Opening Issues
@@ -392,6 +424,7 @@ pnpm typecheck        # tsc --noEmit
 pnpm test             # vitest
 pnpm test:coverage    # vitest with v8 coverage and the enforced thresholds
 pnpm build            # tsup, emits ESM + CJS + type declarations to dist/
+pnpm check:deps       # checks production dependencies against dependency-policy.json
 node dist/cli-entry.js --help # inspect the operator CLI after a build
 pnpm verify:addresses # confirms src/constants.ts addresses are live on-chain (no funded account needed)
 pnpm smoke            # real end-to-end transfer against a live network (needs funded keys, see Testing Strategy)
