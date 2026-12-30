@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Solana burn and mint indexers with finalized-slot cursor sync (`indexSolanaBurns()`, `indexSolanaMints()`, `syncSolanaBurns()`, `syncSolanaMints()`) in `@asctp/parabola/indexer`.
 - Bounded cursor checkpoint history and audited manual rewind tooling (`CursorHistoryManager`, `CursorRewindError`, `DEFAULT_CURSOR_HISTORY_LIMIT`) in `@asctp/parabola/indexer`.
 - Typed in-process transfer events on `@asctp/parabola/runtime`. `createSettlementRuntime()` exposes `on()`, `once()`, and `off()` (also available through `runtime.events`) for `transfer.updated`, `transfer.minted`, `transfer.pending`, `transfer.recoverable`, and `transfer.failed`, with `TransferWebhookEvent` payloads. Events are emitted by the executor, reconciler, and indexers after persisted changes, delivered in order per transfer with sequential handler awaits per transfer and parallel delivery across transfers, and isolated from handler exceptions and timeouts through `SettlementLogger` and `SettlementErrorReporter`. No new runtime dependency.
 - Solana burn resolution and Iris attestation support: `resolveSolanaBurn()`, `extractCctpMessageFromMessageSentAccount()`, `isSolanaSignature()`, `SOLANA_CCTP_DOMAIN`, `SolanaBurnNotFinalizedError`, and `SolanaNotCctpBurnError`.
