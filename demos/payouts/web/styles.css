@@ -1,0 +1,51 @@
+:root {
+  color-scheme: light dark;
+  font-family: ui-sans-serif, system-ui, sans-serif;
+}
+
+main {
+  margin: 0 auto;
+  max-width: 52rem;
+  padding: 2rem 1.25rem 4rem;
+}
+
+h1 {
+  margin-bottom: 0.25rem;
+}
+
+.lede,
+.hint {
+  color: #6b7280;
+  font-size: 0.875rem;
+}
+
+section {
+  border-top: 1px solid #e5e7eb;
+  padding: 1rem 0;
+}
+
+.report {
+  font-family: ui-monospace, monospace;
+  font-size: 0.8125rem;
+  white-space: pre-wrap;
+}
+
+.report .issue {
+  color: #b91c1c;
+}
+
+button {
+  cursor: pointer;
+  padding: 0.4rem 0.9rem;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+progress {
+  display: block;
+  margin-top: 0.75rem;
+  width: 100%;
+}
