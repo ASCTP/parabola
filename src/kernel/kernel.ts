@@ -50,7 +50,9 @@ import { retryContext } from "../utils/retry.js";
 import { decodeCctpMessage } from "../utils/message.js";
 import { throwIfAborted } from "../utils/abort.js";
 import type {
+  ChainAdapter,
   DefaultSettlementKernel,
+  MintStatus,
   SettlementDependencies,
   TransferProgress,
   TransferProgressHandler,
@@ -64,8 +66,8 @@ const FAST_ESTIMATED_DURATION_SECONDS = 15;
 async function checkAlreadyMinted(
   adapter: ChainAdapter | undefined,
   message: string,
-  network: "mainnet" | "testnet",
-  rpcUrl?: string,
+  network: Network,
+  rpcUrl?: RpcUrlInput,
 ): Promise<MintStatus | undefined> {
   if (!adapter?.checkMintStatus) {
     return undefined;
@@ -430,6 +432,20 @@ export function createSettlementKernel(
             const message = attestation.message as `0x${string}`;
             const signature = attestation.attestation as `0x${string}`;
             throwIfAborted(signal, phase, burnTxHash);
+            const mintStatus = await checkAlreadyMinted(
+              destinationAdapter,
+              attestation.message,
+              network,
+              params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+            );
+            if (mintStatus?.minted) {
+              throw new AlreadyMintedError(
+                `Burn ${burnTxHash} has already been minted on ${params.to}`,
+                burnTxHash,
+                mintStatus.mintTxHash,
+                attestationHash,
+              );
+            }
             phase = transition(phase, { type: "MINT_STARTED" });
             await report({
               phase,
@@ -519,6 +535,7 @@ export function createSettlementKernel(
         } catch (err) {
           if (
             err instanceof TransferProgressError ||
+            err instanceof AlreadyMintedError ||
             err instanceof TransferAbortedError
           ) {
             throw err;
@@ -644,11 +661,13 @@ export function createSettlementKernel(
               burnTxHash: params.burnTxHash,
               attestationHash: attestation.attestation,
               mintTxHash: mintStatus.mintTxHash,
+              ...withCosts(costs),
             });
             return {
               mintTxHash: mintStatus.mintTxHash ?? "",
               attestationHash: attestation.attestation,
               alreadyMinted: true,
+              ...withCosts(costs),
             };
           }
           throw new AlreadyMintedError(
@@ -766,6 +785,7 @@ export function createSettlementKernel(
         ownedRootSpan?.recordError(err);
         if (
           err instanceof TransferProgressError ||
+          err instanceof AlreadyMintedError ||
           err instanceof TransferAbortedError
         ) {
           throw err;

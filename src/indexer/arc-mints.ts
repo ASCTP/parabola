@@ -6,7 +6,7 @@ import {
 } from "viem";
 import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { STELLAR_DOMAIN, arcConfig, stellarConfig } from "../constants.js";
-import { arcTransportFor } from "../rpc-pool.js";
+import { arcTransportFor, type RpcUrlInput } from "../rpc-pool.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
 import { TransferConflictError } from "../execution/errors.js";
 import type { TransferEventSink } from "../events.js";
@@ -430,7 +430,7 @@ export async function findArcMintTxHashByNonce(params: {
   nonce: Hex;
   sourceDomain?: number;
   network: ArcMintIndexOptions["network"];
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   lookbackBlocks?: bigint;
 }): Promise<string | undefined> {
   try {
@@ -439,7 +439,7 @@ export async function findArcMintTxHashByNonce(params: {
       params.network === "mainnet" ? arcMainnetChain : arcTestnetChain;
     const client = createPublicClient({
       chain,
-      transport: http(params.rpcUrl ?? arc.rpcUrl),
+      transport: arcTransportFor(params.rpcUrl, arc.rpcUrl),
     });
     const toBlock = await client.getBlockNumber();
     const lookback =

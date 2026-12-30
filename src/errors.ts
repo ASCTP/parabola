@@ -58,6 +58,18 @@ export class AttestationNotReadyError extends Error {
 }
 
 /**
+ * Thrown when bytes from outside the library cannot be read as a CCTP V2 burn message or burn
+ * body: not hex, or shorter than the V2 minimum. A decoder never throws anything else for
+ * malformed input, so a worker can catch this and skip the message.
+ */
+export class CctpMessageDecodeError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "CctpMessageDecodeError";
+  }
+}
+
+/**
  * Thrown when Circle's Iris service returned a response that polling cannot recover from,
  * such as a 5xx. Without this, a persistent Iris outage is indistinguishable from Circle
  * being slow, and the caller only learns something is wrong when the poll window expires.
@@ -89,6 +101,34 @@ export class IrisRequestError extends Error {
  * Stellar) throw this instead of a bare Error so callers with a hash can act on it,
  * rather than the hash being silently discarded along with the thrown error.
  */
+export type StellarSignerErrorCode =
+  | "INVALID_ADDRESS"
+  | "USER_REJECTED"
+  | "WALLET_LOCKED"
+  | "UNSUPPORTED_NETWORK"
+  | "NETWORK_MISMATCH"
+  | "MODIFIED_TRANSACTION"
+  | "UNSIGNED_TRANSACTION"
+  | "INVALID_SIGNATURE"
+  | "INVALID_RESPONSE"
+  | "SIGNING_FAILED";
+
+/**
+ * Thrown by a Stellar signer adapter, such as the Stellar Wallets Kit adapter from
+ * stellarSignerFromKit(), when the wallet refuses to sign, is locked or on the wrong
+ * network, or returns an envelope that is not a signed copy of the transaction that was
+ * sent. Callers branch on `code` instead of matching wallet-specific message text.
+ */
+export class StellarSignerError extends Error {
+  readonly code: StellarSignerErrorCode;
+
+  constructor(message: string, code: StellarSignerErrorCode, cause?: unknown) {
+    super(message, cause === undefined ? undefined : { cause });
+    this.name = "StellarSignerError";
+    this.code = code;
+  }
+}
+
 export class SubmissionTimeoutError extends Error {
   readonly code = "SUBMISSION_TIMEOUT" as const;
   readonly retryable = true as const;
@@ -290,5 +330,33 @@ export class TransferAbortedError extends Error {
     if (burnTxHash !== undefined) {
       this.burnTxHash = burnTxHash;
     }
+  }
+}
+
+/**
+ * Thrown when a preflight check detects that a CCTP burn message's nonce has already
+ * been consumed on the destination chain. Avoids submitting a duplicate receiveMessage
+ * or mint_and_forward transaction that CCTP would reject on-chain at the caller's gas
+ * expense.
+ *
+ * Carries `burnTxHash`, and when it can be located through destination-chain logs or
+ * events, `mintTxHash` and `attestationHash`.
+ */
+export class AlreadyMintedError extends Error {
+  readonly burnTxHash: string;
+  readonly mintTxHash?: string;
+  readonly attestationHash?: string;
+
+  constructor(
+    message: string,
+    burnTxHash: string,
+    mintTxHash?: string,
+    attestationHash?: string,
+  ) {
+    super(message);
+    this.name = "AlreadyMintedError";
+    this.burnTxHash = burnTxHash;
+    this.mintTxHash = mintTxHash;
+    this.attestationHash = attestationHash;
   }
 }

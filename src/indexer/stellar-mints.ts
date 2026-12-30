@@ -8,6 +8,7 @@ import {
   type ReconcileTransferOutcome,
 } from "../execution/reconciler.js";
 import { runInSpan } from "../observability.js";
+import { stellarReaderFor, type RpcUrlInput } from "../rpc-pool.js";
 import { toRawAmount } from "../utils/amount.js";
 import type {
   IndexerSummary,
@@ -16,7 +17,10 @@ import type {
 } from "./contracts.js";
 import { InvalidLedgerRangeError } from "./errors.js";
 import { recordInboxOutcomes } from "./inbox.js";
-import { readStellarEventsWithSource } from "./stellar-events.js";
+import {
+  readStellarEvents,
+  readStellarEventsWithSource,
+} from "./stellar-events.js";
 
 const EVENT_NAME = "mint_and_forward";
 
@@ -29,7 +33,10 @@ interface StellarMintLog {
   source?: StellarEventSource;
 }
 
-function decodeMint(event: rpc.Api.EventResponse): StellarMintLog | undefined {
+/** @internal Exported for the decoder fuzz tests; not part of the package API. */
+export function decodeMint(
+  event: rpc.Api.EventResponse,
+): StellarMintLog | undefined {
   if (
     event.type !== "contract" ||
     !event.inSuccessfulContractCall ||
@@ -293,12 +300,12 @@ function decodeMessageReceivedNonce(
 export async function findStellarMintTxHashByNonce(params: {
   nonce: `0x${string}`;
   network: StellarMintIndexOptions["network"];
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   lookbackLedgers?: number;
 }): Promise<string | undefined> {
   try {
     const stellar = stellarConfig(params.network);
-    const server = new rpc.Server(params.rpcUrl ?? stellar.sorobanRpcUrl);
+    const server = stellarReaderFor(params.rpcUrl, stellar.sorobanRpcUrl);
     const latest = await server.getLatestLedger();
     const lookback =
       params.lookbackLedgers ?? DEFAULT_STELLAR_MINT_LOOKUP_LOOKBACK_LEDGERS;

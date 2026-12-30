@@ -588,3 +588,46 @@ export async function readStellarTransactionFee(
   }
   return stellarFeeReport(result as unknown as StellarTransactionFeeShape);
 }
+
+const SIMULATION_SOURCE_ACCOUNT =
+  "GAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHF";
+
+/**
+ * Simulates MessageTransmitterV2.is_nonce_used(nonce) on Stellar to determine
+ * whether a CCTP V2 message has already been received on-chain.
+ */
+export async function isNonceUsedOnStellar(params: {
+  nonce: `0x${string}`;
+  network: Network;
+  rpcUrl?: RpcUrlInput;
+}): Promise<boolean> {
+  const stellar = stellarConfig(params.network);
+  const server = getServer(params.network, params.rpcUrl);
+  const account = new Account(SIMULATION_SOURCE_ACCOUNT, "0");
+  const contract = new Contract(stellar.messageTransmitter);
+  const nonceBytes = Buffer.from(params.nonce.slice(2), "hex");
+
+  const tx = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: stellar.networkPassphrase,
+  })
+    .addOperation(
+      contract.call(
+        "is_nonce_used",
+        nativeToScVal(nonceBytes, { type: "bytes" }),
+      ),
+    )
+    .setTimeout(30)
+    .build();
+
+  const sim = await simulate(server, tx);
+  if (rpc.Api.isSimulationError(sim)) {
+    throw new Error(
+      `Failed to check Stellar MessageTransmitter nonce state: ${sim.error}`,
+    );
+  }
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) {
+    return false;
+  }
+  return Boolean(scValToNative(sim.result.retval));
+}

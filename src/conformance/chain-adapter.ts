@@ -2,6 +2,8 @@ import type {
   BurnReceipt,
   ChainAdapter,
   MintReceipt,
+  MintStatus,
+  MintStatusRequest,
   RecipientCheckRequest,
   SettlementDependencies,
 } from "../kernel/contracts.js";
@@ -117,6 +119,7 @@ export function assertChainAdapterConforms<
   const optionalMembers = adapter as {
     getUsdcBalance?: unknown;
     getUsdcAllowance?: unknown;
+    checkMintStatus?: unknown;
   };
 
   const validators = options?.validators;
@@ -171,6 +174,15 @@ export function assertChainAdapterConforms<
       "getUsdcAllowance must be a function when present",
     );
   }
+  if (
+    optionalMembers.checkMintStatus !== undefined &&
+    typeof optionalMembers.checkMintStatus !== "function"
+  ) {
+    throw new ConformanceError(
+      "checkMintStatus",
+      "checkMintStatus must be a function when present",
+    );
+  }
 }
 
 export interface ChainAdapterProbeOptions<TSigner = Signer> {
@@ -186,6 +198,11 @@ export interface ChainAdapterProbeOptions<TSigner = Signer> {
   rpcUrl?: string;
   checkRecipient?: boolean;
   validators?: ChainAdapterValidators;
+  checkMintStatus?: boolean;
+  mintStatusProbe?: {
+    sourceDomain: number;
+    nonce: `0x${string}`;
+  };
 }
 
 export interface ChainAdapterProbeResult {
@@ -228,6 +245,34 @@ export async function probeChainAdapter<
       rpcUrl: options.rpcUrl,
     });
     recipientCheck = "passed";
+  }
+
+  let mintStatusCheck: "passed" | "skipped" = "skipped";
+  const mintStatusAdapter = adapter as {
+    checkMintStatus?: (request: MintStatusRequest) => Promise<MintStatus>;
+  };
+  if (
+    options.checkMintStatus !== false &&
+    mintStatusAdapter.checkMintStatus &&
+    options.mintStatusProbe
+  ) {
+    const status = await mintStatusAdapter.checkMintStatus({
+      sourceDomain: options.mintStatusProbe.sourceDomain,
+      nonce: options.mintStatusProbe.nonce,
+      network: options.network,
+      rpcUrl: options.rpcUrl,
+    });
+    if (
+      typeof status !== "object" ||
+      status === null ||
+      typeof status.minted !== "boolean"
+    ) {
+      throw new ConformanceError(
+        "checkMintStatus",
+        "checkMintStatus must return an object with a boolean minted field",
+      );
+    }
+    mintStatusCheck = "passed";
   }
 
   const burn = await (adapter as ConformanceChainAdapter<string, TSigner>).burn(
