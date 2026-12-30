@@ -78,7 +78,8 @@
     }
   },
   "files": [
-    "dist"
+    "dist",
+    "schemas"
   ],
   "engines": {
     "node": ">=20"
@@ -98,6 +99,7 @@
     "api:update": "node scripts/api-report.mjs --update",
     "api:check": "node scripts/api-report.mjs --check",
     "api:check-changelog": "node scripts/api-report.mjs --check-changelog",
+    "schemas:generate": "node scripts/generate-webhook-schemas.mjs",
     "verify:addresses": "node scripts/verify-contract-addresses.mjs",
     "check:endpoints": "node scripts/check-endpoints.mjs",
     "sbom": "node scripts/generate-sbom.mjs",
