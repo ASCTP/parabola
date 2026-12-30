@@ -138,7 +138,7 @@ describe("Webhook HTTP API", () => {
       webhookEndpointStore: endpointStore,
       webhookDeliveryStore: deliveryStore,
       webhookHttp,
-      token: "admin-token",
+      token: "admin-token-for-api-cli-tests-0001",
       logger,
       onAudit: (entry) => {
         audits.push(entry);
@@ -149,7 +149,7 @@ describe("Webhook HTTP API", () => {
     servers.push(api);
     const address = await api.listen();
     const authHeaders = {
-      authorization: "Bearer admin-token",
+      authorization: "Bearer admin-token-for-api-cli-tests-0001",
       "content-type": "application/json",
     };
 
@@ -170,7 +170,7 @@ describe("Webhook HTTP API", () => {
 
     // List endpoints (secret is masked)
     const listed = await requestJson(`${address.url}/webhooks/endpoints`, {
-      headers: { authorization: "Bearer admin-token" },
+      headers: { authorization: "Bearer admin-token-for-api-cli-tests-0001" },
     });
     expect(listed.status).toBe(200);
     expect(JSON.stringify(listed.body)).not.toContain(initialSecret);
@@ -188,7 +188,7 @@ describe("Webhook HTTP API", () => {
     const fetched = await requestJson(
       `${address.url}/webhooks/endpoints/orders`,
       {
-        headers: { authorization: "Bearer admin-token" },
+        headers: { authorization: "Bearer admin-token-for-api-cli-tests-0001" },
       },
     );
     expect(fetched.status).toBe(200);
@@ -219,7 +219,10 @@ describe("Webhook HTTP API", () => {
     // Disable & enable
     const disabled = await requestJson(
       `${address.url}/webhooks/endpoints/orders/disable`,
-      { method: "POST", headers: { authorization: "Bearer admin-token" } },
+      {
+        method: "POST",
+        headers: { authorization: "Bearer admin-token-for-api-cli-tests-0001" },
+      },
     );
     expect(disabled.status).toBe(200);
     expect((disabled.body.endpoint as Record<string, unknown>).enabled).toBe(
@@ -228,7 +231,10 @@ describe("Webhook HTTP API", () => {
 
     const enabled = await requestJson(
       `${address.url}/webhooks/endpoints/orders/enable`,
-      { method: "POST", headers: { authorization: "Bearer admin-token" } },
+      {
+        method: "POST",
+        headers: { authorization: "Bearer admin-token-for-api-cli-tests-0001" },
+      },
     );
     expect(enabled.status).toBe(200);
     expect((enabled.body.endpoint as Record<string, unknown>).enabled).toBe(
@@ -238,7 +244,10 @@ describe("Webhook HTTP API", () => {
     // Rotate secret (returns new plaintext secret once)
     const rotated = await requestJson(
       `${address.url}/webhooks/endpoints/orders/rotate`,
-      { method: "POST", headers: { authorization: "Bearer admin-token" } },
+      {
+        method: "POST",
+        headers: { authorization: "Bearer admin-token-for-api-cli-tests-0001" },
+      },
     );
     expect(rotated.status).toBe(200);
     const rotatedSecret = (rotated.body.endpoint as Record<string, unknown>)
@@ -249,7 +258,10 @@ describe("Webhook HTTP API", () => {
     // Test endpoint (signed with rotated secret)
     const tested = await requestJson(
       `${address.url}/webhooks/endpoints/orders/test`,
-      { method: "POST", headers: { authorization: "Bearer admin-token" } },
+      {
+        method: "POST",
+        headers: { authorization: "Bearer admin-token-for-api-cli-tests-0001" },
+      },
     );
     expect(tested.status).toBe(200);
     expect(tested.body.result).toMatchObject({
@@ -273,14 +285,19 @@ describe("Webhook HTTP API", () => {
 
     const failedList = await requestJson(
       `${address.url}/webhooks/deliveries/failed?endpointId=orders&limit=1`,
-      { headers: { authorization: "Bearer admin-token" } },
+      {
+        headers: { authorization: "Bearer admin-token-for-api-cli-tests-0001" },
+      },
     );
     expect(failedList.status).toBe(200);
     expect(failedList.body.deliveries).toHaveLength(1);
 
     const redeliverOne = await requestJson(
       `${address.url}/webhooks/deliveries/del_1/redeliver`,
-      { method: "POST", headers: { authorization: "Bearer admin-token" } },
+      {
+        method: "POST",
+        headers: { authorization: "Bearer admin-token-for-api-cli-tests-0001" },
+      },
     );
     expect(redeliverOne.status).toBe(200);
     expect((redeliverOne.body.delivery as WebhookDelivery).status).toBe(
@@ -289,7 +306,10 @@ describe("Webhook HTTP API", () => {
 
     const redeliverAll = await requestJson(
       `${address.url}/webhooks/endpoints/orders/redeliver`,
-      { method: "POST", headers: { authorization: "Bearer admin-token" } },
+      {
+        method: "POST",
+        headers: { authorization: "Bearer admin-token-for-api-cli-tests-0001" },
+      },
     );
     expect(redeliverAll.status).toBe(200);
     expect(redeliverAll.body.deliveries).toHaveLength(1);
@@ -297,7 +317,10 @@ describe("Webhook HTTP API", () => {
     // Delete endpoint
     const deleted = await requestJson(
       `${address.url}/webhooks/endpoints/orders`,
-      { method: "DELETE", headers: { authorization: "Bearer admin-token" } },
+      {
+        method: "DELETE",
+        headers: { authorization: "Bearer admin-token-for-api-cli-tests-0001" },
+      },
     );
     expect(deleted.status).toBe(200);
     expect(deleted.body).toEqual({ deleted: true, id: "orders" });
