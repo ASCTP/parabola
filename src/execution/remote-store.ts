@@ -9,10 +9,12 @@ import type {
   TransferClaim,
   TransferDurationQuery,
   TransferListQuery,
+  TransferPutOptions,
   TransferRecord,
   TransferRecordChange,
   TransferStore,
 } from "./contracts.js";
+import { StaleLeaseError } from "./errors.js";
 import {
   serializeTransferQueryParams,
   type TransferPage,
@@ -254,12 +256,40 @@ export class RemoteTransferStore implements TransferStore {
     return body.created;
   }
 
-  async put(record: TransferRecord): Promise<void> {
+  async put(
+    record: TransferRecord,
+    options?: TransferPutOptions,
+  ): Promise<void> {
+    const query =
+      options?.fencingToken !== undefined
+        ? `?fencingToken=${options.fencingToken}`
+        : "";
     const response = await this.client.request(
       "PUT",
-      pathFor(record.idempotencyKey),
+      `${pathFor(record.idempotencyKey)}${query}`,
       record,
     );
+    if (response.status === 409) {
+      const body = response.body as
+        | {
+            code?: string;
+            idempotencyKey?: string;
+            providedToken?: number;
+            currentToken?: number;
+          }
+        | undefined;
+      if (
+        body?.code === "STALE_LEASE" &&
+        typeof body.providedToken === "number" &&
+        typeof body.currentToken === "number"
+      ) {
+        throw new StaleLeaseError(
+          body.idempotencyKey ?? record.idempotencyKey,
+          body.providedToken,
+          body.currentToken,
+        );
+      }
+    }
     ensureOk(response);
   }
 

@@ -8,12 +8,14 @@ import type {
   TransferRecordChange,
 } from "../../src/execution/contracts.js";
 import { FileTransferStore } from "../../src/execution/file-store.js";
+import { runTransferStoreSuite } from "../../src/conformance/stores.js";
+import { transferHooks } from "../stores/hooks.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
 
 function record(overrides: Partial<TransferRecord> = {}): TransferRecord {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     idempotencyKey: "order-1",
     phase: "planned",
     from: "arc",
@@ -210,7 +212,9 @@ describe("file transfer store", () => {
 
     await store.delete("order-1");
 
-    await expect(store.claim("order-1", "owner-b", 60_000)).resolves.toEqual({
+    await expect(
+      store.claim("order-1", "owner-b", 60_000),
+    ).resolves.toMatchObject({
       status: "claimed",
     });
   });
@@ -367,3 +371,9 @@ describe("file transfer store", () => {
     await expect(store.list()).resolves.toHaveLength(3);
   });
 });
+
+runTransferStoreSuite(
+  "FileTransferStore",
+  () => new FileTransferStore(directory),
+  transferHooks,
+);

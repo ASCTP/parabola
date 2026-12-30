@@ -29,6 +29,8 @@ export type {
   IndexerSummary,
   StellarBurnIndexOptions,
   StellarEventReader,
+  StellarEventSource,
+  StellarHorizonReader,
   StellarMintIndexOptions,
 } from "./contracts.js";
 export {
@@ -37,6 +39,14 @@ export {
   type IndexerCursor,
   type IndexerCursorStore,
 } from "./cursor.js";
+export {
+  CursorHistoryManager,
+  CursorRewindError,
+  DEFAULT_CURSOR_HISTORY_LIMIT,
+  type CursorHistoryEntry,
+  type CursorHistoryManagerOptions,
+  type CursorRewindOptions,
+} from "./cursor-history.js";
 export { RemoteIndexerCursorStore } from "./remote-cursor-store.js";
 export {
   RemoteStoreError,
@@ -50,7 +60,14 @@ export {
   InvalidIndexerCursorError,
   InvalidIndexerRangeError,
   InvalidLedgerRangeError,
+  LedgerRangeUnavailableError,
 } from "./errors.js";
+export {
+  createHorizonEventReader,
+  defaultHorizonUrl,
+  extractContractEventsFromMetaXdr,
+  type HorizonEventReaderOptions,
+} from "./stellar-horizon.js";
 export {
   attachInboxEvent,
   deserializeInboxEvent,
@@ -84,7 +101,9 @@ export {
 } from "./stellar-burns.js";
 export {
   readStellarEvents,
+  readStellarEventsWithSource,
   type StellarEventRange,
+  type TaggedStellarEvent,
 } from "./stellar-events.js";
 export {
   indexStellarMints,
@@ -97,6 +116,20 @@ export {
   type StellarSyncOptions,
   type StellarSyncResult,
 } from "./stellar-sync.js";
+export {
+  DEFAULT_BACKFILL_RPS,
+  DEFAULT_BACKFILL_WINDOW_SIZE,
+  MemoryBackfillProgressStore,
+  backfill,
+  backfillProgressKey,
+  type BackfillKind,
+  type BackfillOptions,
+  type BackfillProgress,
+  type BackfillProgressStore,
+  type BackfillResult,
+  type BackfillWindow,
+  type BackfillWindowCounts,
+} from "./backfill.js";
 export {
   DEFAULT_INDEXER_THRESHOLDS,
   defaultIndexerStreamName,

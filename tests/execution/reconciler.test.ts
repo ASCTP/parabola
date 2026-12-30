@@ -17,7 +17,7 @@ const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
 
 function record(overrides: Partial<TransferRecord> = {}): TransferRecord {
   return {
-    schemaVersion: 2,
+    schemaVersion: 3,
     idempotencyKey: "order-1",
     phase: "burning",
     from: "arc",
@@ -81,11 +81,11 @@ describe("transfer reconciler", () => {
       }),
     ).rejects.toBeInstanceOf(TransferNotFoundError);
 
-    await expect(store.claim("missing", "other-owner", 1_000)).resolves.toEqual(
-      {
-        status: "claimed",
-      },
-    );
+    await expect(
+      store.claim("missing", "other-owner", 1_000),
+    ).resolves.toMatchObject({
+      status: "claimed",
+    });
   });
 
   it("promotes a burning transfer with observed burn evidence", async () => {
