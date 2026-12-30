@@ -3,7 +3,9 @@ import type {
   TransferRecord,
   TransferRecordChange,
 } from "../../src/execution/contracts.js";
+import { runTransferStoreSuite } from "../../src/conformance/stores.js";
 import { MemoryTransferStore } from "../../src/execution/memory-store.js";
+import { transferHooks } from "../stores/hooks.js";
 
 const RECIPIENT = "GCY3PLGZQZWVKQELW7GCHQVLVZGRMGI5R4HODX6QZM7ETJSPHBFVJPY2";
 
@@ -173,3 +175,9 @@ describe("memory transfer store leases", () => {
     await expect(store.list()).resolves.toHaveLength(3);
   });
 });
+
+runTransferStoreSuite(
+  "MemoryTransferStore",
+  () => new MemoryTransferStore(),
+  transferHooks,
+);
