@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { mergeTransferCosts } from "../costs.js";
-import { TransferAbortedError, TransferError } from "../errors.js";
+import {
+  AlreadyMintedError,
+  TransferAbortedError,
+  TransferError,
+} from "../errors.js";
 import type { TransferEventSink } from "../events.js";
 import type {
   SettlementKernel,
@@ -54,6 +58,7 @@ import {
   type TransferPolicy,
   withPolicyLock,
 } from "./policy.js";
+import { reconcileRecord } from "./reconciler.js";
 import { resultFromRecord } from "./record.js";
 import {
   recordAttestationWaitMetrics,
@@ -408,6 +413,41 @@ async function settleAbort(
   }
 }
 
+async function reconcileAlreadyMinted(
+  store: TransferStore,
+  record: TransferRecord,
+  err: AlreadyMintedError,
+): Promise<ExecuteTransferOutcome> {
+  reconcileRecord(
+    record,
+    {
+      burnTxHash: err.burnTxHash,
+      attestationHash: err.attestationHash,
+      mintTxHash: err.mintTxHash,
+      alreadyMinted: true,
+    },
+    "executor",
+  );
+  const result = resultFromRecord(record);
+  if (!result) {
+    throw new Error(
+      `Failed to derive result for already-minted transfer ${record.idempotencyKey}`,
+    );
+  }
+  record.result = result;
+  try {
+    await store.put(record);
+  } catch (putErr) {
+    throw new TransferPersistenceError(
+      "Failed to persist reconciled already-minted transfer state",
+      record,
+      result,
+      { cause: putErr },
+    );
+  }
+  return { record, result };
+}
+
 async function resumeTransfer(
   kernel: SettlementKernel,
   store: TransferStore,
@@ -467,6 +507,9 @@ async function resumeTransfer(
         });
       } catch (err) {
         rethrowProgressError(err, record);
+        if (err instanceof AlreadyMintedError) {
+          return reconcileAlreadyMinted(store, record, err);
+        }
         if (err instanceof TransferAbortedError) {
           throw err;
         }
@@ -647,6 +690,9 @@ async function burnTransfer(
     });
   } catch (err) {
     rethrowProgressError(err, record);
+    if (err instanceof AlreadyMintedError) {
+      return reconcileAlreadyMinted(store, record, err);
+    }
     if (err instanceof TransferAbortedError) {
       await settleAbort(store, record, err);
       throw err;

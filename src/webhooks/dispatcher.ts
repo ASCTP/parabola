@@ -20,6 +20,7 @@ import {
   transferTraceId,
   type TraceContext,
 } from "../observability.js";
+import { type AuditLog, defaultCliActor } from "../execution/audit.js";
 import type {
   WebhookDelivery,
   WebhookDeliveryAttemptOutcome,
@@ -92,6 +93,10 @@ export interface WebhookDispatcherOptions {
   tracer?: SettlementTracer;
   now?: () => number;
   userAgent?: string;
+  /** Receives `webhook.redeliver` entries for successful redeliveries. */
+  auditLog?: AuditLog;
+  /** Default actor for audit entries when `redeliver` is called without one. */
+  actor?: string;
 }
 
 export interface WebhookDeliveryResult {
@@ -318,6 +323,8 @@ export class WebhookDispatcher {
   private readonly tracer?: SettlementTracer;
   private readonly now: () => number;
   private readonly userAgent: string;
+  private readonly auditLog?: AuditLog;
+  private readonly actor?: string;
   private readonly endpointSendTimestamps = new Map<string, number[]>();
   private readonly endpointFailureCount = new Map<string, number>();
   private readonly endpointCooldownUntil = new Map<string, number>();
@@ -358,6 +365,8 @@ export class WebhookDispatcher {
       options.maxResponseBodyChars ?? DEFAULT_MAX_RESPONSE_BODY_CHARS;
     this.metrics = options.metrics;
     this.logger = options.logger;
+    this.auditLog = options.auditLog;
+    this.actor = options.actor;
     this.errorReporter = options.errorReporter;
     this.tracer = options.tracer;
     this.now = options.now ?? Date.now;
@@ -421,7 +430,10 @@ export class WebhookDispatcher {
     return this.store.listFailed(limit);
   }
 
-  async redeliver(deliveryId: string): Promise<WebhookDelivery> {
+  async redeliver(
+    deliveryId: string,
+    actor?: string,
+  ): Promise<WebhookDelivery> {
     const delivery = await this.store.get(deliveryId);
     if (!delivery) {
       throw new WebhookDeliveryNotFoundError(deliveryId);
@@ -458,6 +470,20 @@ export class WebhookDispatcher {
         endpointId: delivery.endpointId,
       },
     });
+
+    if (this.auditLog) {
+      await this.auditLog.append({
+        action: "webhook.redeliver",
+        actor: actor ?? this.actor ?? defaultCliActor(),
+        target: delivery.id,
+        timestamp: now,
+        outcome: "ok",
+        details: {
+          eventId: delivery.eventId,
+          endpointId: delivery.endpointId,
+        },
+      });
+    }
 
     return delivery;
   }

@@ -1,4 +1,4 @@
-import { scValToNative, type rpc } from "@stellar/stellar-sdk";
+import { rpc, scValToNative } from "@stellar/stellar-sdk";
 import { stellarConfig } from "../constants.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
 import { TransferConflictError } from "../execution/errors.js";
@@ -8,6 +8,7 @@ import {
   type ReconcileTransferOutcome,
 } from "../execution/reconciler.js";
 import { runInSpan } from "../observability.js";
+import { stellarReaderFor, type RpcUrlInput } from "../rpc-pool.js";
 import { toRawAmount } from "../utils/amount.js";
 import type {
   IndexerSummary,
@@ -16,7 +17,10 @@ import type {
 } from "./contracts.js";
 import { InvalidLedgerRangeError } from "./errors.js";
 import { recordInboxOutcomes } from "./inbox.js";
-import { readStellarEventsWithSource } from "./stellar-events.js";
+import {
+  readStellarEvents,
+  readStellarEventsWithSource,
+} from "./stellar-events.js";
 
 const EVENT_NAME = "mint_and_forward";
 
@@ -29,7 +33,10 @@ interface StellarMintLog {
   source?: StellarEventSource;
 }
 
-function decodeMint(event: rpc.Api.EventResponse): StellarMintLog | undefined {
+/** @internal Exported for the decoder fuzz tests; not part of the package API. */
+export function decodeMint(
+  event: rpc.Api.EventResponse,
+): StellarMintLog | undefined {
   if (
     event.type !== "contract" ||
     !event.inSuccessfulContractCall ||
@@ -254,4 +261,71 @@ export async function indexStellarMints(
       return summary;
     },
   );
+}
+
+const DEFAULT_STELLAR_MINT_LOOKUP_LOOKBACK_LEDGERS = 2000;
+
+function decodeMessageReceivedNonce(
+  event: rpc.Api.EventResponse,
+): { transactionHash: string; nonce: `0x${string}` } | undefined {
+  if (
+    event.type !== "contract" ||
+    !event.inSuccessfulContractCall ||
+    !event.txHash
+  ) {
+    return undefined;
+  }
+
+  const name = event.topic[0] ? scValToNative(event.topic[0]) : undefined;
+  if (name !== "message_received") {
+    return undefined;
+  }
+
+  const rawNonce = event.topic[2] ? scValToNative(event.topic[2]) : undefined;
+  if (!(rawNonce instanceof Uint8Array)) {
+    return undefined;
+  }
+
+  return {
+    transactionHash: event.txHash,
+    nonce: `0x${Buffer.from(rawNonce).toString("hex")}`,
+  };
+}
+
+/**
+ * Best-effort lookup for the Stellar MessageTransmitter `message_received`
+ * transaction hash matching a used CCTP V2 nonce in recent ledgers. Returns
+ * undefined when no matching event is found or the RPC query fails.
+ */
+export async function findStellarMintTxHashByNonce(params: {
+  nonce: `0x${string}`;
+  network: StellarMintIndexOptions["network"];
+  rpcUrl?: RpcUrlInput;
+  lookbackLedgers?: number;
+}): Promise<string | undefined> {
+  try {
+    const stellar = stellarConfig(params.network);
+    const server = stellarReaderFor(params.rpcUrl, stellar.sorobanRpcUrl);
+    const latest = await server.getLatestLedger();
+    const lookback =
+      params.lookbackLedgers ?? DEFAULT_STELLAR_MINT_LOOKUP_LOOKBACK_LEDGERS;
+    const startLedger = Math.max(1, latest.sequence - lookback);
+
+    const events = await readStellarEvents(
+      {
+        network: params.network,
+        startLedger,
+        endLedger: latest.sequence,
+        rpcUrl: params.rpcUrl,
+      },
+      stellar.messageTransmitter,
+      decodeMessageReceivedNonce,
+    );
+
+    const target = params.nonce.toLowerCase();
+    return events.find((event) => event.nonce.toLowerCase() === target)
+      ?.transactionHash;
+  } catch {
+    return undefined;
+  }
 }

@@ -45,8 +45,10 @@ small amounts, and remember that mainnet moves real funds.
   `WalletClient`, the same type wagmi provides, and `src/hooks/useArcWallet.ts` passes it to
   `useArcSigner` from `@asctp/parabola-react`. The wallet is asked to switch to Arc when it
   signs, and a transfer is stopped if the wallet's account changes partway through.
-- Building a `StellarSigner` from Freighter (`src/lib/stellarWallet.ts`) via the
-  `signTransaction` callback, rather than a raw `Keypair`.
+- Building a `StellarSigner` from Freighter (`src/lib/stellarWallet.ts`) via Parabola's
+  `stellarSignerFromKit()` adapter and the `useStellarSigner` hook
+  (`src/hooks/useStellarSigner.ts`), rather than a raw `Keypair`. `freighterKit` is shaped
+  like a Stellar Wallets Kit instance, so swapping in the real kit requires no other change.
 - The single-call path: both wallets connected, `options.destinationSigner` attached, one
   `transfer()` call goes all the way to `status: "success"`.
 - The two-step path (turn off "Complete the mint automatically"): `transfer()` returns

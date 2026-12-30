@@ -9,6 +9,7 @@ import { MAX_TRANSFER_PAGE_LIMIT } from "./execution/query.js";
 export const DEFAULT_STORE_DIR = ".parabola/transfers";
 export const DEFAULT_CURSOR_DIR = ".parabola/cursors";
 export const DEFAULT_INBOX_DIR = ".parabola/inbox";
+export const DEFAULT_AUDIT_DIR = ".parabola/audit";
 export const DEFAULT_API_KEYS_FILE = ".parabola/api-keys.json";
 export const DEFAULT_WEBHOOK_DIR = ".parabola/webhooks/deliveries";
 export const DEFAULT_ARC_CONFIRMATIONS = 12;
@@ -78,6 +79,10 @@ const CURSOR_DIR = flag("cursor-dir", "Cursor store directory", {
 const INBOX_DIR = flag("inbox-dir", "Inbox store directory", {
   value: "path",
   default: DEFAULT_INBOX_DIR,
+});
+const AUDIT_DIR = flag("audit-dir", "Audit log directory", {
+  value: "path",
+  default: DEFAULT_AUDIT_DIR,
 });
 const HOST = flag("host", "Bind address", {
   value: "name",
@@ -191,6 +196,25 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     ],
   },
   {
+    name: "export",
+    summary: "Write transfers created in a time range as NDJSON or CSV",
+    flags: [
+      ...CONFIG,
+      ...STORE,
+      optional("from", "time", "Created at or after (ISO 8601 or epoch ms)"),
+      optional("to", "time", "Created at or before (ISO 8601 or epoch ms)"),
+      flag("format", "Row format (schema in docs/schemas)", {
+        value: "format",
+        choices: ["ndjson", "csv"],
+        default: "ndjson",
+      }),
+      optional("out", "path", "Write to a file instead of stdout"),
+    ],
+    examples: [
+      "parabola export --from 2026-01-01T00:00:00Z --to 2026-01-31T23:59:59Z --format csv --out settlements.csv",
+    ],
+  },
+  {
     name: "config show",
     summary: "Inspect resolved CLI configuration",
     flags: [...CONFIG, flag("json", "Print machine-readable JSON")],
@@ -216,6 +240,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     flags: [
       ...STORE,
       ...CLI_OUTPUT_FLAGS,
+      AUDIT_DIR,
       optional(
         "key",
         "idempotencyKey",
@@ -309,6 +334,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       ...STORE,
       ...CLI_OUTPUT_FLAGS,
       CURSOR_DIR,
+      AUDIT_DIR,
       INBOX_DIR,
       NETWORK,
       optional("arc-start-block", "n", "First Arc block to index"),
@@ -357,6 +383,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       ...STORE,
       ...CLI_OUTPUT_FLAGS,
       CURSOR_DIR,
+      AUDIT_DIR,
       INBOX_DIR,
       NETWORK,
       HOST,
@@ -392,6 +419,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       STORE[0] as CliFlag,
       ...CLI_OUTPUT_FLAGS,
       CURSOR_DIR,
+      AUDIT_DIR,
       INBOX_DIR,
       HOST,
       flag("port", "Bind port", { value: "n", default: 8788 }),
@@ -620,6 +648,27 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     examples: [
       "parabola policy check --policy policy.json --from arc --to stellar --amount 10 --recipient G...",
     ],
+  },
+  {
+    name: "audit list",
+    summary: "List tamper-evident audit log entries",
+    flags: [
+      AUDIT_DIR,
+      optional("action", "name", "Filter by action"),
+      optional("actor", "name", "Filter by actor"),
+      optional("target", "id", "Filter by target"),
+      optional("outcome", "ok|error", "Filter by outcome"),
+      optional("limit", "n", "Maximum entries to return"),
+      optional("offset", "n", "Pagination offset"),
+      flag("json", "Print machine-readable JSON"),
+    ],
+    examples: ["parabola audit list --action transfer.reconcile --limit 20"],
+  },
+  {
+    name: "audit verify",
+    summary: "Verify the audit log hash chain",
+    flags: [AUDIT_DIR, flag("json", "Print machine-readable JSON")],
+    examples: ["parabola audit verify --audit-dir .parabola/audit"],
   },
   {
     name: "completion",

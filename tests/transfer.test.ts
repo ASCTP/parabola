@@ -6,12 +6,14 @@ const burnUsdcOnArcWithStellarForward = vi.fn();
 const receiveMessageOnArc = vi.fn();
 const getArcUsdcBalance = vi.fn();
 const getArcUsdcAllowance = vi.fn();
+const isNonceUsedOnArc = vi.fn();
 const approveUsdcOnStellar = vi.fn();
 const burnUsdcOnStellar = vi.fn();
 const mintAndForwardOnStellar = vi.fn();
 const checkStellarRecipientReady = vi.fn();
 const getStellarUsdcBalance = vi.fn();
 const getStellarUsdcAllowance = vi.fn();
+const isNonceUsedOnStellar = vi.fn();
 const fetchFastTransferFeeBps = vi.fn();
 const pollForAttestation = vi.fn();
 const getAttestation = vi.fn();
@@ -24,6 +26,7 @@ vi.mock("../src/chains/arc.js", () => ({
   receiveMessageOnArc: (...args: unknown[]) => receiveMessageOnArc(...args),
   getArcUsdcBalance: (...args: unknown[]) => getArcUsdcBalance(...args),
   getArcUsdcAllowance: (...args: unknown[]) => getArcUsdcAllowance(...args),
+  isNonceUsedOnArc: (...args: unknown[]) => isNonceUsedOnArc(...args),
 }));
 
 vi.mock("../src/chains/stellar.js", () => ({
@@ -36,6 +39,7 @@ vi.mock("../src/chains/stellar.js", () => ({
   getStellarUsdcBalance: (...args: unknown[]) => getStellarUsdcBalance(...args),
   getStellarUsdcAllowance: (...args: unknown[]) =>
     getStellarUsdcAllowance(...args),
+  isNonceUsedOnStellar: (...args: unknown[]) => isNonceUsedOnStellar(...args),
 }));
 
 vi.mock("../src/iris/poll.js", () => ({

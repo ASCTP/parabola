@@ -856,3 +856,98 @@ describe("HTTP operations API", () => {
     });
   });
 });
+
+describe("GET /transfers/export", () => {
+  it("streams the range as CSV with the export schema's columns", async () => {
+    const { address, store } = await start();
+    await store.create(
+      record({ idempotencyKey: "early", createdAt: 1_000, updatedAt: 1_500 }),
+    );
+    await store.create(
+      record({ idempotencyKey: "in", createdAt: 2_000, updatedAt: 2_500 }),
+    );
+    await store.create(
+      record({ idempotencyKey: "late", createdAt: 3_000, updatedAt: 3_500 }),
+    );
+
+    const response = await fetch(
+      `${address.url}/transfers/export?format=csv&from=1500&to=2500`,
+      { headers: headers() },
+    );
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toMatch(/^text\/csv/);
+    const lines = (await response.text()).trim().split("\n");
+    expect(lines[0]?.startsWith("schemaVersion,idempotencyKey,route,")).toBe(
+      true,
+    );
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain(",in,");
+  });
+
+  it("streams NDJSON by default", async () => {
+    const { address, store } = await start();
+    await store.create(
+      record({ idempotencyKey: "one", createdAt: 1_000, updatedAt: 1_000 }),
+    );
+
+    const response = await fetch(`${address.url}/transfers/export`, {
+      headers: headers(),
+    });
+
+    expect(response.status).toBe(200);
+    expect(response.headers.get("content-type")).toMatch(
+      /^application\/x-ndjson/,
+    );
+    const row = JSON.parse((await response.text()).trim()) as {
+      idempotencyKey: string;
+      schemaVersion: string;
+    };
+    expect(row).toMatchObject({ idempotencyKey: "one", schemaVersion: "1.0" });
+  });
+
+  it("answers 400 for a bad format or an empty range, before streaming", async () => {
+    const { address } = await start();
+    const badFormat = await getJson(
+      `${address.url}/transfers/export?format=xml`,
+      { headers: headers() },
+    );
+    const badRange = await getJson(
+      `${address.url}/transfers/export?from=3000&to=1000`,
+      { headers: headers() },
+    );
+
+    expect(badFormat.status).toBe(400);
+    expect(badRange.status).toBe(400);
+  });
+
+  it("requires the bearer token", async () => {
+    const { address } = await start();
+    const response = await fetch(`${address.url}/transfers/export`);
+    expect(response.status).toBe(401);
+  });
+
+  it("is its own route, not the transfer whose key is export", async () => {
+    const { address, store } = await start();
+    await store.create(
+      record({ idempotencyKey: "export", createdAt: 1_000, updatedAt: 1_000 }),
+    );
+
+    const exported = await fetch(`${address.url}/transfers/export`, {
+      headers: headers(),
+    });
+    expect(exported.headers.get("content-type")).toMatch(
+      /^application\/x-ndjson/,
+    );
+    expect(JSON.parse((await exported.text()).trim())).toMatchObject({
+      idempotencyKey: "export",
+      schemaVersion: "1.0",
+    });
+
+    const post = await fetch(`${address.url}/transfers/export`, {
+      method: "POST",
+      headers: headers(),
+    });
+    expect(post.status).toBe(405);
+  });
+});

@@ -33,6 +33,14 @@ export const API_ROUTES: readonly OpenApiRouteSpec[] = [
   },
   {
     method: "GET",
+    path: "/transfers/export",
+    tag: "Transfers",
+    summary:
+      "Stream transfers created in a time range as settlement export rows (NDJSON or CSV)",
+    requiresAuth: true,
+  },
+  {
+    method: "GET",
     path: "/transfers/{idempotencyKey}",
     tag: "Transfers",
     summary: "Get a transfer record by idempotency key",
