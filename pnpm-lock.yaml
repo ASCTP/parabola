@@ -6,6 +6,7 @@ settings:
 
 overrides:
   axios: '>=1.21.0'
+  semver: '>=7.8.6'
   tsup>esbuild: ^0.28.2
   vitepress>vite: ^6.4.6
   ws: ^8.23.2
@@ -141,7 +142,7 @@ importers:
     devDependencies:
       tsup:
         specifier: ^8.3.0
-        version: 8.5.1(postcss@8.5.33)(typescript@5.9.3)(yaml@2.9.1)
+        version: 8.5.1(@microsoft/api-extractor@7.61.1(@types/node@26.1.1))(postcss@8.5.33)(typescript@5.9.3)(yaml@2.9.1)
       typescript:
         specifier: ^5.6.0
         version: 5.9.3
@@ -153,7 +154,7 @@ importers:
         version: 26.1.1
       tsup:
         specifier: ^8.3.0
-        version: 8.5.1(postcss@8.5.33)(typescript@5.9.3)(yaml@2.9.1)
+        version: 8.5.1(@microsoft/api-extractor@7.61.1(@types/node@26.1.1))(postcss@8.5.33)(typescript@5.9.3)(yaml@2.9.1)
       typescript:
         specifier: ^5.6.0
         version: 5.9.3
@@ -162,7 +163,7 @@ importers:
     dependencies:
       '@asctp/parabola':
         specifier: ^0.5.0
-        version: 0.5.0(typescript@5.9.3)
+        version: 0.5.0(typescript@6.0.3)
       react:
         specifier: ^18.0.0 || ^19.0.0
         version: 18.3.1
@@ -1032,6 +1033,7 @@ packages:
   '@rushstack/ts-command-line@5.3.21':
     resolution: {integrity: sha512-fSgQ3vfz7VGk9UrnmXbl1VHsbAmRZguTFXIQJWd14gdp2KeEB+c35NxUMeeADT9O4KLl1dmBtTrdf5n3J7LVvg==}
     engines: {node: '>=20.9.0'}
+
   '@scalar/openapi-types@0.9.10':
     resolution: {integrity: sha512-rQVlvSLXvP3ljCY7BqKeJ07EjqtzJyaj1OTMVRVRBftmNmxupmmx1xNTnuLnaJIfGnrNEFLW7kyJofzH43wUPg==}
     engines: {node: '>=22'}
@@ -1735,6 +1737,7 @@ packages:
 
   jsonfile@6.2.1:
     resolution: {integrity: sha512-zwOTdL3rFQ/lRdBnntKVOX6k5cKJwEc1HdilT71BWEu7J41gXIB2MRp+vxduPSwZJPWBxEzv4yH1wYLJGUHX4Q==}
+
   jsonpointer@5.0.1:
     resolution: {integrity: sha512-p/nXbhSEcu3pZRdkW1OfJhpsVtW1gd4Wa1fnQc9YLiTfAjn0312eMKimbdIQzuZl9aa9xUGaRlP9T/CJE/ditQ==}
     engines: {node: '>=0.10.0'}
@@ -1981,17 +1984,8 @@ packages:
   search-insights@2.17.3:
     resolution: {integrity: sha512-RQPdCYTa8A68uM2jwxoY842xDhvx3E5LFL1LxvxCNMev4o5mLuokczhzjAgGwUZBAmOKZknArSxLKmXtIi2AxQ==}
 
-  semver@6.3.1:
-    resolution: {integrity: sha512-BR7VvDCVHO+q2xBEWskxS6DJE1qRnb7DxzUrogb71CWoSficBxYsiAGd+Kl0mmq/MprG9yArRkyrQxTO6XjMzA==}
-    hasBin: true
-
-  semver@7.7.1:
-    resolution: {integrity: sha512-hlq8tAfn0m/61p4BVRcPzIGr6LKiMwo4VM6dGi6pt4qcRkmNzTcWq6eCEjEh+qXjkMDvPlOFFSGwQjoEa6gyMA==}
-    engines: {node: '>=10'}
-    hasBin: true
-
-  semver@7.7.4:
-    resolution: {integrity: sha512-vFKC2IEtQnVhpT78h1Yp8wzwrf8CM+MzKMHGJZfBtzhZNycRFnXsHk6E5TxIkkMsgNS7mdX3AGB7x2QM2di4lA==}
+  semver@7.8.6:
+    resolution: {integrity: sha512-9lpSSU4Mly3mrtruwLs1eLK6+gzbzqeBFwRNjIjE+9LuDpWdYctrQlQ3ej1Ilgi7gknpsTRnPoLP8DpCHqHIJw==}
     engines: {node: '>=10'}
     hasBin: true
 
@@ -2447,10 +2441,10 @@ snapshots:
       '@types/json-schema': 7.0.15
       js-yaml: 5.6.1
 
-  '@asctp/parabola@0.5.0(typescript@5.9.3)':
+  '@asctp/parabola@0.5.0(typescript@6.0.3)':
     dependencies:
       '@stellar/stellar-sdk': 17.4.0
-      viem: 2.55.2(typescript@5.9.3)
+      viem: 2.55.2(typescript@6.0.3)
     transitivePeerDependencies:
       - bufferutil
       - debug
@@ -2483,7 +2477,7 @@ snapshots:
       debug: 4.4.3
       gensync: 1.0.0-beta.2
       json5: 2.2.3
-      semver: 6.3.1
+      semver: 7.8.6
     transitivePeerDependencies:
       - supports-color
 
@@ -2501,7 +2495,7 @@ snapshots:
       '@babel/helper-validator-option': 7.29.7
       browserslist: 4.28.7
       lru-cache: 5.1.1
-      semver: 6.3.1
+      semver: 7.8.6
 
   '@babel/helper-globals@7.29.7': {}
 
@@ -2876,7 +2870,7 @@ snapshots:
       diff: 8.0.4
       minimatch: 11.0.13
       resolve: 1.22.14
-      semver: 7.7.4
+      semver: 7.8.6
       source-map: 0.6.1
       typescript: 6.0.3
     transitivePeerDependencies:
@@ -3013,7 +3007,7 @@ snapshots:
       import-lazy: 4.0.0
       jju: 1.4.0
       resolve: 1.22.14
-      semver: 7.7.4
+      semver: 7.8.6
     optionalDependencies:
       '@types/node': 26.1.1
 
@@ -3042,6 +3036,7 @@ snapshots:
       string-argv: 0.3.2
     transitivePeerDependencies:
       - '@types/node'
+
   '@scalar/openapi-types@0.9.10': {}
 
   '@scure/base@1.2.6': {}
@@ -3120,7 +3115,7 @@ snapshots:
   '@stellar/freighter-api@6.0.1':
     dependencies:
       buffer: 6.0.3
-      semver: 7.7.1
+      semver: 7.8.6
 
   '@stellar/js-xdr@5.0.0': {}
 
@@ -3389,6 +3384,10 @@ snapshots:
   abitype@1.2.3(typescript@5.9.3):
     optionalDependencies:
       typescript: 5.9.3
+
+  abitype@1.2.3(typescript@6.0.3):
+    optionalDependencies:
+      typescript: 6.0.3
 
   acorn@8.17.0: {}
 
@@ -3824,6 +3823,7 @@ snapshots:
       universalify: 2.0.1
     optionalDependencies:
       graceful-fs: 4.2.12
+
   jsonpointer@5.0.1: {}
 
   leven@3.1.0: {}
@@ -3860,7 +3860,7 @@ snapshots:
 
   make-dir@4.0.0:
     dependencies:
-      semver: 7.7.4
+      semver: 7.8.6
 
   mark.js@8.11.1: {}
 
@@ -3966,6 +3966,21 @@ snapshots:
       eventemitter3: 5.0.1
     optionalDependencies:
       typescript: 5.9.3
+    transitivePeerDependencies:
+      - zod
+
+  ox@0.14.30(typescript@6.0.3):
+    dependencies:
+      '@adraffy/ens-normalize': 1.11.1
+      '@noble/ciphers': 1.3.0
+      '@noble/curves': 1.9.1
+      '@noble/hashes': 1.8.0
+      '@scure/bip32': 1.7.0
+      '@scure/bip39': 1.6.0
+      abitype: 1.2.3(typescript@6.0.3)
+      eventemitter3: 5.0.1
+    optionalDependencies:
+      typescript: 6.0.3
     transitivePeerDependencies:
       - zod
 
@@ -4080,11 +4095,7 @@ snapshots:
 
   search-insights@2.17.3: {}
 
-  semver@6.3.1: {}
-
-  semver@7.7.1: {}
-
-  semver@7.7.4: {}
+  semver@7.8.6: {}
 
   shiki@2.5.0:
     dependencies:
@@ -4208,34 +4219,6 @@ snapshots:
       - tsx
       - yaml
 
-  tsup@8.5.1(postcss@8.5.33)(typescript@5.9.3)(yaml@2.9.1):
-    dependencies:
-      bundle-require: 5.1.0(esbuild@0.28.2)
-      cac: 6.7.14
-      chokidar: 4.0.3
-      consola: 3.4.2
-      debug: 4.4.3
-      esbuild: 0.28.2
-      fix-dts-default-cjs-exports: 1.0.1
-      joycon: 3.1.1
-      picocolors: 1.1.1
-      postcss-load-config: 6.0.1(postcss@8.5.33)(yaml@2.9.1)
-      resolve-from: 5.0.0
-      rollup: 4.62.2
-      source-map: 0.7.6
-      sucrase: 3.35.1
-      tinyexec: 0.3.2
-      tinyglobby: 0.2.17
-      tree-kill: 1.2.2
-    optionalDependencies:
-      postcss: 8.5.33
-      typescript: 5.9.3
-    transitivePeerDependencies:
-      - jiti
-      - supports-color
-      - tsx
-      - yaml
-
   typedoc-plugin-markdown@4.14.1(typedoc@0.28.20(typescript@5.9.3)):
     dependencies:
       typedoc: 0.28.20(typescript@5.9.3)
@@ -4314,6 +4297,23 @@ snapshots:
       ws: 8.23.2
     optionalDependencies:
       typescript: 5.9.3
+    transitivePeerDependencies:
+      - bufferutil
+      - utf-8-validate
+      - zod
+
+  viem@2.55.2(typescript@6.0.3):
+    dependencies:
+      '@noble/curves': 1.9.1
+      '@noble/hashes': 1.8.0
+      '@scure/bip32': 1.7.0
+      '@scure/bip39': 1.6.0
+      abitype: 1.2.3(typescript@6.0.3)
+      isows: 1.0.7(ws@8.23.2)
+      ox: 0.14.30(typescript@6.0.3)
+      ws: 8.23.2
+    optionalDependencies:
+      typescript: 6.0.3
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
