@@ -27,6 +27,12 @@
       "@asctp/parabola/webhooks": ["./src/webhooks/index.ts"]
     }
   },
-  "include": ["src", "tests", "packages/create-parabola-app/src"],
+  "include": [
+    "src",
+    "tests",
+    "packages/create-parabola-app/src",
+    "packages/react/src",
+    "packages/react/tests"
+  ],
   "exclude": ["dist", "node_modules"]
 }
