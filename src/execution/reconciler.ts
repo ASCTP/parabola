@@ -21,6 +21,7 @@ import {
 import { resultFromRecord } from "./record.js";
 import { throwIfAborted } from "../utils/abort.js";
 import { appendTransitionEntry } from "./timeline.js";
+import { type AuditLog, defaultCliActor } from "./audit.js";
 
 const DEFAULT_LEASE_MS = 60_000;
 
@@ -38,6 +39,8 @@ export interface ReconcileTransferOptions {
   source?: TransferTimelineSource;
   owner?: string;
   leaseMs?: number;
+  auditLog?: AuditLog;
+  actor?: string;
   /** Reads the network fee of burn and mint transactions the record has no cost for yet. */
   costs?: CostReader;
   /** Checked once the lease is held and before anything is written. The lease is released. */
@@ -334,7 +337,27 @@ export async function reconcileTransfer(
       await emit?.(record);
     }
 
-    return { record, result: resultFromRecord(record), changed };
+    const outcome: ReconcileTransferOutcome = {
+      record,
+      result: resultFromRecord(record),
+      changed,
+    };
+    if (options.auditLog) {
+      await options.auditLog.append({
+        action: "transfer.reconcile",
+        actor: options.actor ?? defaultCliActor(),
+        target: idempotencyKey,
+        outcome: "ok",
+        details: {
+          changed,
+          phase: record.phase,
+          burnTxHash: evidence.burnTxHash,
+          attestationHash: evidence.attestationHash,
+          mintTxHash: evidence.mintTxHash,
+        },
+      });
+    }
+    return outcome;
   } finally {
     await store.release(idempotencyKey, owner).catch(() => undefined);
   }

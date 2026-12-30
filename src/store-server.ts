@@ -44,9 +44,18 @@ import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   readJson,
+  requiredNumber,
+  requiredString,
   requireObject,
   sendJson,
 } from "./http-json.js";
+import type {
+  AuditEntryInput,
+  AuditFilter,
+  AuditLog,
+  AuditOutcome,
+  AuditPage,
+} from "./execution/audit.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   InboxEventNotFoundError,
@@ -100,6 +109,8 @@ const DEFAULT_EVENT_KEEPALIVE_MS = 15_000;
 export interface StoreServerOptions {
   transferStore: TransferStore;
   cursorStore?: IndexerCursorStore;
+  /** Backs the authenticated `GET /audit`, `POST /audit` and `GET /audit/verify` routes. */
+  auditLog?: AuditLog;
   inboxStore?: EventInboxStore;
   host?: string;
   port?: number;
@@ -756,6 +767,66 @@ export const STORE_HANDLERS: Readonly<
   },
 };
 
+function optionalQueryNumber(
+  params: URLSearchParams,
+  name: string,
+): number | undefined {
+  const raw = params.get(name);
+  if (raw === null || raw === "") {
+    return undefined;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value)) {
+    throw new HttpRequestError(400, `${name} must be a valid number`);
+  }
+  return value;
+}
+
+function parseAuditQuery(url: URL): { filter: AuditFilter; page: AuditPage } {
+  const params = url.searchParams;
+  const outcomeRaw = params.get("outcome") ?? undefined;
+  if (
+    outcomeRaw !== undefined &&
+    outcomeRaw !== "ok" &&
+    outcomeRaw !== "error"
+  ) {
+    throw new HttpRequestError(400, "outcome must be ok or error");
+  }
+  const filter: AuditFilter = {
+    action: params.get("action") ?? undefined,
+    actor: params.get("actor") ?? undefined,
+    target: params.get("target") ?? undefined,
+    outcome: outcomeRaw as AuditOutcome | undefined,
+    since: optionalQueryNumber(params, "since"),
+    until: optionalQueryNumber(params, "until"),
+  };
+  const page: AuditPage = {
+    limit: optionalQueryNumber(params, "limit"),
+    offset: optionalQueryNumber(params, "offset"),
+  };
+  return { filter, page };
+}
+
+function requireAuditEntryInput(
+  body: Record<string, unknown>,
+): AuditEntryInput {
+  const action = requiredString(body, "action");
+  const actor = requiredString(body, "actor");
+  const target =
+    body.target === undefined ? undefined : requiredString(body, "target");
+  const timestamp =
+    body.timestamp === undefined
+      ? undefined
+      : requiredNumber(body, "timestamp");
+  const outcome =
+    body.outcome === undefined
+      ? undefined
+      : (requiredString(body, "outcome") as AuditOutcome);
+  const details =
+    body.details === undefined ? undefined : requireObject(body.details);
+  return { action, actor, target, timestamp, outcome, details };
+}
+
 async function handle(
   request: IncomingMessage,
   response: ServerResponse,
@@ -812,6 +883,35 @@ async function handle(
     return;
   }
   assertDecodablePath(rawPath);
+  if (url.pathname === "/audit" || url.pathname === "/audit/verify") {
+    if (!options.auditLog) {
+      sendJson(response, 501, { error: "Audit log is not configured" });
+      return;
+    }
+    if (url.pathname === "/audit/verify") {
+      if (method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      sendJson(response, 200, await options.auditLog.verify());
+      return;
+    }
+    if (method === "GET") {
+      const { filter, page } = parseAuditQuery(url);
+      sendJson(response, 200, await options.auditLog.list(filter, page));
+      return;
+    }
+    if (method === "POST") {
+      const input = requireAuditEntryInput(
+        requireObject(await readJson(request, base.maxBodyBytes)),
+      );
+      const entry = await options.auditLog.append(input);
+      sendJson(response, 200, { entry });
+      return;
+    }
+    methodNotAllowed(response);
+    return;
+  }
   sendJson(response, 404, { error: "Not found" });
 }
 

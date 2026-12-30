@@ -9,6 +9,7 @@ import {
   type ErrorReporter,
 } from "./error-reporting.js";
 import { createTransferEventBus, type TransferEventEmitter } from "./events.js";
+import { type AuditLog, defaultCliActor } from "./execution/audit.js";
 import type { TransferStore } from "./execution/contracts.js";
 import {
   evaluateTransferPolicy,
@@ -103,6 +104,10 @@ export type {
 export interface SettlementRuntimeOptions {
   kernel?: SettlementKernel;
   logger?: SettlementLogger;
+  /** Records an audit entry for each index, sync and reconcile call that completes. */
+  auditLog?: AuditLog;
+  /** Actor recorded on audit entries. Defaults to the local CLI actor. */
+  actor?: string;
   errorReporter?: ErrorReporter;
   handlerTimeoutMs?: number;
   /**
@@ -192,6 +197,57 @@ export function createSettlementRuntime(
     }
   };
 
+  const auditLog = options.auditLog;
+  const actor = options.actor ?? defaultCliActor();
+
+  const recordIndex = async (
+    chain: "arc" | "stellar",
+    kind: "burns" | "mints",
+    network: string,
+    summary: IndexerSummary,
+  ): Promise<IndexerSummary> => {
+    if (auditLog) {
+      await auditLog.append({
+        action: "index.run",
+        actor,
+        target: `${chain}:${network}:${kind}`,
+        outcome: "ok",
+        details: {
+          chain,
+          kind,
+          network,
+          reconciled: summary.reconciled.length,
+          unmatched: summary.unmatched.length,
+          skipped: summary.skipped.length,
+        },
+      });
+    }
+    return summary;
+  };
+
+  const recordSync = async <T extends ArcSyncResult | StellarSyncResult>(
+    chain: "arc" | "stellar",
+    kind: "burns" | "mints",
+    network: string,
+    result: T,
+  ): Promise<T> => {
+    if (auditLog) {
+      await auditLog.append({
+        action: "cursor.sync",
+        actor,
+        target: result.cursor?.stream ?? `${chain}:${network}:${kind}`,
+        outcome: "ok",
+        details: {
+          chain,
+          kind,
+          network,
+          rewound: "rewound" in result ? result.rewound : false,
+        },
+      });
+    }
+    return result;
+  };
+
   return {
     tracer,
     events: bus.emitter,
@@ -224,7 +280,11 @@ export function createSettlementRuntime(
     },
     reconcile(reconcileOptions) {
       return capture("reconcile", reconcileOptions.idempotencyKey, () =>
-        reconcileTransfer(store, reconcileOptions, bus.emit),
+        reconcileTransfer(
+          store,
+          { auditLog, actor, ...reconcileOptions },
+          bus.emit,
+        ),
       );
     },
     resolveBurn(params) {
@@ -268,33 +328,63 @@ export function createSettlementRuntime(
       return { ...report, ok: report.ok && decision.allowed, checks };
     },
     indexArcBurns(indexOptions) {
-      return capture("indexArcBurns", undefined, () =>
-        indexArcBurns(store, withTracer(indexOptions), bus.emit),
+      return capture("indexArcBurns", undefined, async () =>
+        recordIndex(
+          "arc",
+          "burns",
+          indexOptions.network,
+          await indexArcBurns(store, withTracer(indexOptions), bus.emit),
+        ),
       );
     },
     indexArcMints(indexOptions) {
-      return capture("indexArcMints", undefined, () =>
-        indexArcMints(store, withTracer(indexOptions), bus.emit),
+      return capture("indexArcMints", undefined, async () =>
+        recordIndex(
+          "arc",
+          "mints",
+          indexOptions.network,
+          await indexArcMints(store, withTracer(indexOptions), bus.emit),
+        ),
       );
     },
     indexStellarBurns(indexOptions) {
-      return capture("indexStellarBurns", undefined, () =>
-        indexStellarBurns(store, withTracer(indexOptions), bus.emit),
+      return capture("indexStellarBurns", undefined, async () =>
+        recordIndex(
+          "stellar",
+          "burns",
+          indexOptions.network,
+          await indexStellarBurns(store, withTracer(indexOptions), bus.emit),
+        ),
       );
     },
     indexStellarMints(indexOptions) {
-      return capture("indexStellarMints", undefined, () =>
-        indexStellarMints(store, withTracer(indexOptions), bus.emit),
+      return capture("indexStellarMints", undefined, async () =>
+        recordIndex(
+          "stellar",
+          "mints",
+          indexOptions.network,
+          await indexStellarMints(store, withTracer(indexOptions), bus.emit),
+        ),
       );
     },
     syncArcBurns(syncOptions) {
-      return capture("syncArcBurns", undefined, () =>
-        syncArcBurns(store, withTracer(syncOptions), bus.emit),
+      return capture("syncArcBurns", undefined, async () =>
+        recordSync(
+          "arc",
+          "burns",
+          syncOptions.network,
+          await syncArcBurns(store, withTracer(syncOptions), bus.emit),
+        ),
       );
     },
     syncArcMints(syncOptions) {
-      return capture("syncArcMints", undefined, () =>
-        syncArcMints(store, withTracer(syncOptions), bus.emit),
+      return capture("syncArcMints", undefined, async () =>
+        recordSync(
+          "arc",
+          "mints",
+          syncOptions.network,
+          await syncArcMints(store, withTracer(syncOptions), bus.emit),
+        ),
       );
     },
     watchArcBurns(watchOptions) {
@@ -304,13 +394,23 @@ export function createSettlementRuntime(
       return watchArcMints(store, watchOptions);
     },
     syncStellarBurns(syncOptions) {
-      return capture("syncStellarBurns", undefined, () =>
-        syncStellarBurns(store, withTracer(syncOptions), bus.emit),
+      return capture("syncStellarBurns", undefined, async () =>
+        recordSync(
+          "stellar",
+          "burns",
+          syncOptions.network,
+          await syncStellarBurns(store, withTracer(syncOptions), bus.emit),
+        ),
       );
     },
     syncStellarMints(syncOptions) {
-      return capture("syncStellarMints", undefined, () =>
-        syncStellarMints(store, withTracer(syncOptions), bus.emit),
+      return capture("syncStellarMints", undefined, async () =>
+        recordSync(
+          "stellar",
+          "mints",
+          syncOptions.network,
+          await syncStellarMints(store, withTracer(syncOptions), bus.emit),
+        ),
       );
     },
   };
