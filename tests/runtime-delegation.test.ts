@@ -173,7 +173,11 @@ describe("settlement runtime delegation", () => {
     );
     expect(reconcileTransfer).toHaveBeenCalledWith(
       store,
-      { auditLog: undefined, actor: expect.any(String), ...reconcileOptions },
+      {
+        auditLog: undefined,
+        actor: expect.any(String),
+        ...(reconcileOptions ?? {}),
+      },
       expect.any(Function),
     );
     expect(kernel.simulateTransfer).toHaveBeenCalledWith(params);
