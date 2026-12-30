@@ -3,6 +3,7 @@ import {
   burnUsdcOnArcWithStellarForward,
   getArcUsdcAllowance,
   getArcUsdcBalance,
+  readArcTransactionReceiptFee,
   receiveMessageOnArc,
 } from "../chains/arc.js";
 import {
@@ -12,7 +13,9 @@ import {
   getStellarUsdcAllowance,
   getStellarUsdcBalance,
   mintAndForwardOnStellar,
+  readStellarTransactionFee,
 } from "../chains/stellar.js";
+import { arcNetworkFee, type CostReader, stellarNetworkFee } from "../costs.js";
 import { ARC_DOMAIN, STELLAR_DOMAIN, stellarConfig } from "../constants.js";
 import {
   fetchFastTransferFeeBps,
@@ -112,11 +115,21 @@ const arcChainAdapter: ChainAdapter = {
   },
 
   async getUsdcBalance(request) {
-    return getArcUsdcBalance(request.address, request.network, request.rpcUrl);
+    return getArcUsdcBalance(
+      request.address,
+      request.network,
+      request.rpcUrl,
+      request.retry,
+    );
   },
 
   async getUsdcAllowance(request) {
-    return getArcUsdcAllowance(request.owner, request.network, request.rpcUrl);
+    return getArcUsdcAllowance(
+      request.owner,
+      request.network,
+      request.rpcUrl,
+      request.retry,
+    );
   },
 };
 
@@ -135,6 +148,7 @@ const stellarChainAdapter: ChainAdapter = {
       signer,
       request.network,
       request.rpcUrl,
+      request.retry,
     );
     const transactionHash = await burnUsdcOnStellar({
       amountRaw: request.amountRaw,
@@ -145,6 +159,7 @@ const stellarChainAdapter: ChainAdapter = {
       signer,
       network: request.network,
       rpcUrl: request.rpcUrl,
+      retry: request.retry,
     });
     return { transactionHash };
   },
@@ -160,6 +175,7 @@ const stellarChainAdapter: ChainAdapter = {
       signer,
       network: request.network,
       rpcUrl: request.rpcUrl,
+      retry: request.retry,
     });
     return { transactionHash };
   },
@@ -169,6 +185,7 @@ const stellarChainAdapter: ChainAdapter = {
       request.recipient,
       request.network,
       request.rpcUrl,
+      request.retry,
     );
     if (!status.exists) {
       throw new Error(
@@ -187,6 +204,7 @@ const stellarChainAdapter: ChainAdapter = {
       request.address,
       request.network,
       request.rpcUrl,
+      request.retry,
     );
   },
 
@@ -195,6 +213,7 @@ const stellarChainAdapter: ChainAdapter = {
       request.owner,
       request.network,
       request.rpcUrl,
+      request.retry,
     );
   },
 };
@@ -212,6 +231,7 @@ function createIrisAttestationAdapter(
         sourceDomain: domainFor(request.source),
         transactionHash: request.transactionHash,
         useSandbox: useSandbox(request.network),
+        retry: request.retry,
         ...(tracer
           ? {
               tracer,
@@ -236,6 +256,7 @@ function createIrisAttestationAdapter(
         useSandbox: useSandbox(request.network),
         pollInterval: request.pollInterval,
         pollTimeout: request.pollTimeout,
+        signal: request.signal,
         ...(tracer
           ? {
               tracer,
@@ -263,6 +284,8 @@ function createIrisFeeAdapter(tracer?: SettlementTracer): FeeAdapter {
           domainFor(request.from),
           domainFor(request.to),
           useSandbox(request.network),
+          undefined,
+          request.retry,
         );
       }
       return fetchFastTransferFeeBps(
@@ -276,6 +299,7 @@ function createIrisFeeAdapter(tracer?: SettlementTracer): FeeAdapter {
           network: request.network,
           idempotencyKey: request.idempotencyKey,
         },
+        request.retry,
       );
     },
   };
@@ -286,6 +310,28 @@ const chainAdapters = new ChainAdapterRegistry([
   stellarChainAdapter,
 ]);
 
+/** Reads fees from the Arc receipt and from Stellar `getTransaction`. */
+export const rpcCostReader: CostReader = {
+  async networkFee(request) {
+    if (request.chain === "arc") {
+      const receipt = await readArcTransactionReceiptFee(
+        request.transactionHash,
+        request.network,
+        request.rpcUrl,
+      );
+      return arcNetworkFee(request.step, request.transactionHash, receipt);
+    }
+    const report = await readStellarTransactionFee(
+      request.transactionHash,
+      request.network,
+      request.rpcUrl,
+    );
+    return report
+      ? stellarNetworkFee(request.step, request.transactionHash, report)
+      : undefined;
+  },
+};
+
 export function createDefaultSettlementDependencies(
   options: DefaultSettlementDependenciesOptions = {},
 ): SettlementDependencies {
@@ -293,6 +339,7 @@ export function createDefaultSettlementDependencies(
     chains: chainAdapters.toRecord(),
     attestations: createIrisAttestationAdapter(options.tracer),
     fees: createIrisFeeAdapter(options.tracer),
+    costs: rpcCostReader,
     ...(options.tracer ? { tracer: options.tracer } : {}),
   };
 }

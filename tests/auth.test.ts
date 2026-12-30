@@ -357,22 +357,42 @@ describe("API and Store server auth hardening", () => {
       headers: { authorization: `Bearer ${presentedCanary3}` },
     });
 
+    // Request logging adds api.request.completed lines, so the assertions below
+    // check for the auth records themselves rather than an exact line count.
     const allLogs = lines.join("\n");
-    expect(lines.length).toBe(3);
     expect(allLogs).not.toContain(configuredCanary);
     expect(allLogs).not.toContain(presentedCanary1);
     expect(allLogs).not.toContain(presentedCanary2);
     expect(allLogs).not.toContain(presentedCanary3);
 
+    const emitted = lines.map(
+      (line) =>
+        JSON.parse(line) as {
+          event?: string;
+          context?: Record<string, unknown>;
+        },
+    );
+    const failedLines = emitted.filter((line) => line.event === "auth.failed");
+    expect(failedLines.length).toBeGreaterThan(0);
+    expect(
+      failedLines.some((line) => typeof line.context?.address === "string"),
+    ).toBe(true);
+    expect(failedLines.some((line) => line.context?.failures === 1)).toBe(true);
+    expect(emitted.some((line) => line.event === "auth.blocked")).toBe(true);
+
     const records = memoryLogger.snapshot();
-    expect(records[0]?.event).toBe("auth.failed");
-    expect(records[0]?.fields?.address).toBeTypeOf("string");
-    expect(records[0]?.fields?.failures).toBe(1);
-    expect(records[1]?.event).toBe("auth.failed");
-    expect(records[1]?.fields?.failures).toBe(2);
-    expect(records[1]?.fields?.blocked).toBe(true);
-    expect(records[2]?.event).toBe("auth.blocked");
-    expect(records[2]?.fields?.failures).toBe(2);
+    const firstFailure = records.find(
+      (record) =>
+        record.event === "auth.failed" && record.fields?.failures === 1,
+    );
+    expect(firstFailure?.fields?.address).toBeTypeOf("string");
+    const secondFailure = records.find(
+      (record) =>
+        record.event === "auth.failed" && record.fields?.failures === 2,
+    );
+    expect(secondFailure?.fields?.blocked).toBe(true);
+    const blocked = records.find((record) => record.event === "auth.blocked");
+    expect(blocked?.fields?.failures).toBe(2);
   });
 });
 
