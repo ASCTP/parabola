@@ -10,10 +10,14 @@ import {
 import { runInSpan } from "../observability.js";
 import { toRawAmount } from "../utils/amount.js";
 import { evmAddressToBytes32 } from "../utils/encoding.js";
-import type { IndexerSummary, StellarBurnIndexOptions } from "./contracts.js";
+import type {
+  IndexerSummary,
+  StellarBurnIndexOptions,
+  StellarEventSource,
+} from "./contracts.js";
 import { InvalidLedgerRangeError } from "./errors.js";
 import { recordInboxOutcomes } from "./inbox.js";
-import { readStellarEvents } from "./stellar-events.js";
+import { readStellarEventsWithSource } from "./stellar-events.js";
 
 const EVENT_NAME = "deposit_for_burn";
 
@@ -26,6 +30,7 @@ interface StellarBurnLog {
   mintRecipient: Hex;
   destinationDomain: number;
   hookData: Hex;
+  source?: StellarEventSource;
 }
 
 interface ExpectedBurn {
@@ -94,11 +99,12 @@ function decodeBurn(event: rpc.Api.EventResponse): StellarBurnLog | undefined {
 export async function readStellarBurns(
   options: StellarBurnIndexOptions,
 ): Promise<StellarBurnLog[]> {
-  return readStellarEvents(
+  const tagged = await readStellarEventsWithSource(
     options,
     stellarConfig(options.network).tokenMessengerMinter,
     decodeBurn,
   );
+  return tagged.map(({ event, source }) => ({ ...event, source }));
 }
 
 function expectedBurn(record: TransferRecord): ExpectedBurn {
@@ -180,6 +186,15 @@ export async function indexStellarBurns(
         indexSpan.context,
         () => readStellarBurns(options),
       );
+      const sources: Partial<Record<StellarEventSource, number>> = {};
+      for (const burn of burns) {
+        if (burn.source) {
+          sources[burn.source] = (sources[burn.source] ?? 0) + 1;
+        }
+      }
+      if (Object.keys(sources).length > 0) {
+        summary.sources = sources;
+      }
       const matchedTxHashes = new Set<string>();
       const ambiguousTxHashes = new Set<string>();
       const knownTxHashes = new Set<string>(

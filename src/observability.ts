@@ -409,6 +409,28 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description: "Total failed webhook deliveries replayed by operators.",
     labels: ["endpoint_id"],
   },
+  parabola_rpc_pool_requests_total: {
+    name: "parabola_rpc_pool_requests_total",
+    kind: "counter",
+    unit: "{request}",
+    description:
+      "Total RPC pool requests recorded by chain, endpoint, and outcome.",
+    labels: ["chain", "endpoint", "outcome"],
+  },
+  parabola_rpc_pool_healthy_endpoints: {
+    name: "parabola_rpc_pool_healthy_endpoints",
+    kind: "gauge",
+    unit: "{endpoint}",
+    description: "Current number of healthy endpoints in an RPC pool.",
+    labels: ["chain"],
+  },
+  parabola_rate_limit_rejected_total: {
+    name: "parabola_rate_limit_rejected_total",
+    kind: "counter",
+    unit: "{request}",
+    description: "Total HTTP requests rejected by rate limiting.",
+    labels: ["route_group"],
+  },
   parabola_transfers_total: {
     name: "parabola_transfers_total",
     kind: "counter",
@@ -538,6 +560,18 @@ export const PARABOLA_METRIC_DEFINITIONS: Readonly<
     description:
       "Total webhook deliveries deferred due to rate limits or adaptive backoff.",
     labels: ["endpoint_id", "reason"],
+  },
+  parabola_transfers_archived_total: {
+    name: "parabola_transfers_archived_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description: "Total terminal transfer records written to an archive sink.",
+  },
+  parabola_transfers_pruned_total: {
+    name: "parabola_transfers_pruned_total",
+    kind: "counter",
+    unit: "{transfer}",
+    description: "Total terminal transfer records pruned from the store.",
   },
 };
 
@@ -832,6 +866,13 @@ export const PARABOLA_LOG_EVENTS = {
     component: "indexer",
     level: "warn",
     description: "An indexer cursor was rewound after detecting a chain reorg.",
+  },
+  "transfers.pruned": {
+    event: "transfers.pruned",
+    component: "executor",
+    level: "info",
+    description:
+      "A retention pass archived or pruned terminal transfer records.",
   },
 } as const satisfies Record<string, LogEventDefinition>;
 
