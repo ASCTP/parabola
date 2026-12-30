@@ -71,6 +71,11 @@
       "import": "./dist/webhooks/index.js",
       "require": "./dist/webhooks/index.cjs"
     },
+    "./postgres": {
+      "types": "./dist/postgres/index.d.ts",
+      "import": "./dist/postgres/index.js",
+      "require": "./dist/postgres/index.cjs"
+    },
     "./redis": {
       "types": "./dist/redis/index.d.ts",
       "import": "./dist/redis/index.js",
@@ -91,6 +96,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
+    "test:load": "node scripts/run-load-tests.mjs",
     "test:helm": "node scripts/check-helm-chart.mjs",
     "typecheck": "tsc --noEmit",
     "lint": "biome lint",
@@ -111,6 +117,7 @@
     "docs:build": "pnpm --filter parabola-docs build",
     "smoke": "node scripts/testnet-smoke.mjs",
     "smoke:ops": "node scripts/testnet-ops-smoke.mjs",
+    "smoke:runtime": "node scripts/pack-and-smoke.mjs",
     "bench": "node scripts/bench.mjs",
     "bench:compare": "node scripts/bench-compare.mjs",
     "dev:wallet-transfer-demo": "pnpm --filter wallet-transfer-demo dev",
