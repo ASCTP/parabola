@@ -13,11 +13,49 @@ import {
   STELLAR_CONFIRMATION_TIMEOUT_MS,
   STELLAR_INCLUSION_FEE,
 } from "../constants.js";
+import {
+  stellarReaderFor,
+  type PooledStellarReader,
+  type RpcUrlInput,
+} from "../rpc-pool.js";
 import type { StellarSigner, Network } from "../types.js";
 import { SubmissionTimeoutError } from "../errors.js";
+import {
+  isTransientError,
+  type RetryContext,
+  retryRead,
+} from "../utils/retry.js";
+import type { StellarFeeReport } from "../costs.js";
 
-function getServer(network: Network, rpcUrl?: string): rpc.Server {
-  return new rpc.Server(rpcUrl ?? stellarConfig(network).sorobanRpcUrl);
+function getServer(
+  network: Network,
+  rpcUrl?: RpcUrlInput,
+): rpc.Server | PooledStellarReader {
+  return stellarReaderFor(rpcUrl, stellarConfig(network).sorobanRpcUrl);
+}
+
+function readAccount(
+  server: rpc.Server | PooledStellarReader,
+  address: string,
+  retry?: RetryContext,
+) {
+  return retryRead(
+    "stellar.getAccount",
+    () => server.getAccount(address),
+    retry,
+  );
+}
+
+function simulate(
+  server: rpc.Server | PooledStellarReader,
+  tx: Parameters<rpc.Server["simulateTransaction"]>[0],
+  retry?: RetryContext,
+) {
+  return retryRead(
+    "stellar.simulateTransaction",
+    () => server.simulateTransaction(tx),
+    retry,
+  );
 }
 
 async function signTransaction(
@@ -49,10 +87,11 @@ async function invokeContract(
   args: ReturnType<typeof nativeToScVal>[],
   signer: StellarSigner,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
+  retry?: RetryContext,
 ): Promise<string> {
   const server = getServer(network, rpcUrl);
-  const account = await server.getAccount(signer.publicKey);
+  const account = await readAccount(server, signer.publicKey, retry);
   const contract = new Contract(contractId);
 
   const builtTx = new TransactionBuilder(account, {
@@ -77,16 +116,32 @@ async function invokeContract(
     );
   }
 
-  return pollTransactionStatus(server, sendResult.hash);
+  return pollTransactionStatus(server, sendResult.hash, retry);
 }
 
 async function pollTransactionStatus(
-  server: rpc.Server,
+  server: rpc.Server | PooledStellarReader,
   hash: string,
+  retry?: RetryContext,
 ): Promise<string> {
   const deadline = Date.now() + STELLAR_CONFIRMATION_TIMEOUT_MS;
   while (Date.now() < deadline) {
-    const result = await server.getTransaction(hash);
+    let result: Awaited<ReturnType<typeof server.getTransaction>>;
+    try {
+      result = await retryRead(
+        "stellar.getTransaction",
+        () => server.getTransaction(hash),
+        retry,
+      );
+    } catch (err) {
+      // The send succeeded, so the hash must reach the caller even when the status read
+      // keeps failing.
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new SubmissionTimeoutError(
+        `Could not read the status of Stellar transaction ${hash}: ${reason}`,
+        hash,
+      );
+    }
     if (result.status === "SUCCESS") return hash;
     if (result.status === "FAILED") {
       throw new Error(`Stellar transaction ${hash} failed`);
@@ -113,7 +168,8 @@ export async function approveUsdcOnStellar(
   amountRaw: bigint,
   signer: StellarSigner,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
+  retry?: RetryContext,
 ): Promise<string> {
   const stellar = stellarConfig(network);
   const server = getServer(network, rpcUrl);
@@ -134,6 +190,7 @@ export async function approveUsdcOnStellar(
     signer,
     network,
     rpcUrl,
+    retry,
   );
 
   // The approve tx above is confirmed (SUCCESS) by this point, but a subsequent
@@ -148,6 +205,7 @@ export async function approveUsdcOnStellar(
     amountRaw,
     network,
     rpcUrl,
+    retry,
   );
 
   return approveTxHash;
@@ -175,15 +233,20 @@ const MISSING_TRUSTLINE_MESSAGE = "trustline entry is missing for account";
 export async function checkStellarRecipientReady(
   recipient: string,
   network: Network = "mainnet",
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
+  retry?: RetryContext,
 ): Promise<StellarRecipientStatus> {
   const stellar = stellarConfig(network);
   const server = getServer(network, rpcUrl);
 
   let account: Awaited<ReturnType<typeof server.getAccount>>;
   try {
-    account = await server.getAccount(recipient);
-  } catch {
+    account = await readAccount(server, recipient, retry);
+  } catch (err) {
+    // An RPC that is down or rate limiting says nothing about the account.
+    if (isTransientError(err)) {
+      throw err;
+    }
     return { exists: false, hasTrustline: false, ready: false };
   }
 
@@ -198,7 +261,7 @@ export async function checkStellarRecipientReady(
     .setTimeout(30)
     .build();
 
-  const sim = await server.simulateTransaction(tx);
+  const sim = await simulate(server, tx, retry);
   if (rpc.Api.isSimulationError(sim)) {
     if (sim.error.includes(MISSING_TRUSTLINE_MESSAGE)) {
       return { exists: true, hasTrustline: false, ready: false };
@@ -211,15 +274,88 @@ export async function checkStellarRecipientReady(
   return { exists: true, hasTrustline: true, ready: true };
 }
 
+/**
+ * Reads a Stellar account's USDC balance (7-decimal subunits) via Soroban simulation
+ * without signing or submitting a transaction. Throws if the account does not exist
+ * on-ledger or lacks a USDC trustline.
+ */
+export async function getStellarUsdcBalance(
+  address: string,
+  network: Network = "mainnet",
+  rpcUrl?: RpcUrlInput,
+  retry?: RetryContext,
+): Promise<bigint> {
+  const stellar = stellarConfig(network);
+  const server = getServer(network, rpcUrl);
+
+  let account: Awaited<ReturnType<typeof server.getAccount>>;
+  try {
+    account = await readAccount(server, address, retry);
+  } catch (err) {
+    if (isTransientError(err)) {
+      throw err;
+    }
+    throw new Error(
+      `Stellar account ${address} does not exist yet. It must be funded with at least the minimum XLM reserve.`,
+    );
+  }
+
+  const contract = new Contract(stellar.usdc);
+  const tx = new TransactionBuilder(account, {
+    fee: BASE_FEE,
+    networkPassphrase: stellar.networkPassphrase,
+  })
+    .addOperation(
+      contract.call("balance", Address.fromString(address).toScVal()),
+    )
+    .setTimeout(30)
+    .build();
+
+  const sim = await simulate(server, tx, retry);
+  if (rpc.Api.isSimulationError(sim)) {
+    if (sim.error.includes(MISSING_TRUSTLINE_MESSAGE)) {
+      throw new Error(
+        `Stellar account ${address} exists but has no USDC trustline.`,
+      );
+    }
+    throw new Error(`Failed to read Stellar USDC balance: ${sim.error}`);
+  }
+  if (!rpc.Api.isSimulationSuccess(sim) || !sim.result) {
+    return 0n;
+  }
+  return BigInt(scValToNative(sim.result.retval));
+}
+
+/**
+ * Reads an owner's Stellar USDC allowance granted to TokenMessengerMinter (7-decimal
+ * subunits) via Soroban simulation without signing or submitting a transaction.
+ */
+export async function getStellarUsdcAllowance(
+  owner: string,
+  network: Network = "mainnet",
+  rpcUrl?: RpcUrlInput,
+  retry?: RetryContext,
+): Promise<bigint> {
+  const stellar = stellarConfig(network);
+  return getUsdcAllowance(
+    owner,
+    stellar.tokenMessengerMinter,
+    network,
+    rpcUrl,
+    retry,
+  );
+}
+
 async function getUsdcAllowance(
   owner: string,
   spender: string,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
+  retry?: RetryContext,
 ): Promise<bigint> {
   const stellar = stellarConfig(network);
   const server = getServer(network, rpcUrl);
-  const account = await server.getAccount(owner);
+  const account = await readAccount(server, owner, retry);
   const contract = new Contract(stellar.usdc);
 
   const tx = new TransactionBuilder(account, {
@@ -236,7 +372,7 @@ async function getUsdcAllowance(
     .setTimeout(30)
     .build();
 
-  const sim = await server.simulateTransaction(tx);
+  const sim = await simulate(server, tx, retry);
   if (rpc.Api.isSimulationError(sim)) {
     throw new Error(`Failed to read Stellar USDC allowance: ${sim.error}`);
   }
@@ -251,12 +387,19 @@ async function waitForAllowance(
   spender: string,
   minimum: bigint,
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
+  retry?: RetryContext,
 ): Promise<void> {
   const attempts = 6;
   const delayMs = 1500;
   for (let i = 0; i < attempts; i++) {
-    const allowance = await getUsdcAllowance(owner, spender, network, rpcUrl);
+    const allowance = await getUsdcAllowance(
+      owner,
+      spender,
+      network,
+      rpcUrl,
+      retry,
+    );
     if (allowance >= minimum) return;
     await new Promise((resolve) => setTimeout(resolve, delayMs));
   }
@@ -277,7 +420,8 @@ export async function burnUsdcOnStellar(params: {
   minFinalityThreshold: number;
   signer: StellarSigner;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
+  retry?: RetryContext;
 }): Promise<string> {
   const stellar = stellarConfig(params.network);
   const recipientBytes = Buffer.from(
@@ -316,6 +460,7 @@ export async function burnUsdcOnStellar(params: {
       params.signer,
       params.network,
       params.rpcUrl,
+      params.retry,
     ),
   );
 }
@@ -357,7 +502,8 @@ export async function mintAndForwardOnStellar(params: {
   attestation: `0x${string}`;
   signer: StellarSigner;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
+  retry?: RetryContext;
 }): Promise<string> {
   const stellar = stellarConfig(params.network);
   const args = [
@@ -376,5 +522,68 @@ export async function mintAndForwardOnStellar(params: {
     params.signer,
     params.network,
     params.rpcUrl,
+    params.retry,
   );
+}
+
+interface SorobanMetaFeeShape {
+  sorobanMeta?: {
+    ext: {
+      type: string;
+      v1?: {
+        totalNonRefundableResourceFeeCharged: bigint;
+        totalRefundableResourceFeeCharged: bigint;
+        rentFeeCharged: bigint;
+      };
+    };
+  } | null;
+}
+
+/** The parts of a successful `getTransaction` response that carry fees. */
+export interface StellarTransactionFeeShape {
+  resultXdr: { feeCharged: bigint };
+  resultMetaXdr: {
+    type: string;
+    v3?: SorobanMetaFeeShape;
+    v4?: SorobanMetaFeeShape;
+  };
+}
+
+/** Reads the charged fee, and the Soroban resource fee parts when the meta has them. */
+export function stellarFeeReport(
+  response: StellarTransactionFeeShape,
+): StellarFeeReport {
+  const meta = response.resultMetaXdr;
+  const soroban =
+    meta.type === "v4"
+      ? meta.v4?.sorobanMeta
+      : meta.type === "v3"
+        ? meta.v3?.sorobanMeta
+        : undefined;
+  const ext = soroban?.ext;
+  return {
+    feeCharged: BigInt(response.resultXdr.feeCharged),
+    ...(ext?.type === "v1" && ext.v1
+      ? {
+          resourceFee: {
+            nonRefundable: BigInt(ext.v1.totalNonRefundableResourceFeeCharged),
+            refundable: BigInt(ext.v1.totalRefundableResourceFeeCharged),
+            rent: BigInt(ext.v1.rentFeeCharged),
+          },
+        }
+      : {}),
+  };
+}
+
+/** Resolves undefined when the RPC no longer has the transaction or it did not succeed. */
+export async function readStellarTransactionFee(
+  hash: string,
+  network: Network,
+  rpcUrl?: RpcUrlInput,
+): Promise<StellarFeeReport | undefined> {
+  const result = await getServer(network, rpcUrl).getTransaction(hash);
+  if (result.status !== "SUCCESS") {
+    return undefined;
+  }
+  return stellarFeeReport(result as unknown as StellarTransactionFeeShape);
 }

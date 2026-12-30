@@ -1,6 +1,13 @@
 import { StrKey } from "@stellar/stellar-sdk";
 import { toHex, pad } from "viem";
 
+/** Returns true when `address` is a valid Stellar G... account or C... contract strkey. */
+export function isValidStellarAddress(address: string): boolean {
+  return (
+    StrKey.isValidEd25519PublicKey(address) || StrKey.isValidContract(address)
+  );
+}
+
 /**
  * Translates a Stellar address (G... account or C... contract strkey) into the
  * bytes32 hex format CCTP expects as a mint recipient / hook payload field.
@@ -111,18 +118,35 @@ export function parseUsdcAmount(amount: string, decimals: number): bigint {
   return BigInt(whole + paddedFraction);
 }
 
+/**
+ * Removes trailing "0" characters from the end of `value` by scanning backwards.
+ * Runs in linear time, unlike a `/0+$/` pattern, which backtracks on long zero runs.
+ */
+function trimTrailingZeros(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.charCodeAt(end - 1) === 48) {
+    end -= 1;
+  }
+  return value.slice(0, end);
+}
+
 /** Converts raw USDC subunits back into a human-readable decimal string. */
 export function formatUsdcAmount(raw: bigint, decimals: number): string {
   const negative = raw < 0n;
   const abs = negative ? -raw : raw;
   const str = abs.toString().padStart(decimals + 1, "0");
   const whole = str.slice(0, str.length - decimals);
-  const fraction = str.slice(str.length - decimals).replace(/0+$/, "");
+  const fraction = trimTrailingZeros(str.slice(str.length - decimals));
   const formatted = fraction.length > 0 ? `${whole}.${fraction}` : whole;
   return negative ? `-${formatted}` : formatted;
 }
 
 const EVM_ADDRESS_PATTERN = /^0x[a-fA-F0-9]{40}$/;
+
+/** Returns true when `address` is a valid 20-byte hex EVM address. */
+export function isValidEvmAddress(address: string): boolean {
+  return EVM_ADDRESS_PATTERN.test(address);
+}
 
 /** Pads a 20-byte EVM address (Arc) out to the 32-byte recipient format CCTP messages use. */
 export function evmAddressToBytes32(address: string): `0x${string}` {
@@ -132,7 +156,7 @@ export function evmAddressToBytes32(address: string): `0x${string}` {
   // A garbage recipient here would silently become a syntactically valid but wrong
   // bytes32, and the source-chain burn would succeed toward it, funds gone. Reject
   // it before that burn is ever submitted.
-  if (!EVM_ADDRESS_PATTERN.test(address)) {
+  if (!isValidEvmAddress(address)) {
     throw new Error(`Invalid EVM address: ${address}`);
   }
   return pad(address as `0x${string}`, { size: 32 });
