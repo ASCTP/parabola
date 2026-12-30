@@ -164,6 +164,7 @@ export {
   TransferError,
   SubmissionTimeoutError,
   AttestationNotReadyError,
+  CctpMessageDecodeError,
   IrisRequestError,
   SolanaBurnNotFinalizedError,
   SolanaNotCctpBurnError,
