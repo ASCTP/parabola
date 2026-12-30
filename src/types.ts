@@ -1,6 +1,7 @@
 import type { TransferCosts } from "./costs.js";
 import type { WalletClient } from "viem";
 import type { Keypair } from "@stellar/stellar-sdk";
+import type { RpcUrlInput } from "./rpc-pool.js";
 import type { TransferMetadata } from "./execution/contracts.js";
 import type { CctpBurnMessage } from "./utils/message.js";
 import type { RetryOption } from "./utils/retry.js";
@@ -65,16 +66,16 @@ export interface TransferOptionsBase {
    * Overrides the Stellar Soroban RPC URL. The mainnet default endpoint is
    * rate-limited; supply your own provider for real usage. No effect on Arc.
    */
-  stellarRpcUrl?: string;
+  stellarRpcUrl?: RpcUrlInput;
   /**
    * Maximum total Stellar fee in stroops tolerated after adding resource and inclusion fee headroom.
    */
   maxStellarFee?: number;
   /**
-   * Overrides the Arc RPC URL. Only used for reading receipts; the signer's own
-   * client broadcasts. No effect on Stellar.
+   * Overrides the Arc RPC URL (or list / comma-separated list of URLs). Only used
+   * for reading receipts; the signer's own client broadcasts. No effect on Stellar.
    */
-  arcRpcUrl?: string;
+  arcRpcUrl?: RpcUrlInput;
   /**
    * Controls EIP-5792 atomic approve+burn batching on Arc smart-account signers.
    * Default: "auto" (uses atomic batching when supported, falls back to two transactions).
@@ -262,13 +263,13 @@ export interface CompleteMintOptions {
    * Overrides the Stellar Soroban RPC URL. The mainnet default endpoint is
    * rate-limited; supply your own provider for real usage. No effect on Arc.
    */
-  stellarRpcUrl?: string;
+  stellarRpcUrl?: RpcUrlInput;
   /**
    * Maximum total Stellar fee in stroops tolerated after adding resource and inclusion fee headroom.
    */
   maxStellarFee?: number;
-  /** Overrides the Arc RPC URL. No effect on Stellar. */
-  arcRpcUrl?: string;
+  /** Overrides the Arc RPC URL (or list / comma-separated list of URLs). No effect on Stellar. */
+  arcRpcUrl?: RpcUrlInput;
   /** Retry policy for reads. See TransferOptionsBase.retry. */
   retry?: RetryOption;
   /** Stops the completion between steps. See TransferOptionsBase.signal. */
@@ -304,9 +305,9 @@ interface CompleteMintParamsBase {
   /** Milliseconds before polling gives up. Default 300000. */
   pollTimeout?: number;
   /** Overrides the Stellar Soroban RPC URL. No effect on Arc. */
-  stellarRpcUrl?: string;
-  /** Overrides the Arc RPC URL. No effect on Stellar. */
-  arcRpcUrl?: string;
+  stellarRpcUrl?: RpcUrlInput;
+  /** Overrides the Arc RPC URL (or list / comma-separated list of URLs). No effect on Stellar. */
+  arcRpcUrl?: RpcUrlInput;
 }
 
 export interface CompleteMintResult {

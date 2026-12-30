@@ -21,6 +21,11 @@ import {
   type StoreServer,
   type StoreServerOptions,
 } from "../../src/store-server.js";
+import { transferHooks } from "../stores/hooks.js";
+import {
+  runIndexerCursorStoreSuite,
+  runTransferStoreSuite,
+} from "../../src/conformance/stores.js";
 
 const servers: StoreServer[] = [];
 const rawServers: Server[] = [];
@@ -120,7 +125,9 @@ describe("remote transfer store", () => {
     await expect(second.get("order-1")).resolves.toEqual(transfer);
     await expect(second.list()).resolves.toEqual([transfer]);
 
-    await expect(first.claim("order-1", "owner-a", 1_000)).resolves.toEqual({
+    await expect(
+      first.claim("order-1", "owner-a", 1_000),
+    ).resolves.toMatchObject({
       status: "claimed",
       record: transfer,
     });
@@ -140,7 +147,9 @@ describe("remote transfer store", () => {
     });
 
     await first.release("order-1", "owner-a");
-    await expect(second.claim("order-1", "owner-b", 1_000)).resolves.toEqual({
+    await expect(
+      second.claim("order-1", "owner-b", 1_000),
+    ).resolves.toMatchObject({
       status: "claimed",
       record: transfer,
     });
@@ -911,3 +920,15 @@ describe("remote store client resilience", () => {
     await expect(second.json()).resolves.toEqual({ created: false });
   });
 });
+
+runTransferStoreSuite(
+  "RemoteTransferStore",
+  async () => new RemoteTransferStore({ url: (await start()).url }),
+  transferHooks,
+);
+
+runIndexerCursorStoreSuite(
+  "RemoteIndexerCursorStore",
+  async () => new RemoteIndexerCursorStore({ url: (await start()).url }),
+  { describe, it, expect },
+);

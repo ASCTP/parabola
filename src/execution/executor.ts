@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mergeTransferCosts } from "../costs.js";
 import { TransferAbortedError, TransferError } from "../errors.js";
+import type { TransferEventSink } from "../events.js";
 import type {
   SettlementKernel,
   TransferProgress,
@@ -256,6 +257,7 @@ function progressWriter(
   leaseMs: number,
   metrics?: SettlementMetrics,
   speed?: TransferParams["speed"],
+  emit?: TransferEventSink,
 ): NonNullable<TransferRunOptions["onProgress"]> {
   let attestationStartedAt: number | undefined;
   let attestationRecorded = false;
@@ -265,6 +267,7 @@ function progressWriter(
     if (!renewed) {
       throw new TransferLeaseLostError(record.idempotencyKey);
     }
+    const previousPhase = record.phase;
     const now = Date.now();
     if (progress.phase === "attesting" && attestationStartedAt === undefined) {
       attestationStartedAt = now;
@@ -300,6 +303,9 @@ function progressWriter(
         undefined,
         { cause: err },
       );
+    }
+    if (record.phase !== previousPhase) {
+      await emit?.(record);
     }
   };
 }
@@ -421,6 +427,7 @@ async function resumeTransfer(
   tracer: SettlementTracer,
   parentTraceContext: TraceContext | undefined,
   options: ExecuteTransferOptions,
+  emit?: TransferEventSink,
 ): Promise<ExecuteTransferOutcome> {
   const destinationSigner = params.options?.destinationSigner;
   if (!destinationSigner) {
@@ -460,6 +467,7 @@ async function resumeTransfer(
             leaseMs,
             options.metrics,
             params.speed,
+            emit,
           ),
           traceContext: spanContext,
           idempotencyKey: record.idempotencyKey,
@@ -508,6 +516,9 @@ async function resumeTransfer(
             options.metrics,
             options.onEvent,
           );
+        }
+        if (record.phase !== previousPhase) {
+          await emit?.(record);
         }
         throw err;
       }
@@ -558,6 +569,9 @@ async function resumeTransfer(
           { cause: err },
         );
       }
+      if (record.phase !== previousPhase) {
+        await emit?.(record);
+      }
 
       recordTransferOutcomeMetrics(options.metrics, {
         outcome: "recovered",
@@ -582,6 +596,7 @@ async function burnTransfer(
   leaseMs: number,
   options: ExecuteTransferOptions,
   span: SettlementSpan,
+  emit?: TransferEventSink,
 ): Promise<ExecuteTransferOutcome> {
   const traceContext = isValidTraceContext(span.context)
     ? span.context
@@ -608,10 +623,19 @@ async function burnTransfer(
     }
   };
   if (options.policy) {
-    await applyTransferPolicy(store, record, options, startBurning);
+    try {
+      await applyTransferPolicy(store, record, options, startBurning);
+    } catch (err) {
+      // Emitted here so handlers do not run while the policy lock is held.
+      if (err instanceof PolicyDeniedError) {
+        await emit?.(record);
+      }
+      throw err;
+    }
   } else {
     await startBurning();
   }
+  await emit?.(record);
 
   let result: TransferResult;
   try {
@@ -623,6 +647,7 @@ async function burnTransfer(
         leaseMs,
         options.metrics,
         params.speed,
+        emit,
       ),
       traceContext,
       idempotencyKey: record.idempotencyKey,
@@ -693,6 +718,9 @@ async function burnTransfer(
         options.onEvent,
       );
     }
+    if (record.phase !== previousPhase) {
+      await emit?.(record);
+    }
     throw err;
   }
 
@@ -754,6 +782,9 @@ async function burnTransfer(
     speed: params.speed,
     durationMs: result.durationMs,
   });
+  if (record.phase !== previousPhase) {
+    await emit?.(record);
+  }
 
   return { record, result };
 }
@@ -768,6 +799,7 @@ async function resolveClaimedRecord(
   tracer: SettlementTracer,
   parentTraceContext: TraceContext | undefined,
   options: ExecuteTransferOptions,
+  emit?: TransferEventSink,
 ): Promise<ExecuteTransferOutcome> {
   assertSameTransfer(record, params);
   if (record.quarantined === true) {
@@ -788,6 +820,7 @@ async function resolveClaimedRecord(
       tracer,
       parentTraceContext,
       options,
+      emit,
     );
   }
   if (record.phase === "awaiting_approval") {
@@ -795,6 +828,7 @@ async function resolveClaimedRecord(
     if (isApprovalExpired(record, now)) {
       expireApprovalRequest(record, now);
       await persistFailure(store, record);
+      await emit?.(record);
       throw new ApprovalError("expired", record.idempotencyKey, record);
     }
     throw new TransferAwaitingApprovalError(record);
@@ -820,6 +854,7 @@ async function resolveClaimedRecord(
           leaseMs,
           options,
           span,
+          emit,
         ),
     );
   }
@@ -837,6 +872,7 @@ export async function executeTransfer(
   store: TransferStore,
   params: TransferParams,
   options: ExecuteTransferOptions,
+  emit?: TransferEventSink,
 ): Promise<ExecuteTransferOutcome> {
   const idempotencyKey = options.idempotencyKey.trim();
   if (!idempotencyKey) {
@@ -895,6 +931,7 @@ export async function executeTransfer(
         tracer,
         options.parentTraceContext,
         options,
+        emit,
       );
     }
 
@@ -954,6 +991,7 @@ export async function executeTransfer(
             tracer,
             options.parentTraceContext,
             options,
+            emit,
           );
         }
 
@@ -984,6 +1022,7 @@ export async function executeTransfer(
           leaseMs,
           options,
           rootSpan,
+          emit,
         );
       },
     );

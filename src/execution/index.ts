@@ -7,6 +7,7 @@ export {
   type TransferLease,
   type TransferListQuery,
   type TransferMetadata,
+  type TransferPutOptions,
   type TransferRecord,
   type TransferRecordChange,
   type TransferStore,
@@ -18,6 +19,7 @@ export {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
   PolicyDeniedError,
+  StaleLeaseError,
   TransferConflictError,
   TransferEvidenceError,
   TransferLeaseLostError,
@@ -197,3 +199,13 @@ export {
   type MigrateTransferStoreOptions,
   type MigrateTransferStoreResult,
 } from "./timeline.js";
+export {
+  createDirectoryArchiveSink,
+  createFunctionArchiveSink,
+  importArchivedTransfers,
+  pruneTransfers,
+  type ArchiveSink,
+  type ImportArchiveSummary,
+  type PrunePolicy,
+  type PruneSummary,
+} from "./prune.js";

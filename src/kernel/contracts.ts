@@ -1,4 +1,5 @@
 import type { SettlementTracer, TraceContext } from "../observability.js";
+import type { RpcUrlInput } from "../rpc-pool.js";
 import type {
   ChainId,
   CompleteMintParams,
@@ -27,7 +28,7 @@ export interface BurnRequest {
   maxFeeRaw: bigint;
   minFinalityThreshold: number;
   signer: Signer;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   /** Applies to the reads around the send (account, status), never to the send itself. */
   retry?: RetryContext;
 }
@@ -43,7 +44,7 @@ export interface MintRequest {
   message: `0x${string}`;
   attestation: `0x${string}`;
   signer: Signer;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   /** Applies to the reads around the send (account, status), never to the send itself. */
   retry?: RetryContext;
 }
@@ -55,21 +56,21 @@ export interface MintReceipt {
 export interface RecipientCheckRequest {
   recipient: string;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   retry?: RetryContext;
 }
 
 export interface BalanceCheckRequest {
   address: string;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   retry?: RetryContext;
 }
 
 export interface AllowanceCheckRequest {
   owner: string;
   network: Network;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   retry?: RetryContext;
 }
 

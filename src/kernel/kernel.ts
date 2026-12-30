@@ -24,6 +24,7 @@ import {
   type SpanAttributes,
   type TraceContext,
 } from "../observability.js";
+import type { RpcUrlInput } from "../rpc-pool.js";
 import { TransferProgressError } from "./errors.js";
 import type {
   ChainId,
@@ -146,7 +147,7 @@ export function createSettlementKernel(
     chain: ChainId,
     transactionHash: string,
     network: Network,
-    rpcUrl: string | undefined,
+    rpcUrl: RpcUrlInput | undefined,
   ): Promise<TransferCosts> => {
     const fee = await readNetworkFee(deps.costs, {
       step,
