@@ -5,6 +5,7 @@ import {
   DEFAULT_POLL_TIMEOUT_MS,
 } from "../constants.js";
 import { AttestationNotReadyError, IrisRequestError } from "../errors.js";
+import { abortableSleep } from "../utils/abort.js";
 import {
   runInSpan,
   type SettlementTracer,
@@ -16,6 +17,14 @@ import {
   assertIrisMessagesResponse,
   IrisSchemaError,
 } from "./schema.js";
+import {
+  DEFAULT_RETRY_ATTEMPT_TIMEOUT_MS,
+  isRetryableStatus,
+  isTransientError,
+  type RetryContext,
+  retryAfterMs,
+  retryRead,
+} from "../utils/retry.js";
 import type { IrisMessage } from "./types.js";
 
 export interface IrisTraceOptions {
@@ -53,27 +62,52 @@ export function irisBaseUrl(useSandbox: boolean): string {
   return useSandbox ? IRIS_SANDBOX_BASE_URL : IRIS_MAINNET_BASE_URL;
 }
 
+/** Combines an attempt timeout with a caller's abort signal, when there is one. */
+function attemptSignal(
+  timeout: AbortSignal,
+  caller?: AbortSignal,
+): AbortSignal {
+  return caller ? AbortSignal.any([timeout, caller]) : timeout;
+}
+
+/** No status means the request never got a response, which a retry can fix. */
+function isRetryableIrisError(error: unknown): boolean {
+  return (
+    error instanceof IrisRequestError &&
+    (error.status === undefined || isRetryableStatus(error.status))
+  );
+}
+
 /** Fetches the current Fast Transfer fee (in basis points) for a source/destination domain pair. */
 export async function fetchFastTransferFeeBps(
   sourceDomain: number,
   destDomain: number,
   useSandbox: boolean,
   trace?: IrisTraceOptions,
+  retry?: RetryContext,
 ): Promise<number> {
   const url = `${irisBaseUrl(useSandbox)}burn/USDC/fees/${sourceDomain}/${destDomain}`;
   const execute = async (
     onStatus?: (status: number) => void,
   ): Promise<number> => {
-    const res = await (trace?.signal
-      ? fetch(url, { signal: trace.signal })
-      : fetch(url));
-    onStatus?.(res.status);
-    if (!res.ok) {
-      throw new Error(
-        `Iris fees request failed: ${res.status} ${res.statusText}`,
-      );
-    }
-    const body = assertIrisFeesResponse(await res.json());
+    const body = await retryRead(
+      "iris.fees",
+      async (_attempt, timeout) => {
+        const res = await fetch(url, {
+          signal: attemptSignal(timeout, trace?.signal),
+        });
+        onStatus?.(res.status);
+        if (!res.ok) {
+          throw new IrisRequestError(
+            `Iris fees request failed: ${res.status} ${res.statusText}`,
+            res.status,
+            retryAfterMs(res, Date.now()),
+          );
+        }
+        return assertIrisFeesResponse(await res.json());
+      },
+      retry,
+    );
     const fastEntry = body.find((entry) => entry.finalityThreshold <= 1000);
     return fastEntry?.minimumFee ?? 0;
   };
@@ -123,6 +157,7 @@ async function pollOnce(
   useSandbox: boolean,
   operation: "attestation_read" | "attestation_poll",
   attempt: number,
+  timeout: AbortSignal,
   trace?: IrisTraceOptions,
 ): Promise<PollOutcome> {
   const execute = async (
@@ -130,9 +165,9 @@ async function pollOnce(
   ): Promise<PollOutcome> => {
     let res: Response;
     try {
-      res = await (trace?.signal
-        ? fetch(url, { signal: trace.signal })
-        : fetch(url));
+      res = await fetch(url, {
+        signal: attemptSignal(timeout, trace?.signal),
+      });
     } catch (err) {
       if (trace?.signal?.aborted) {
         throw err;
@@ -158,6 +193,7 @@ async function pollOnce(
         error: new IrisRequestError(
           `Iris attestation request for burn ${transactionHash} failed with ${res.status} ${res.statusText}`,
           res.status,
+          retryAfterMs(res, Date.now()),
         ),
       };
     }
@@ -172,6 +208,16 @@ async function pollOnce(
           : err instanceof Error
             ? err.message
             : String(err);
+      // A timed out or dropped body read never produced a usable response, so it is a
+      // transient connection failure rather than an invalid one.
+      if (isTransientError(err)) {
+        return {
+          kind: "failure",
+          error: new IrisRequestError(
+            `Iris attestation request for burn ${transactionHash} failed: ${reason}`,
+          ),
+        };
+      }
       return {
         kind: "failure",
         error: new IrisRequestError(
@@ -251,25 +297,38 @@ export async function getAttestation(params: {
   network?: string;
   idempotencyKey?: string;
   signal?: AbortSignal;
+  retry?: RetryContext;
 }): Promise<IrisMessage> {
-  const outcome = await pollOnce(
-    attestationUrl(
-      params.sourceDomain,
-      params.transactionHash,
-      params.useSandbox,
-    ),
+  const url = attestationUrl(
+    params.sourceDomain,
     params.transactionHash,
     params.useSandbox,
-    "attestation_read",
-    1,
-    params,
+  );
+  // A 404 is a real answer ("not indexed yet") and comes back as an outcome, so only an
+  // unreachable or unhealthy Iris is retried.
+  const outcome = await retryRead(
+    "iris.attestation",
+    async (_attempt, timeout) => {
+      const result = await pollOnce(
+        url,
+        params.transactionHash,
+        params.useSandbox,
+        "attestation_read",
+        1,
+        timeout,
+        params,
+      );
+      if (result.kind === "failure") {
+        throw result.error;
+      }
+      return result;
+    },
+    params.retry,
+    isRetryableIrisError,
   );
 
   if (outcome.kind === "message") {
     return outcome.message;
-  }
-  if (outcome.kind === "failure") {
-    throw outcome.error;
   }
   throw new AttestationNotReadyError(
     `Iris has not indexed burn ${params.transactionHash} yet`,
@@ -284,7 +343,8 @@ export async function getAttestation(params: {
  * Throws AttestationNotReadyError when the deadline passes without an attestation, which
  * means the burn is real but unattested and the caller should retry. Throws
  * IrisRequestError, without waiting out the deadline, when Iris is persistently returning
- * responses that polling cannot resolve.
+ * responses that polling cannot resolve. Rejects with the signal's reason once `signal`
+ * aborts: at once while waiting between polls, or as soon as a request in flight returns.
  */
 export async function pollForAttestation(params: {
   sourceDomain: number;
@@ -312,6 +372,7 @@ export async function pollForAttestation(params: {
   let attempt = 0;
 
   while (Date.now() < deadline) {
+    params.signal?.throwIfAborted();
     attempt += 1;
     const outcome = await pollOnce(
       url,
@@ -319,6 +380,7 @@ export async function pollForAttestation(params: {
       params.useSandbox,
       "attestation_poll",
       attempt,
+      AbortSignal.timeout(DEFAULT_RETRY_ATTEMPT_TIMEOUT_MS),
       params,
     );
 
@@ -335,15 +397,15 @@ export async function pollForAttestation(params: {
       consecutiveFailures = 0;
     }
 
-    await sleep(Math.min(pollInterval, Math.max(0, deadline - Date.now())));
+    params.signal?.throwIfAborted();
+    await abortableSleep(
+      Math.min(pollInterval, Math.max(0, deadline - Date.now())),
+      params.signal,
+    );
   }
 
   throw new AttestationNotReadyError(
     `Timed out after ${pollTimeout}ms waiting for Iris attestation of ${params.transactionHash}`,
     params.transactionHash,
   );
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

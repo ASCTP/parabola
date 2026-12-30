@@ -18,6 +18,16 @@ export {
 } from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
 export {
+  SOLANA_CCTP_DOMAIN,
+  extractCctpMessageFromMessageSentAccount,
+  isSolanaSignature,
+  resolveSolanaBurn,
+} from "./iris/solana-burn.js";
+export type {
+  ResolveSolanaBurnParams,
+  ResolvedSolanaBurn,
+} from "./iris/solana-burn.js";
+export {
   IrisSchemaError,
   validateIrisFeesResponse,
   assertIrisFeesResponse,
@@ -42,6 +52,20 @@ export type {
   ReattestResponse,
 } from "./iris/reattest.js";
 export { decodeCctpMessage } from "./utils/message.js";
+export {
+  arcNetworkFee,
+  type CostReader,
+  type EvmFeeReceipt,
+  mergeTransferCosts,
+  type NetworkFeeCost,
+  type NetworkFeeRequest,
+  protocolFeeFromMessage,
+  type ProtocolFeeCost,
+  recordTransferCostMetrics,
+  type StellarFeeReport,
+  stellarNetworkFee,
+  type TransferCosts,
+} from "./costs.js";
 export { decodeStellarForwardHook } from "./utils/encoding.js";
 export {
   DestinationCallerMismatchError,
@@ -50,7 +74,26 @@ export {
   encodeDestinationCaller,
 } from "./utils/destination-caller.js";
 export { decimalsForChain } from "./utils/amount.js";
+export {
+  DEFAULT_RETRY_POLICY,
+  type RetryOption,
+  type RetryPolicy,
+} from "./utils/retry.js";
 export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
+export {
+  ArcFeeCeilingExceededError,
+  DEFAULT_PRIORITY_FEE_PER_GAS,
+  DEFAULT_REPLACEMENT_BUMP_BPS,
+  bumpArcGasFees,
+  computeArcGasFees,
+  submitArcWithReplacement,
+} from "./chains/arc-gas.js";
+export type {
+  ArcComputedFees,
+  ArcGasOptions,
+  ArcReplacementResult,
+  SubmitArcWithReplacementParams,
+} from "./chains/arc-gas.js";
 export {
   Eip5792BatchError,
   sendAtomicApproveAndBurnBatch,
@@ -64,6 +107,31 @@ export type {
   SendAtomicBatchParams,
 } from "./chains/arc-batch.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
+export {
+  RpcPoolExhaustedError,
+  RpcQuorumError,
+  arcTransportFor,
+  createRpcPool,
+  parseRpcUrls,
+  stellarReaderFor,
+  type PooledStellarReader,
+  type RpcEndpointError,
+  type RpcEndpointHealth,
+  type RpcExecuteOptions,
+  type RpcPool,
+  type RpcPoolOptions,
+  type RpcUrlInput,
+} from "./rpc-pool.js";
+export {
+  buildStellarTrustlineTransaction,
+  InsufficientXlmForTrustlineError,
+  StellarAccountNotFoundError,
+  STELLAR_BASE_RESERVE_STROOPS,
+} from "./chains/stellar-trustline.js";
+export type {
+  BuildStellarTrustlineOptions,
+  StellarTrustlineTransaction,
+} from "./chains/stellar-trustline.js";
 export {
   DEFAULT_INCLUSION_FEE_HEADROOM_STROOPS,
   DEFAULT_MAX_STELLAR_FEE_STROOPS,
@@ -97,6 +165,9 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  SolanaBurnNotFinalizedError,
+  SolanaNotCctpBurnError,
+  TransferAbortedError,
   PARABOLA_ERROR_CODES,
   errorCode,
   isRetryable,
