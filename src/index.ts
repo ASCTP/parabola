@@ -18,6 +18,16 @@ export {
 } from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
 export {
+  SOLANA_CCTP_DOMAIN,
+  extractCctpMessageFromMessageSentAccount,
+  isSolanaSignature,
+  resolveSolanaBurn,
+} from "./iris/solana-burn.js";
+export type {
+  ResolveSolanaBurnParams,
+  ResolvedSolanaBurn,
+} from "./iris/solana-burn.js";
+export {
   IrisSchemaError,
   validateIrisFeesResponse,
   assertIrisFeesResponse,
@@ -100,6 +110,21 @@ export { checkStellarRecipientReady } from "./chains/stellar.js";
 export { stellarSignerFromKit } from "./kit-signer.js";
 export type { StellarWalletsKitLike } from "./kit-signer.js";
 export {
+  RpcPoolExhaustedError,
+  RpcQuorumError,
+  arcTransportFor,
+  createRpcPool,
+  parseRpcUrls,
+  stellarReaderFor,
+  type PooledStellarReader,
+  type RpcEndpointError,
+  type RpcEndpointHealth,
+  type RpcExecuteOptions,
+  type RpcPool,
+  type RpcPoolOptions,
+  type RpcUrlInput,
+} from "./rpc-pool.js";
+export {
   buildStellarTrustlineTransaction,
   InsufficientXlmForTrustlineError,
   StellarAccountNotFoundError,
@@ -144,6 +169,8 @@ export {
   AttestationNotReadyError,
   IrisRequestError,
   StellarSignerError,
+  SolanaBurnNotFinalizedError,
+  SolanaNotCctpBurnError,
   TransferAbortedError,
   PARABOLA_ERROR_CODES,
   errorCode,

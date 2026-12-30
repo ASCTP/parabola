@@ -104,11 +104,54 @@ const inbox = (
   examples: [example],
 });
 
+const RATE_LIMIT: readonly CliFlag[] = [
+  flag("rate-limit-read", "Read requests allowed per interval", {
+    value: "n",
+  }),
+  flag(
+    "rate-limit-read-burst",
+    "Read burst capacity (default: --rate-limit-read)",
+    {
+      value: "n",
+    },
+  ),
+  flag("rate-limit-operate", "Operate requests allowed per interval", {
+    value: "n",
+  }),
+  flag(
+    "rate-limit-operate-burst",
+    "Operate burst capacity (default: --rate-limit-operate)",
+    {
+      value: "n",
+    },
+  ),
+  flag("rate-limit-interval", "Rate limit refill interval in ms", {
+    value: "ms",
+    default: 60_000,
+  }),
+  flag("rate-limit-max-identities", "Max tracked caller identities", {
+    value: "n",
+    default: 10_000,
+  }),
+];
+
+const CONFIG: readonly CliFlag[] = [
+  flag(
+    "config",
+    "Path to JSON config file (auto-discovers parabola.config.json)",
+    { value: "path" },
+  ),
+  flag("profile", "Named profile from config file, or set PARABOLA_PROFILE", {
+    value: "name",
+  }),
+];
+
 export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     name: "list",
     summary: "List stored transfer records",
     flags: [
+      ...CONFIG,
       ...STORE,
       ...CLI_OUTPUT_FLAGS,
       optional("phase", "list", "Comma-separated transfer phases"),
@@ -146,6 +189,26 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       "parabola list --phase recoverable,failed --limit 20",
       "parabola list --tag payroll --output json",
     ],
+  },
+  {
+    name: "config show",
+    summary: "Inspect resolved CLI configuration",
+    flags: [...CONFIG, flag("json", "Print machine-readable JSON")],
+    examples: ["parabola config show --profile production --json"],
+  },
+  {
+    name: "watch",
+    summary: "Live terminal dashboard of transfers and indexer status",
+    flags: [
+      STORE[0] as CliFlag,
+      flag("interval", "Refresh interval in ms", {
+        value: "ms",
+        default: 2_000,
+      }),
+      flag("allow-reconcile", "Allow triggering reconcile with 'r' key"),
+      flag("json", "Print one snapshot as JSON"),
+    ],
+    examples: ["parabola watch --interval 5000"],
   },
   {
     name: "reconcile",
@@ -260,7 +323,17 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         default: "poll",
       }),
       optional("arc-ws-url", "url", "WebSocket endpoint for Arc streaming"),
+      optional(
+        "arc-rpc-url",
+        "urls",
+        "Arc RPC URL or comma-separated list of URLs",
+      ),
       optional("stellar-start-ledger", "n", "First Stellar ledger to index"),
+      optional(
+        "stellar-rpc-url",
+        "urls",
+        "Stellar RPC URL or comma-separated list of URLs",
+      ),
       flag("arc-burns", "Disable Arc burn indexing", { negated: true }),
       flag("arc-mints", "Disable Arc mint indexing", { negated: true }),
       flag("stellar-burns", "Disable Stellar burn indexing", { negated: true }),
@@ -308,6 +381,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
         value: "seconds",
         default: 300,
       }),
+      ...RATE_LIMIT,
     ],
     examples: ["parabola serve --port 8787 --health-streams arc:burns"],
   },
@@ -322,6 +396,7 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       HOST,
       flag("port", "Bind port", { value: "n", default: 8788 }),
       optional("token", "value", "Bearer token, or set PARABOLA_STORE_TOKEN"),
+      ...RATE_LIMIT,
     ],
     examples: ["parabola store --port 8788"],
   },
@@ -337,6 +412,34 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       optional("backup-dir", "path", "Base backup directory"),
     ],
     examples: ["parabola store migrate --backup-dir .parabola/backups"],
+  },
+  {
+    name: "store prune",
+    summary: "Archive and delete old terminal transfer records",
+    flags: [
+      STORE[0] as CliFlag,
+      ...CLI_OUTPUT_FLAGS,
+      required(
+        "older-than",
+        "days",
+        "Prune terminal records older than N days",
+      ),
+      optional("archive-dir", "path", "Directory for daily NDJSON archives"),
+      flag("yes", "Execute archival and deletion (default: dry-run)"),
+    ],
+    examples: [
+      "parabola store prune --older-than 90 --archive-dir .parabola/archive --yes",
+    ],
+  },
+  {
+    name: "store import",
+    summary: "Re-import archived transfer records",
+    flags: [
+      STORE[0] as CliFlag,
+      ...CLI_OUTPUT_FLAGS,
+      required("from", "path", "NDJSON archive file or directory"),
+    ],
+    examples: ["parabola store import --from .parabola/archive"],
   },
   {
     name: "webhooks failed",
