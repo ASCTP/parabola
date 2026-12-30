@@ -589,6 +589,7 @@ await api.listen();
 | `/reports/settlement` | `GET` | Settlement report for transfers created from `from` to `to` (`YYYY-MM-DD`, inclusive) in `tz` (default `UTC`), as JSON or `format=csv`. See [Settlement reports](#settlement-reports) |
 | `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
+| `/transfers/export` | `GET` | Stream the transfers created in a range (`from`, `to`) as settlement export rows, `format=ndjson` or `csv` ([schema](./docs/settlement-export.md)) |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
 | `/transfers/:idempotencyKey/reconcile` | `POST` | Apply `burnTxHash`, `attestationHash`, or `mintTxHash` evidence |
 | `/index/:chain/:kind` | `POST` | Scan an Arc block range or Stellar ledger range for `burns` or `mints` |
@@ -647,6 +648,7 @@ The CLI is published as the `parabola` bin:
 ```bash
 parabola list --store-dir .parabola/transfers
 parabola list --store-dir .parabola/transfers --show
+parabola export --from 2026-01-01T00:00:00Z --format csv --out transfers.csv
 parabola report --from 2026-12-01 --to 2026-12-31 --tz Africa/Lagos --format csv
 parabola reconcile --key order-123 --mint-tx 0x...
 parabola resolve --from arc --burn-tx 0x...

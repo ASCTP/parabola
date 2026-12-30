@@ -1,3 +1,6 @@
+import { createWriteStream } from "node:fs";
+import { Writable } from "node:stream";
+import { finished } from "node:stream/promises";
 import {
   createDirectoryArchiveSink,
   importArchivedTransfers,
@@ -99,6 +102,7 @@ import type {
   IndexerLagThresholds,
   IndexerStreamConfig,
 } from "./indexer/status.js";
+import { exportTransfers, parseExportFormat } from "./export/index.js";
 import { createSettlementRuntime } from "./runtime.js";
 import { createStoreServer } from "./store-server.js";
 import { loadWatchSnapshot, runWatch } from "./watch.js";
@@ -498,6 +502,63 @@ async function configCommand(
       `store.token: ${masked.store.token} (${masked.sources["store.token"]})`,
     );
   }
+  return CLI_EXIT_CODES.OK;
+}
+
+/** An export time bound from a flag: epoch milliseconds or an ISO 8601 time. */
+function exportBound(value: string | undefined): number | string | undefined {
+  if (value === undefined) return undefined;
+  return /^\d+$/.test(value) ? Number(value) : value;
+}
+
+/**
+ * `parabola export`: streams the transfers created in [--from, --to] as
+ * settlement export rows (NDJSON or CSV) to --out or stdout, a store page at
+ * a time. The row count goes to stderr so stdout carries only the data.
+ */
+async function exportCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "export");
+  const config = await loadCliConfig({
+    configPath: stringFlag(parsed, "config"),
+    profile: stringFlag(parsed, "profile"),
+  });
+  const { store } = openStores(parsed, config.store.dir);
+  const exportFormat = parseExportFormat(stringFlag(parsed, "format"));
+  const from = exportBound(stringFlag(parsed, "from"));
+  const to = exportBound(stringFlag(parsed, "to"));
+  const out = stringFlag(parsed, "out");
+
+  const output =
+    out === undefined
+      ? new Writable({
+          write(chunk: Buffer | string, _encoding, callback) {
+            io.stdout.write(chunk.toString());
+            callback();
+          },
+        })
+      : createWriteStream(out, { encoding: "utf8" });
+
+  let result: Awaited<ReturnType<typeof exportTransfers>>;
+  try {
+    result = await exportTransfers(store, {
+      format: exportFormat,
+      output,
+      ...(from !== undefined ? { from } : {}),
+      ...(to !== undefined ? { to } : {}),
+    });
+  } catch (error) {
+    output.destroy();
+    throw error;
+  }
+  output.end();
+  await finished(output);
+  writeError(
+    io,
+    `Exported ${result.rowCount} ${result.rowCount === 1 ? "transfer" : "transfers"} (${result.format}, schema ${result.schemaVersion})${out === undefined ? "" : ` to ${out}`}`,
+  );
   return CLI_EXIT_CODES.OK;
 }
 
@@ -2140,6 +2201,8 @@ async function runCli(
         return await doctorCommand(parsed, io, format);
       case "list":
         return await listCommand(parsed, io, format);
+      case "export":
+        return await exportCommand(parsed, io);
       case "watch":
         return await watchCommand(parsed, io);
       case "report":
