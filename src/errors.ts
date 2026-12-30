@@ -1,3 +1,5 @@
+import type { TransferPhase } from "./kernel/state.js";
+
 /**
  * Thrown by transfer() for any failure that happens after the source-chain burn has
  * already succeeded: attestation polling (timeout or otherwise), or the destination-chain
@@ -65,11 +67,16 @@ export class IrisRequestError extends Error {
   readonly retryable: boolean;
   /** HTTP status, or undefined when the request failed before a response arrived. */
   readonly status?: number;
+  /** How long Iris asked callers to wait, from its Retry-After header. */
+  readonly retryAfterMs?: number;
 
-  constructor(message: string, status?: number) {
+  constructor(message: string, status?: number, retryAfterMs?: number) {
     super(message);
     this.name = "IrisRequestError";
     this.status = status;
+    if (retryAfterMs !== undefined) {
+      this.retryAfterMs = retryAfterMs;
+    }
     this.retryable = status === undefined || status >= 500 || status === 429;
   }
 }
@@ -91,6 +98,38 @@ export class SubmissionTimeoutError extends Error {
     super(message);
     this.name = "SubmissionTimeoutError";
     this.hash = hash;
+  }
+}
+
+/**
+ * Thrown when resolving a Solana burn whose transaction has not yet reached
+ * finalized commitment (or is not yet visible on the RPC node).
+ */
+export class SolanaBurnNotFinalizedError extends Error {
+  readonly signature: string;
+
+  constructor(signature: string) {
+    super(`Solana transaction ${signature} is not finalized`);
+    this.name = "SolanaBurnNotFinalizedError";
+    this.signature = signature;
+  }
+}
+
+/**
+ * Thrown when a finalized Solana transaction does not contain a valid CCTP V2
+ * MessageSent event data account.
+ */
+export class SolanaNotCctpBurnError extends Error {
+  readonly signature: string;
+
+  constructor(signature: string, reason?: string) {
+    super(
+      reason
+        ? `Solana transaction ${signature} is not a CCTP burn: ${reason}`
+        : `Solana transaction ${signature} is not a CCTP burn`,
+    );
+    this.name = "SolanaNotCctpBurnError";
+    this.signature = signature;
   }
 }
 
@@ -223,4 +262,33 @@ export function isRetryable(error: unknown): boolean {
     return CLASS_NAME_TO_METADATA[candidate.name]?.retryable ?? false;
   }
   return false;
+}
+
+/**
+ * Thrown when a caller's AbortSignal stops a transfer between two steps. A request or
+ * transaction already sent is never interrupted, so the outcome is always known:
+ *
+ * - No `burnTxHash`: the transfer stopped before the burn was broadcast and nothing was
+ *   sent. A durable execution removes its record, so the same idempotency key can run again.
+ * - With `burnTxHash`: the burn is on chain. A durable execution keeps its record in
+ *   `phase`, the last one it confirmed, and running the same key again resumes it.
+ */
+export class TransferAbortedError extends Error {
+  /** The last phase the transfer confirmed before it stopped. */
+  readonly phase: TransferPhase;
+  readonly burnTxHash?: string;
+
+  constructor(phase: TransferPhase, burnTxHash?: string, reason?: unknown) {
+    super(
+      burnTxHash === undefined
+        ? `Transfer aborted in phase ${phase}, before the burn was sent`
+        : `Transfer aborted in phase ${phase}, after burn ${burnTxHash}; it can be resumed`,
+      { cause: reason },
+    );
+    this.name = "TransferAbortedError";
+    this.phase = phase;
+    if (burnTxHash !== undefined) {
+      this.burnTxHash = burnTxHash;
+    }
+  }
 }

@@ -70,10 +70,26 @@ describe("settlement runtime delegation", () => {
     expect(await runtime.indexStellarBurns(stellar)).toBe("stellar-burns");
     expect(await runtime.indexStellarMints(stellar)).toBe("stellar-mints");
 
-    expect(indexArcBurns).toHaveBeenCalledWith(store, arc);
-    expect(indexArcMints).toHaveBeenCalledWith(store, arc);
-    expect(indexStellarBurns).toHaveBeenCalledWith(store, stellar);
-    expect(indexStellarMints).toHaveBeenCalledWith(store, stellar);
+    expect(indexArcBurns).toHaveBeenCalledWith(
+      store,
+      arc,
+      expect.any(Function),
+    );
+    expect(indexArcMints).toHaveBeenCalledWith(
+      store,
+      arc,
+      expect.any(Function),
+    );
+    expect(indexStellarBurns).toHaveBeenCalledWith(
+      store,
+      stellar,
+      expect.any(Function),
+    );
+    expect(indexStellarMints).toHaveBeenCalledWith(
+      store,
+      stellar,
+      expect.any(Function),
+    );
   });
 
   it("passes each sync call to its sync function with the store", async () => {
@@ -100,10 +116,18 @@ describe("settlement runtime delegation", () => {
     expect(await runtime.syncStellarBurns(stellar)).toBe("sync-stellar-burns");
     expect(await runtime.syncStellarMints(stellar)).toBe("sync-stellar-mints");
 
-    expect(syncArcBurns).toHaveBeenCalledWith(store, arc);
-    expect(syncArcMints).toHaveBeenCalledWith(store, arc);
-    expect(syncStellarBurns).toHaveBeenCalledWith(store, stellar);
-    expect(syncStellarMints).toHaveBeenCalledWith(store, stellar);
+    expect(syncArcBurns).toHaveBeenCalledWith(store, arc, expect.any(Function));
+    expect(syncArcMints).toHaveBeenCalledWith(store, arc, expect.any(Function));
+    expect(syncStellarBurns).toHaveBeenCalledWith(
+      store,
+      stellar,
+      expect.any(Function),
+    );
+    expect(syncStellarMints).toHaveBeenCalledWith(
+      store,
+      stellar,
+      expect.any(Function),
+    );
   });
 
   it("passes each watch call to its watcher with the store", () => {
@@ -145,8 +169,13 @@ describe("settlement runtime delegation", () => {
       store,
       params,
       executeOptions,
+      expect.any(Function),
     );
-    expect(reconcileTransfer).toHaveBeenCalledWith(store, reconcileOptions);
+    expect(reconcileTransfer).toHaveBeenCalledWith(
+      store,
+      reconcileOptions,
+      expect.any(Function),
+    );
     expect(kernel.simulateTransfer).toHaveBeenCalledWith(params);
   });
 });

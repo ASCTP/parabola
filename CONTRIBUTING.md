@@ -225,6 +225,38 @@ Two checks need no keys. `pnpm check:endpoints` confirms that the Arc and Stella
 
 You do not need funded Arc or Stellar accounts to work on the SDK day-to-day; layers 1 and 2 cover most contributions. Layer 3 matters most for changes to the transfer/mint/burn flow itself.
 
+### Testing a new store
+
+Import the suites from `@asctp/parabola/conformance`. Each test calls the
+factory for a fresh, empty store. The factory can return a promise. Use your
+runner's teardown hook to close clients and remove temporary data.
+
+```ts
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runTransferStoreSuite } from "@asctp/parabola/conformance";
+import { MemoryTransferStore } from "@asctp/parabola/execution";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+runTransferStoreSuite("my transfer store", () => new MemoryTransferStore(), {
+  describe, it, expect,
+  advanceTime(ms) {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + ms);
+  },
+});
+```
+
+Replace the memory store with your implementation and run
+`pnpm vitest run tests/my-store.test.ts` using the path of your test.
+The transfer suite calls `advanceTime(0)` to freeze the lease clock and
+then advances it in milliseconds. For a remote store, control the server's
+clock. The other suites take just `{ describe, it, expect }` as their third
+argument: `runIndexerCursorStoreSuite`, `runWebhookEndpointStoreSuite` and
+`runWebhookDeliveryStoreSuite`. Keep backend-specific tests alongside them.
+
 ---
 
 ## Opening Issues
