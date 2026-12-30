@@ -14,6 +14,26 @@ describe("package subpath exports", () => {
     expect(root.simulateTransfer).toBeTypeOf("function");
   });
 
+  it("exposes the default read retry policy from the package root", () => {
+    expect(root.DEFAULT_RETRY_POLICY).toEqual({
+      maxAttempts: 3,
+      baseDelayMs: 500,
+      maxDelayMs: 5_000,
+      totalTimeoutMs: 30_000,
+      attemptTimeoutMs: 10_000,
+    });
+  });
+
+  it("exposes TransferAbortedError from the package root", () => {
+    const error = new root.TransferAbortedError("burned", "0xburn");
+    expect(error).toBeInstanceOf(Error);
+    expect(error).toMatchObject({
+      name: "TransferAbortedError",
+      phase: "burned",
+      burnTxHash: "0xburn",
+    });
+  });
+
   it("exposes the durable execution surface", () => {
     expect(execution.executeTransfer).toBeTypeOf("function");
     expect(execution.reconcileTransfer).toBeTypeOf("function");
@@ -21,7 +41,7 @@ describe("package subpath exports", () => {
     expect(execution.compactTimeline).toBeTypeOf("function");
     expect(execution.migrateTransferRecord).toBeTypeOf("function");
     expect(execution.migrateTransferStore).toBeTypeOf("function");
-    expect(execution.TRANSFER_RECORD_SCHEMA_VERSION).toBe(2);
+    expect(execution.TRANSFER_RECORD_SCHEMA_VERSION).toBe(3);
     expect(execution.MemoryTransferStore).toBeTypeOf("function");
     expect(execution.FileTransferStore).toBeTypeOf("function");
     expect(execution.RemoteTransferStore).toBeTypeOf("function");
@@ -34,7 +54,7 @@ describe("package subpath exports", () => {
     expect(execution.SchemaMigrationRegistry).toBeTypeOf("function");
     expect(execution.UnsupportedSchemaVersionError).toBeTypeOf("function");
     expect(execution.migrateFileStoreDirectory).toBeTypeOf("function");
-    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(2);
+    expect(execution.CURRENT_SCHEMA_VERSIONS.transfer).toBe(3);
   });
 
   it("exposes the indexer surface", () => {
@@ -78,6 +98,7 @@ describe("package subpath exports", () => {
   it("exposes the observability surface", () => {
     expect(observability.MemoryMetrics).toBeTypeOf("function");
     expect(observability.MemoryLogger).toBeTypeOf("function");
+    expect(observability.MemoryErrorReporter).toBeTypeOf("function");
     expect(observability.MemoryTracer).toBeTypeOf("function");
     expect(observability.JsonLogger).toBeTypeOf("function");
     expect(observability.OpenTelemetryMetrics).toBeTypeOf("function");
@@ -108,6 +129,10 @@ describe("package subpath exports", () => {
   });
 
   it("exposes the conformance surface", () => {
+    expect(conformance.runTransferStoreSuite).toBeTypeOf("function");
+    expect(conformance.runIndexerCursorStoreSuite).toBeTypeOf("function");
+    expect(conformance.runWebhookEndpointStoreSuite).toBeTypeOf("function");
+    expect(conformance.runWebhookDeliveryStoreSuite).toBeTypeOf("function");
     expect(conformance.ConformanceError).toBeTypeOf("function");
     expect(conformance.assertChainAdapterConforms).toBeTypeOf("function");
     expect(conformance.assertSettlementDependenciesConform).toBeTypeOf(

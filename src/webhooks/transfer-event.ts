@@ -7,20 +7,26 @@ import type {
   TransferWebhookEventType,
 } from "./contracts.js";
 
+import { WEBHOOK_EVENT_SCHEMA_VERSION } from "./schemas.js";
+
 export interface TransferWebhookEventOptions {
   id?: string;
   type?: TransferWebhookEventType;
   createdAt?: number;
+  schemaVersion?: number;
   /** Include a compact phase-transition timeline in the webhook payload. */
   includeTimeline?: boolean;
   /** Optional cap on the number of compact timeline entries included. */
   maxTimelineEntries?: number;
 }
 
-function typeForPhase(
-  phase: TransferRecord["phase"],
-): TransferWebhookEventType {
-  switch (phase) {
+function typeForRecord(record: TransferRecord): TransferWebhookEventType {
+  if (record.phase === "planned" && record.approval?.status === "approved") {
+    return "transfer.approved";
+  }
+  switch (record.phase) {
+    case "awaiting_approval":
+      return "transfer.approval_requested";
     case "minted":
       return "transfer.minted";
     case "pending":
@@ -80,8 +86,9 @@ export function transferWebhookEvent(
   }
 
   return {
+    schemaVersion: options.schemaVersion ?? WEBHOOK_EVENT_SCHEMA_VERSION,
     id,
-    type: options.type ?? typeForPhase(record.phase),
+    type: options.type ?? typeForRecord(record),
     createdAt,
     ...(record.traceContext
       ? { traceContext: { ...record.traceContext } }

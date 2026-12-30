@@ -1,6 +1,7 @@
 import { InvalidStateTransitionError } from "./errors.js";
 
 export type TransferPhase =
+  | "awaiting_approval"
   | "planned"
   | "burning"
   | "burned"
@@ -21,7 +22,11 @@ export type TransferEvent =
   | { type: "MINT_STARTED" }
   | { type: "MINT_CONFIRMED" }
   | { type: "DEFERRED" }
-  | { type: "RECOVERY_REQUIRED" };
+  | { type: "RECOVERY_REQUIRED" }
+  | { type: "APPROVAL_REQUESTED" }
+  | { type: "APPROVAL_GRANTED" }
+  | { type: "APPROVAL_REJECTED" }
+  | { type: "APPROVAL_EXPIRED" };
 
 export type TransferEventType = TransferEvent["type"];
 
@@ -29,10 +34,16 @@ const TRANSITIONS: Record<
   TransferPhase,
   Partial<Record<TransferEventType, TransferPhase>>
 > = {
+  awaiting_approval: {
+    APPROVAL_GRANTED: "planned",
+    APPROVAL_REJECTED: "failed",
+    APPROVAL_EXPIRED: "failed",
+  },
   // MINT_CONFIRMED from planned is accepted only as observed evidence of a
   // mint that already completed on the destination chain. The local burn record
   // may be missing after a crash, so the kernel records the mint it confirmed.
   planned: {
+    APPROVAL_REQUESTED: "awaiting_approval",
     BURN_STARTED: "burning",
     BURN_CONFIRMED: "burned",
     BURN_FAILED: "failed",

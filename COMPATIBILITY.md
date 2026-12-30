@@ -20,6 +20,14 @@ It also includes the `parabola` command line interface: command names, option na
 
 The HTTP routes served by `createApiServer()` and `createStoreServer()`, the webhook signature format, the metric names, and the on-disk layout of the file stores are public as well.
 
+### Webhook event schema versioning
+
+Every transfer webhook payload carries an integer `schemaVersion` (currently `1`) and has a published Draft 2020-12 JSON Schema under `schemas/webhooks/v1/` (shipped in the npm package and documentation site).
+
+- Adding an optional field to a webhook event payload is non-breaking and stays within the current `schemaVersion`.
+- Removing, renaming, or changing the type of an existing field requires bumping `schemaVersion`.
+- When `schemaVersion` increases, Parabola continues emitting the previous schema version for existing endpoints for at least **6 months (or 2 minor releases, whichever is longer)**, announced in `CHANGELOG.md`, so receivers can migrate without downtime.
+
 Anything not exported from an entry point is internal. Importing from `dist/` paths, or from files that are not listed in `exports`, is unsupported and can change in any release.
 
 ## Settlement export schema
@@ -50,7 +58,17 @@ The following are not breaking:
 
 ## Supported runtimes
 
-Parabola supports the active and maintenance Node.js LTS lines that are at or above the `engines` range in `package.json`, which is currently Node 20 and later. CI runs the full suite on Node 20 and Node 22.
+Parabola supports the active and maintenance Node.js LTS lines that are at or above the `engines` range in `package.json`, which is currently Node 20 and later.
+
+| Runtime | Versions covered in CI | Status | Verification |
+| :--- | :--- | :--- | :--- |
+| Node.js 20 | 20.x | **Supported** | Full unit test suite, typecheck, lint, build |
+| Node.js 22 | 22.x | **Supported** | Full unit test suite, coverage gate, typecheck, lint, build |
+| Node.js 24 | 24.x | **Supported** | Full unit test suite, typecheck, lint, build, packed-tarball smoke suite |
+| Bun | 1.x (latest) | **Best effort** | Packed-tarball smoke suite (`pnpm smoke:runtime -- --runtime bun`) |
+| Deno | 2.x (latest) | **Best effort** | Packed-tarball smoke suite (`pnpm smoke:runtime -- --runtime deno`, Node compatibility mode) |
+
+The packed-tarball smoke suite (`scripts/pack-and-smoke.mjs` + `scripts/runtime-smoke.mjs`) packs `@asctp/parabola` with `npm pack`, installs the tarball into an isolated directory, imports every public entry point, signs and verifies a webhook payload, exercises all four file-based stores, and starts both the operations API and store HTTP servers to verify live requests.
 
 Dropping support for a Node.js line is a minor release while the major version is 0 and a major release afterwards. It is announced in the changelog at least one release in advance.
 
