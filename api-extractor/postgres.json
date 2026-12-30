@@ -1,0 +1,7 @@
+{
+    "extends":  "./base.json",
+    "mainEntryPointFilePath":  "\u003cprojectFolder\u003e/dist/postgres/index.d.ts",
+    "apiReport":  {
+                      "reportFileName":  "parabola-postgres.api.md"
+                  }
+}

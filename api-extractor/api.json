@@ -1,0 +1,7 @@
+{
+    "extends":  "./base.json",
+    "mainEntryPointFilePath":  "\u003cprojectFolder\u003e/dist/api.d.ts",
+    "apiReport":  {
+                      "reportFileName":  "parabola-api.api.md"
+                  }
+}

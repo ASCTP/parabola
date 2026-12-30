@@ -4,4 +4,5 @@ dist/
 .env
 .npmrc
 coverage
+.api-extractor-tmp/
 .scheduler/

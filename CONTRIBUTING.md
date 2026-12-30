@@ -426,6 +426,8 @@ pnpm typecheck        # tsc --noEmit
 pnpm test             # vitest
 pnpm test:coverage    # vitest with v8 coverage and the enforced thresholds
 pnpm build            # tsup, emits ESM + CJS + type declarations to dist/
+pnpm api:check        # verifies committed API Extractor reports match dist/
+pnpm api:update       # regenerates committed API Extractor reports under api-reports/
 pnpm check:deps       # checks production dependencies against dependency-policy.json
 node dist/cli-entry.js --help # inspect the operator CLI after a build
 pnpm verify:addresses # confirms src/constants.ts addresses are live on-chain (no funded account needed)
