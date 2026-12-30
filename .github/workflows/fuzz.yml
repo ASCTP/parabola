@@ -1,0 +1,49 @@
+name: Fuzz
+
+# The decoder fuzz tests run on every `pnpm test` with a short budget and a fixed seed. This job
+# runs them nightly with a longer budget and a fresh seed, and keeps any failing input.
+on:
+  schedule:
+    - cron: "37 3 * * *"
+  workflow_dispatch:
+    inputs:
+      seed:
+        description: "Seed to replay (empty for a fresh one)"
+        required: false
+      budget_ms:
+        description: "Time budget per decoder, in milliseconds"
+        required: false
+        default: "120000"
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    name: Fuzz the decoders
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Run the fuzz tests
+        env:
+          FUZZ_SEED: ${{ inputs.seed || github.run_id }}
+          FUZZ_BUDGET_MS: ${{ inputs.budget_ms || '120000' }}
+          FUZZ_MAX_CASES: "100000000"
+          FUZZ_ARTIFACT_DIR: ${{ runner.temp }}/fuzz-failures
+        run: |
+          echo "Fuzz seed: $FUZZ_SEED (replay with FUZZ_SEED=$FUZZ_SEED pnpm vitest run tests/fuzz)"
+          pnpm vitest run tests/fuzz
+      - name: Keep failing inputs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-failures
+          path: ${{ runner.temp }}/fuzz-failures
+          if-no-files-found: ignore
