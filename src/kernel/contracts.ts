@@ -132,7 +132,7 @@ export interface FeeAdapter {
 }
 
 export interface SettlementDependencies {
-  chains: Record<ChainId, ChainAdapter>;
+  chains: Partial<Record<ChainId, ChainAdapter>>;
   attestations: AttestationAdapter;
   fees: FeeAdapter;
   /** Reads what each confirmed step paid. Without it, records carry no `costs`. */

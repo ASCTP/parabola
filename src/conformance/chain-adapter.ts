@@ -134,7 +134,7 @@ export function assertChainAdapterConforms<
   } else if (adapter.chain !== "arc" && adapter.chain !== "stellar") {
     throw new ConformanceError(
       "chain",
-      `expected "arc" or "stellar", received ${String(adapter.chain)}`,
+      `expected one of ${Object.keys(VALID_CHAINS).join(", ")}, received ${String(adapter.chain)}`,
     );
   }
 

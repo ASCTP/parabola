@@ -43,8 +43,14 @@ import {
 } from "../utils/encoding.js";
 import { ChainAdapterRegistry } from "./registry.js";
 
+const DOMAIN_BY_CHAIN: Record<ChainId, number> = {
+  arc: ARC_DOMAIN,
+  stellar: STELLAR_DOMAIN,
+  solana: SOLANA_DOMAIN,
+};
+
 function domainFor(chain: ChainId): number {
-  return chain === "arc" ? ARC_DOMAIN : STELLAR_DOMAIN;
+  return DOMAIN_BY_CHAIN[chain];
 }
 
 function useSandbox(network: Network): boolean {
@@ -60,7 +66,7 @@ function asArcSigner(signer: Signer): ArcSigner {
 
 function asStellarSigner(signer: Signer): StellarSigner {
   if ("publicKey" in signer) {
-    return signer;
+    return signer as StellarSigner;
   }
   throw new Error("Stellar operation requires a StellarSigner");
 }

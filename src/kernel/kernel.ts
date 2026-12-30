@@ -60,6 +60,29 @@ import { transition, type TransferPhase } from "./state.js";
 
 const FAST_ESTIMATED_DURATION_SECONDS = 15;
 
+function rpcUrlFor(
+  chain: ChainId,
+  urls: { arc?: string; stellar?: string },
+): string | undefined {
+  const byChain: Record<ChainId, string | undefined> = {
+    arc: urls.arc,
+    stellar: urls.stellar,
+    solana: undefined,
+  };
+  return byChain[chain];
+}
+
+function requireChainAdapter(
+  chains: SettlementDependencies["chains"],
+  chain: ChainId,
+): ChainAdapter {
+  const adapter = chains[chain];
+  if (!adapter) {
+    throw new Error(`No chain adapter is configured for ${chain}`);
+  }
+  return adapter;
+}
+
 function progressReporter(handler?: TransferProgressHandler) {
   return async (progress: TransferProgress): Promise<void> => {
     if (!handler) {
@@ -604,6 +627,9 @@ export function createSettlementKernel(
           attestationHash: attestation.attestation,
           ...withCosts(costs),
         });
+
+        const destinationAdapter = requireChainAdapter(deps.chains, params.to);
+        const rpcUrls = { arc: arcRpcUrl, stellar: stellarRpcUrl };
 
         if (params.to === "stellar") {
           const { forwardRecipient } = decodeCctpMessage(attestation.message);

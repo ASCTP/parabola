@@ -166,6 +166,9 @@ describe("settlement kernel", () => {
 
   it("turns a burn submission timeout into a TransferError before polling", async () => {
     const { deps, calls } = harness();
+    if (!deps.chains.arc) {
+      throw new Error("expected arc adapter in harness");
+    }
     deps.chains.arc.burn = async () => {
       throw new SubmissionTimeoutError("timeout", "arc-burn");
     };
