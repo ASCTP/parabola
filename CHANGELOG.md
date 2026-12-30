@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Solana adapter entry point at `@asctp/parabola/solana` with `SOLANA_DOMAIN`, `SOLANA_MAINNET`, `SOLANA_DEVNET`, `solanaConfig()`, `createSolanaSigner()`, `assertValidSolanaAddress()`, `SolanaNotImplementedError`, and `solanaChainAdapter`, with `@solana/kit` declared as an optional peer dependency.
 - Solana burn resolution and Iris attestation support: `resolveSolanaBurn()`, `extractCctpMessageFromMessageSentAccount()`, `isSolanaSignature()`, `SOLANA_CCTP_DOMAIN`, `SolanaBurnNotFinalizedError`, and `SolanaNotCctpBurnError`.
 - CLI configuration files and named profiles (`src/cli-config.ts` and `src/cli.ts`). Added auto-discovery (`parabola.config.json` / `.parabolarc.json`), `--config` / `--profile` / `PARABOLA_PROFILE` support, `${ENV_VAR}` expansion, literal secret rejection, field-path `ConfigValidationError`, `parabola config show` with masked secrets and value sources, and documentation in `docs/CONFIG.md`.
 - Export reusable transfer, indexer cursor, webhook endpoint and webhook delivery store suites from `@asctp/parabola/conformance`.

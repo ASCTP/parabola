@@ -15,6 +15,7 @@ export default defineConfig({
     "src/webhooks/index.ts",
     "src/postgres/index.ts",
     "src/redis/index.ts",
+    "src/solana/index.ts",
     "src/cli-entry.ts",
   ],
   format: ["esm", "cjs"],

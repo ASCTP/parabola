@@ -76,11 +76,11 @@ describe("chain adapter conformance", () => {
   it("rejects an adapter with an unknown chain", () => {
     const adapter = {
       ...fakeChainAdapter("arc"),
-      chain: "solana",
+      chain: "ethereum",
     } as unknown as ChainAdapter;
 
     expect(() => assertChainAdapterConforms(adapter)).toThrow(
-      /expected "arc" or "stellar"/,
+      /expected "arc", "stellar", or "solana"/,
     );
   });
 

@@ -21,6 +21,7 @@ export const REQUIRED_ENTRY_POINTS = [
   "@asctp/parabola/webhooks",
   "@asctp/parabola/postgres",
   "@asctp/parabola/redis",
+  "@asctp/parabola/solana",
 ];
 
 function detectRuntime() {

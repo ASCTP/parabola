@@ -52,6 +52,7 @@ const entrypoints = [
     source: "src/postgres/index.ts",
     subpath: "./postgres",
   },
+  { name: "solana", source: "src/solana/index.ts", subpath: "./solana" },
   { name: "cli", source: "src/cli-entry.ts", subpath: "bin.parabola" },
 ];
 

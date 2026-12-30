@@ -131,11 +131,14 @@ export function assertChainAdapterConforms<
         `expected ${expected}, received ${String(adapter.chain)}`,
       );
     }
-  } else if (adapter.chain !== "arc" && adapter.chain !== "stellar") {
-    throw new ConformanceError(
-      "chain",
-      `expected "arc" or "stellar", received ${String(adapter.chain)}`,
-    );
+  } else {
+    const chain: string = adapter.chain;
+    if (chain !== "arc" && chain !== "stellar" && chain !== "solana") {
+      throw new ConformanceError(
+        "chain",
+        `expected "arc", "stellar", or "solana", received ${String(adapter.chain)}`,
+      );
+    }
   }
 
   if (typeof adapter.burn !== "function") {
