@@ -140,7 +140,9 @@ describe("Webhook HTTP API", () => {
       webhookHttp,
       token: "admin-token",
       logger,
-      onAudit: (entry) => audits.push(entry),
+      onAudit: (entry) => {
+        audits.push(entry);
+      },
       host: "127.0.0.1",
       port: 0,
     });
