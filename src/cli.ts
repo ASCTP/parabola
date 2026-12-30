@@ -1,11 +1,56 @@
-import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
-import { FileWebhookDeliveryStore } from "./webhooks/file-store.js";
+import {
+  createDirectoryArchiveSink,
+  importArchivedTransfers,
+  pruneTransfers,
+} from "./execution/prune.js";
 import {
   createApiOpenApiDocument,
   createApiServer,
   createStoreOpenApiDocument,
+  type RateLimitOptions,
 } from "./api.js";
+import {
+  CLI_COMMANDS,
+  DEFAULT_API_KEYS_FILE,
+  DEFAULT_ARC_CONFIRMATIONS,
+  DEFAULT_CURSOR_DIR,
+  DEFAULT_DRAIN_DEADLINE_MS,
+  DEFAULT_INBOX_DIR,
+  DEFAULT_INTERVAL_MS,
+  DEFAULT_STORE_DIR,
+  DEFAULT_WEBHOOK_DIR,
+} from "./cli-commands.js";
+import { loadCliConfig, maskResolvedConfig } from "./cli-config.js";
+import {
+  COMPLETION_SHELLS,
+  type CompletionShell,
+  renderCliUsage,
+  renderCommandHelp,
+  renderCompletion,
+} from "./cli-reference.js";
+import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
+import { FileWebhookDeliveryStore } from "./webhooks/file-store.js";
+import {
+  API_KEY_SCOPES,
+  apiKeyInfo,
+  createApiKey,
+  FileApiKeyStore,
+  revokeApiKey,
+  rotateApiKey,
+} from "./api-keys.js";
+import {
+  evaluateTransferPolicy,
+  loadTransferPolicyFile,
+  storeUsage,
+} from "./execution/policy.js";
+import {
+  approveTransfer,
+  listPendingApprovals,
+  rejectTransfer,
+} from "./execution/approvals.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
+import { parseRpcUrls } from "./rpc-pool.js";
+import { formatDoctorReport, runDoctor } from "./doctor.js";
 import {
   CLI_EXIT_CODES,
   type CliErrorPayload,
@@ -18,9 +63,10 @@ import {
 } from "./cli-format.js";
 import type { TransferStore } from "./execution/contracts.js";
 import { FileTransferStore } from "./execution/file-store.js";
+import { findStuckTransfers, unquarantineTransfer } from "./execution/stuck.js";
 import { RemoteTransferStore } from "./execution/remote-store.js";
+import { reconcileStale } from "./execution/stale-reconciler.js";
 import {
-  MAX_TRANSFER_PAGE_LIMIT,
   parseTransferQueryParams,
   queryTransferStore,
 } from "./execution/query.js";
@@ -30,6 +76,11 @@ import {
   type VersionedRecordKind,
 } from "./execution/schema-version.js";
 import { MemoryTransferStore } from "./execution/memory-store.js";
+import {
+  buildSettlementReport,
+  formatSettlementReportCsv,
+  settlementReportPeriod,
+} from "./execution/report.js";
 import {
   FileIndexerCursorStore,
   type IndexerCursorStore,
@@ -50,6 +101,7 @@ import type {
 } from "./indexer/status.js";
 import { createSettlementRuntime } from "./runtime.js";
 import { createStoreServer } from "./store-server.js";
+import { loadWatchSnapshot, runWatch } from "./watch.js";
 import type {
   ChainId,
   Network,
@@ -81,151 +133,6 @@ export interface CliDependencies {
   createRuntime?: typeof createSettlementRuntime;
   createWorker?: typeof createIndexerWorker;
 }
-
-const DEFAULT_STORE_DIR = ".parabola/transfers";
-const DEFAULT_CURSOR_DIR = ".parabola/cursors";
-const DEFAULT_INBOX_DIR = ".parabola/inbox";
-const DEFAULT_WEBHOOK_DIR = ".parabola/webhooks/deliveries";
-const DEFAULT_ARC_CONFIRMATIONS = 12;
-const DEFAULT_INTERVAL_MS = 15_000;
-const DEFAULT_DRAIN_DEADLINE_MS = 10_000;
-
-const USAGE = `Usage: parabola <command> [options]
-
-Commands:
-  list       List stored transfer records (--tag, --metadata key=value, --search)
-  reconcile  Apply burn, attestation, or mint evidence to a record
-  resolve    Read what a burn has already committed to
-  inbox      Inspect and attach unmatched or ambiguous indexed events
-  simulate   Run pre-flight checks for a transfer without signing
-  sync       Advance indexer cursors once or continuously
-  serve      Start the HTTP operations API
-  store      Start the HTTP store and lease server
-  token      Generate strong bearer tokens
-  openapi    Print the OpenAPI 3.1 JSON description
-  webhooks   Inspect webhook delivery history
-
-Common options:
-  --store-dir <path>            Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --store-url <url>             Remote store server URL, or set PARABOLA_STORE_URL
-  --store-token <value>         Remote store bearer token, or set PARABOLA_STORE_TOKEN
-  --network <name>              mainnet or testnet (default: mainnet)
-  --output <table|json|ndjson>  Output format (default: table)
-  --json                        Alias for --output json
-  --structured-exit-codes       Use the structured exit codes (0 ok, 2 usage, 3 not found, 4 conflict, 5 upstream, 6 partial)
-
-list:
-  --phase <list>          Comma-separated transfer phases
-  --from <arc|stellar>    Filter by source chain
-  --to <arc|stellar>      Filter by destination chain
-  --network <name>        Filter by network (mainnet or testnet)
-  --recipient <addr>      Filter by recipient address
-  --source-address <addr> Filter by source burn address
-  --burn-tx <hash>        Filter by burn transaction hash
-  --attestation <hash>    Filter by attestation hash
-  --mint-tx <hash>        Filter by mint transaction hash
-  --created-after <time>  Filter by createdAt >= epoch ms or ISO timestamp
-  --created-before <time> Filter by createdAt <= epoch ms or ISO timestamp
-  --limit <n>             Page size (1..${MAX_TRANSFER_PAGE_LIMIT})
-  --order <asc|desc>      Sort order by creation time (default: asc)
-  --cursor <token>        Opaque pagination cursor from a previous page
-  --show [key]            Include phase-transition timelines (optionally for one key)
-
-reconcile:
-  --key <idempotencyKey>  Required
-  --burn-tx <hash>
-  --attestation <hash>
-  --mint-tx <hash>
-
-resolve:
-  --from <arc|stellar>    Required
-  --burn-tx <hash>        Required
-
-inbox:
-  list                              List unmatched and ambiguous inbox events
-  show <eventId>                    Show details for an inbox event
-  attach <eventId> <idempotencyKey> Verify and attach an inbox event to a transfer
-  --inbox-dir <path>                Inbox store directory (default: ${DEFAULT_INBOX_DIR})
-
-simulate:
-  --from <arc|stellar>    Required
-  --to <arc|stellar>      Required
-  --amount <usdc>         Required
-  --recipient <address>   Required
-  --speed <standard|fast> Default: standard
-  --source-address <addr> Source address for balance and allowance checks
-  --max-fee <usdc>        Max fast fee tolerated before falling back to standard
-  --max-wait <seconds>    Max fast wait seconds before falling back to standard
-  --arc-rpc-url <url>     Override Arc RPC URL
-  --stellar-rpc-url <url> Override Stellar Soroban RPC URL
-
-sync:
-  --cursor-dir <path>     Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --inbox-dir <path>      Inbox store directory (default: ${DEFAULT_INBOX_DIR})
-  --arc-start-block <n>
-  --arc-confirmations <n> Default: ${DEFAULT_ARC_CONFIRMATIONS}
-  --arc-reorg-window <n>
-  --arc-mode <poll|stream> Arc sync mode (default: poll)
-  --arc-ws-url <url>      WebSocket endpoint override for Arc streaming
-  --stellar-start-ledger <n>
-  --no-arc-burns          Disable Arc burn indexing
-  --no-arc-mints          Disable Arc mint indexing
-  --no-stellar-burns      Disable Stellar burn indexing
-  --no-stellar-mints      Disable Stellar mint indexing
-  --watch                 Keep running
-  --interval <ms>         Watch interval (default: ${DEFAULT_INTERVAL_MS})
-  --drain-timeout <ms>    Graceful shutdown drain deadline in ms (default: ${DEFAULT_DRAIN_DEADLINE_MS})
-
-serve:
-  --cursor-dir <path>              Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --inbox-dir <path>               Inbox store directory (default: ${DEFAULT_INBOX_DIR})
-  --webhook-dir <path>             Webhook delivery store directory (optional)
-  --host <name>                    Bind address (default: 127.0.0.1)
-  --port <n>                       Bind port (default: 8787)
-  --token <value>                  Bearer token, or set PARABOLA_API_TOKEN
-  --health-streams <list>          Comma-separated streams for /health (e.g. arc:burns,stellar:mints)
-  --arc-max-lag <blocks>           Max Arc block lag before /health reports degraded (default: 50)
-  --stellar-max-lag <ledgers>      Max Stellar ledger lag before /health reports degraded (default: 30)
-  --indexer-max-staleness <secs>   Max seconds since cursor update before degraded (default: 300)
-
-webhooks failed:
-  --webhook-dir <path>            Webhook delivery store directory (default: ${DEFAULT_WEBHOOK_DIR})
-  --limit <n>                     Maximum failed deliveries to return
-  --show                          Include per-attempt delivery history
-  --json                          Print machine-readable JSON
-
-store:
-  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --inbox-dir <path>              Inbox store directory (default: ${DEFAULT_INBOX_DIR})
-  --host <name>                   Bind address (default: 127.0.0.1)
-  --port <n>                      Bind port (default: 8788)
-  --token <value>                 Bearer token, or set PARABOLA_STORE_TOKEN
-
-store migrate:
-  --store-dir <path>              Transfer store directory (default: ${DEFAULT_STORE_DIR})
-  --cursor-dir <path>             Cursor store directory (default: ${DEFAULT_CURSOR_DIR})
-  --webhook-endpoints-dir <path>  Optional webhook endpoints file store directory
-  --webhook-deliveries-dir <path> Optional webhook deliveries file store directory
-  --backup-dir <path>             Optional base backup directory
-  --json                          Print machine-readable JSON
-
-token generate:
-  --bytes <n>             Random byte length (default: ${DEFAULT_GENERATED_TOKEN_BYTES}, minimum: 24)
-  --json                  Print machine-readable JSON
-
-openapi:
-  --server <api|store>    Which OpenAPI 3.1 document to print (default: api)
-
-Exit codes:
-  0  Success
-  1  General runtime failure (or all tasks failed in a batch)
-  2  Invalid usage, unknown command/option, or invalid arguments
-  3  Requested resource not found
-  4  State, lease, cursor, or evidence conflict
-  5  Upstream, network, or retryable service failure
-  6  Partial success (some tasks in a batch succeeded, others failed)
-`;
 
 type FlagValue = string | true | false | string[];
 
@@ -310,8 +217,12 @@ function bestEffortOutputFormat(argv: string[]): CliOutputFormat {
   return "table";
 }
 
-function assertKnownFlags(parsed: ParsedArgs, allowed: string[]): void {
-  const known = new Set(allowed);
+function assertKnownFlags(parsed: ParsedArgs, commandName: string): void {
+  const known = new Set(
+    CLI_COMMANDS.find((command) => command.name === commandName)?.flags.map(
+      (flag) => flag.name,
+    ),
+  );
   for (const name of parsed.values.keys()) {
     if (!known.has(name)) {
       throw new CliUsageError(`Unknown option: --${name}`, { option: name });
@@ -512,7 +423,10 @@ interface StoreHandles {
   inboxStore: EventInboxStore;
 }
 
-function openStores(parsed: ParsedArgs): StoreHandles {
+function openStores(
+  parsed: ParsedArgs,
+  defaultStoreDir: string = DEFAULT_STORE_DIR,
+): StoreHandles {
   const storeUrl = stringFlag(
     parsed,
     "store-url",
@@ -532,7 +446,7 @@ function openStores(parsed: ParsedArgs): StoreHandles {
   }
   return {
     store: new FileTransferStore(
-      stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+      stringFlag(parsed, "store-dir", defaultStoreDir) as string,
     ),
     cursorStore: new FileIndexerCursorStore(
       stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
@@ -543,37 +457,61 @@ function openStores(parsed: ParsedArgs): StoreHandles {
   };
 }
 
-const STORE_OPTIONS = ["store-dir", "store-url", "store-token"];
+async function configCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  const subcommand = parsed.positionals[0];
+  if (subcommand !== "show" || parsed.positionals.length > 1) {
+    throw new Error(
+      "Usage: parabola config show [--config <path>] [--profile <name>] [--json]",
+    );
+  }
+  assertKnownFlags(parsed, "config show");
+  const resolved = await loadCliConfig({
+    configPath: stringFlag(parsed, "config"),
+    profile: stringFlag(parsed, "profile"),
+  });
+  const masked = maskResolvedConfig(resolved);
+  if (format === "json") {
+    write(io, json(masked));
+    return CLI_EXIT_CODES.OK;
+  }
+  write(io, `network: ${masked.network} (${masked.sources.network})`);
+  write(io, `store.dir: ${masked.store.dir} (${masked.sources["store.dir"]})`);
+  write(
+    io,
+    `store.cursorDir: ${masked.store.cursorDir} (${masked.sources["store.cursorDir"]})`,
+  );
+  write(io, `api.host: ${masked.api.host} (${masked.sources["api.host"]})`);
+  write(io, `api.port: ${masked.api.port} (${masked.sources["api.port"]})`);
+  if (masked.api.token !== undefined) {
+    write(
+      io,
+      `api.token: ${masked.api.token} (${masked.sources["api.token"]})`,
+    );
+  }
+  if (masked.store.token !== undefined) {
+    write(
+      io,
+      `store.token: ${masked.store.token} (${masked.sources["store.token"]})`,
+    );
+  }
+  return CLI_EXIT_CODES.OK;
+}
 
 async function listCommand(
   parsed: ParsedArgs,
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    ...STORE_OPTIONS,
-    "output",
-    "json",
-    "show",
-    "phase",
-    "from",
-    "to",
-    "network",
-    "recipient",
-    "source-address",
-    "burn-tx",
-    "attestation",
-    "mint-tx",
-    "created-after",
-    "created-before",
-    "limit",
-    "order",
-    "cursor",
-    "tag",
-    "metadata",
-    "search",
-  ]);
-  const { store } = openStores(parsed);
+  assertKnownFlags(parsed, "list");
+  const config = await loadCliConfig({
+    configPath: stringFlag(parsed, "config"),
+    profile: stringFlag(parsed, "profile"),
+  });
+  const { store } = openStores(parsed, config.store.dir);
   const showRaw = parsed.values.get("show");
   const showTimeline = showRaw !== undefined && showRaw !== false;
   const showKey = typeof showRaw === "string" ? showRaw : undefined;
@@ -725,21 +663,210 @@ async function listCommand(
   return CLI_EXIT_CODES.OK;
 }
 
+async function reportCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "report");
+  const reportFormat =
+    stringFlag(parsed, "format") ?? (format === "table" ? "table" : "json");
+  if (
+    reportFormat !== "table" &&
+    reportFormat !== "json" &&
+    reportFormat !== "csv"
+  ) {
+    throw new CliUsageError("--format must be table, json, or csv", {
+      option: "format",
+      value: reportFormat,
+    });
+  }
+  let period: ReturnType<typeof settlementReportPeriod>;
+  try {
+    period = settlementReportPeriod(
+      requiredStringFlag(parsed, "from"),
+      requiredStringFlag(parsed, "to"),
+      stringFlag(parsed, "tz") ?? "UTC",
+    );
+  } catch (error) {
+    if (error instanceof RangeError) {
+      const option = error.message.startsWith("Unknown time zone")
+        ? "tz"
+        : error.message.startsWith("to")
+          ? "to"
+          : "from";
+      throw new CliUsageError(error.message, { option });
+    }
+    throw error;
+  }
+  const { store } = openStores(parsed);
+  const report = await buildSettlementReport(store, period);
+
+  if (reportFormat === "csv") {
+    io.stdout.write(formatSettlementReportCsv(report));
+    return CLI_EXIT_CODES.OK;
+  }
+  const rendered = formatOutput(reportFormat, report, () => {
+    const { totals } = report;
+    const lines = [
+      `Period: ${report.period.start} to ${report.period.end} (${report.period.timeZone})`,
+      `Transfers: ${totals.count}, settled ${totals.settled}, failed ${totals.failed}, in flight ${totals.inFlight}`,
+      `Amount: ${totals.amount} USDC, quoted fees: ${totals.fee} USDC`,
+    ];
+    if (report.routes.length > 0) {
+      lines.push(
+        "",
+        "ROUTE\tNETWORK\tSPEED\tCOUNT\tAMOUNT\tFEE\tSUCCESS\tP50_MS\tP90_MS",
+        ...report.routes.map((route) =>
+          [
+            `${route.from}->${route.to}`,
+            route.network,
+            route.speed,
+            route.count,
+            route.amount,
+            route.fee,
+            route.successRatio === null
+              ? "-"
+              : `${(route.successRatio * 100).toFixed(1)}%`,
+            route.durationMs?.p50 ?? "-",
+            route.durationMs?.p90 ?? "-",
+          ].join("\t"),
+        ),
+      );
+    }
+    const stuck = report.inFlight.filter((transfer) => transfer.stuck);
+    if (stuck.length > 0) {
+      lines.push(
+        "",
+        "STUCK\tPHASE\tROUTE\tAMOUNT\tUPDATED",
+        ...stuck.map((transfer) =>
+          [
+            transfer.idempotencyKey,
+            transfer.phase,
+            `${transfer.from}->${transfer.to}`,
+            transfer.amount,
+            transfer.updatedAt,
+          ].join("\t"),
+        ),
+      );
+    }
+    return lines.join("\n");
+  });
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
+}
+
+async function stuckCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "stuck");
+  const { store } = openStores(parsed);
+  const stuck = await findStuckTransfers(store);
+
+  write(
+    io,
+    formatOutput(format, stuck, () => {
+      if (stuck.length === 0) {
+        return "No stuck transfers.";
+      }
+      const rows = stuck.map((entry) =>
+        [
+          entry.record.idempotencyKey,
+          entry.record.phase,
+          String(entry.ageMs),
+          String(entry.thresholdMs),
+          String(entry.attempts),
+          entry.reason,
+        ].join("\t"),
+      );
+      return [
+        "KEY\tPHASE\tAGE_MS\tTHRESHOLD_MS\tATTEMPTS\tREASON",
+        ...rows,
+      ].join("\n");
+    }),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
+async function unquarantineCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "unquarantine");
+  const idempotencyKey = requiredStringFlag(parsed, "key");
+  const { store } = openStores(parsed);
+  const outcome = await unquarantineTransfer(store, idempotencyKey);
+
+  write(
+    io,
+    formatOutput(format, outcome, () => {
+      return `${outcome.record.idempotencyKey}: ${outcome.cleared ? "unquarantined" : "not quarantined"} (${outcome.record.phase})`;
+    }),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
+async function watchCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "watch");
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const runtime = createSettlementRuntime(store);
+
+  if (booleanFlag(parsed, "json")) {
+    const snapshot = await loadWatchSnapshot(store);
+    write(io, json(snapshot));
+    return CLI_EXIT_CODES.OK;
+  }
+
+  return (await runWatch({
+    loadSnapshot: () => loadWatchSnapshot(store),
+    intervalMs: integerFlag(parsed, "interval", 2_000),
+    allowReconcile: booleanFlag(parsed, "allow-reconcile"),
+    stdout: io.stdout,
+    onReconcile: async (record) => {
+      const outcome = await runtime.reconcile({
+        idempotencyKey: record.idempotencyKey,
+        evidence: {
+          burnTxHash: record.burnTxHash,
+          attestationHash: record.attestationHash,
+          mintTxHash: record.mintTxHash,
+        },
+      });
+      return `${outcome.record.idempotencyKey}: ${outcome.record.phase} (${outcome.changed ? "changed" : "unchanged"})`;
+    },
+  })) as CliExitCode;
+}
+
 async function reconcileCommand(
   parsed: ParsedArgs,
   io: CliIo,
   format: CliOutputFormat,
   deps: CliDependencies,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    ...STORE_OPTIONS,
-    "key",
-    "burn-tx",
-    "attestation",
-    "mint-tx",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "reconcile");
+  const { store } = openStores(parsed);
+  if (booleanFlag(parsed, "stale")) {
+    const summary = await reconcileStale(store, {
+      staleAfterMs: integerFlag(parsed, "stale-after"),
+      concurrency: integerFlag(parsed, "concurrency"),
+      rateLimitPerSecond: integerFlag(parsed, "rate-limit"),
+      limit: integerFlag(parsed, "limit"),
+    });
+    write(
+      io,
+      formatOutput(format, summary, () => {
+        return `scanned: ${summary.scanned}, repaired: ${summary.repaired}, unchanged: ${summary.unchanged}, skipped: ${summary.skipped}, failed: ${summary.failed}`;
+      }),
+    );
+    return summary.failed > 0 ? CLI_EXIT_CODES.ERROR : CLI_EXIT_CODES.OK;
+  }
   const idempotencyKey = requiredStringFlag(parsed, "key");
   const evidence = {
     burnTxHash: stringFlag(parsed, "burn-tx"),
@@ -756,7 +883,6 @@ async function reconcileCommand(
     );
   }
 
-  const { store } = openStores(parsed);
   const runtime = (deps.createRuntime ?? createSettlementRuntime)(store);
   const outcome = await runtime.reconcile({ idempotencyKey, evidence });
 
@@ -784,14 +910,7 @@ async function resolveCommand(
   format: CliOutputFormat,
   deps: CliDependencies,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    ...STORE_OPTIONS,
-    "from",
-    "burn-tx",
-    "network",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "resolve");
   const from = chainFlag(parsed);
   const burnTxHash = requiredStringFlag(parsed, "burn-tx");
   const network = networkFlag(parsed);
@@ -872,21 +991,7 @@ async function simulateCommand(
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    "from",
-    "to",
-    "amount",
-    "recipient",
-    "speed",
-    "network",
-    "source-address",
-    "max-fee",
-    "max-wait",
-    "arc-rpc-url",
-    "stellar-rpc-url",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "simulate");
   const from = requiredStringFlag(parsed, "from") as ChainId;
   const to = requiredStringFlag(parsed, "to") as ChainId;
   const amount = requiredStringFlag(parsed, "amount");
@@ -937,6 +1042,21 @@ function arcModeFlag(parsed: ParsedArgs): "poll" | "stream" | undefined {
   return value;
 }
 
+function rpcUrlListFlag(
+  parsed: ParsedArgs,
+  name: string,
+): string | string[] | undefined {
+  const raw = stringFlag(parsed, name);
+  if (raw === undefined) {
+    return undefined;
+  }
+  const urls = parseRpcUrls(raw);
+  if (urls.length === 0) {
+    throw new Error(`--${name} must contain at least one URL`);
+  }
+  return urls.length === 1 ? urls[0] : urls;
+}
+
 function arcOptions(
   parsed: ParsedArgs,
   network: Network,
@@ -954,6 +1074,7 @@ function arcOptions(
       DEFAULT_ARC_CONFIRMATIONS,
     ) as number,
     reorgWindow: bigintFlag(parsed, "arc-reorg-window"),
+    rpcUrl: rpcUrlListFlag(parsed, "arc-rpc-url"),
     mode: arcModeFlag(parsed),
     wsUrl: stringFlag(parsed, "arc-ws-url"),
     burns: booleanFlag(parsed, "arc-burns", true),
@@ -972,6 +1093,7 @@ function stellarOptions(
   return {
     network,
     startLedger,
+    rpcUrl: rpcUrlListFlag(parsed, "stellar-rpc-url"),
     burns: booleanFlag(parsed, "stellar-burns", true),
     mints: booleanFlag(parsed, "stellar-mints", true),
   };
@@ -1070,7 +1192,7 @@ async function inboxCommand(
   const { inboxStore } = openStores(parsed);
 
   if (subcommand === "list") {
-    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
+    assertKnownFlags(parsed, "inbox list");
     if (args.length > 0) {
       throw new Error(`Unexpected argument: ${args[0]}`);
     }
@@ -1103,7 +1225,7 @@ async function inboxCommand(
   }
 
   if (subcommand === "show") {
-    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
+    assertKnownFlags(parsed, "inbox show");
     const [eventId, extra] = args;
     if (!eventId) {
       throw new Error("inbox show requires an event id");
@@ -1132,7 +1254,7 @@ async function inboxCommand(
   }
 
   if (subcommand === "attach") {
-    assertKnownFlags(parsed, [...STORE_OPTIONS, "inbox-dir", "output", "json"]);
+    assertKnownFlags(parsed, "inbox attach");
     const [eventId, idempotencyKey, extra] = args;
     if (!eventId || !idempotencyKey) {
       throw new Error("inbox attach requires <eventId> <idempotencyKey>");
@@ -1169,27 +1291,7 @@ async function syncCommand(
   format: CliOutputFormat,
   deps: CliDependencies,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    ...STORE_OPTIONS,
-    "cursor-dir",
-    "inbox-dir",
-    "network",
-    "arc-start-block",
-    "arc-confirmations",
-    "arc-reorg-window",
-    "arc-mode",
-    "arc-ws-url",
-    "arc-burns",
-    "arc-mints",
-    "stellar-start-ledger",
-    "stellar-burns",
-    "stellar-mints",
-    "watch",
-    "interval",
-    "drain-timeout",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "sync");
 
   const network = networkFlag(parsed);
   const arc = arcOptions(parsed, network);
@@ -1302,27 +1404,54 @@ export function parseIndexerThresholdsFlags(
   };
 }
 
+const DEFAULT_RATE_LIMIT_INTERVAL_MS = 60_000;
+
+function rateLimitOptionsFromArgs(
+  parsed: ParsedArgs,
+): RateLimitOptions | undefined {
+  const readRequests = integerFlag(parsed, "rate-limit-read");
+  const readBurst = integerFlag(parsed, "rate-limit-read-burst");
+  const operateRequests = integerFlag(parsed, "rate-limit-operate");
+  const operateBurst = integerFlag(parsed, "rate-limit-operate-burst");
+  const intervalMs = integerFlag(
+    parsed,
+    "rate-limit-interval",
+    DEFAULT_RATE_LIMIT_INTERVAL_MS,
+  ) as number;
+  const maxIdentities = integerFlag(parsed, "rate-limit-max-identities");
+
+  if (readRequests === undefined && operateRequests === undefined) {
+    if (readBurst !== undefined || operateBurst !== undefined) {
+      throw new Error(
+        "Rate limit burst flags require --rate-limit-read or --rate-limit-operate",
+      );
+    }
+    return undefined;
+  }
+
+  return {
+    ...(readRequests !== undefined
+      ? { read: { requests: readRequests, intervalMs, burst: readBurst } }
+      : {}),
+    ...(operateRequests !== undefined
+      ? {
+          operate: {
+            requests: operateRequests,
+            intervalMs,
+            burst: operateBurst,
+          },
+        }
+      : {}),
+    ...(maxIdentities !== undefined ? { maxIdentities } : {}),
+  };
+}
+
 async function serveCommand(
   parsed: ParsedArgs,
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    ...STORE_OPTIONS,
-    "cursor-dir",
-    "inbox-dir",
-    "network",
-    "webhook-dir",
-    "host",
-    "port",
-    "token",
-    "health-streams",
-    "arc-max-lag",
-    "stellar-max-lag",
-    "indexer-max-staleness",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "serve");
 
   const network = networkFlag(parsed);
   const indexerStreams = parseHealthStreamsFlag(
@@ -1336,6 +1465,7 @@ async function serveCommand(
   const indexerThresholds = parseIndexerThresholdsFlags(parsed);
 
   const { store, cursorStore, inboxStore } = openStores(parsed);
+  const apiKeysFile = stringFlag(parsed, "api-keys-file");
   const api = createApiServer({
     store,
     cursorStore,
@@ -1344,11 +1474,67 @@ async function serveCommand(
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
+    rateLimit: rateLimitOptionsFromArgs(parsed),
+    ...(apiKeysFile ? { apiKeys: new FileApiKeyStore(apiKeysFile) } : {}),
     ...(indexerStreams ? { indexerStreams } : {}),
     ...(indexerThresholds ? { indexerThresholds } : {}),
   });
 
   return await runUntilSignal(api, io, format);
+}
+
+async function storePruneCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "store prune");
+  const olderThanDays = integerFlag(parsed, "older-than");
+  if (olderThanDays === undefined) {
+    throw new CliUsageError("Missing required option --older-than", {
+      option: "older-than",
+    });
+  }
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const archiveDir = stringFlag(parsed, "archive-dir");
+  const dryRun = !booleanFlag(parsed, "yes");
+
+  const summary = await pruneTransfers(store, {
+    olderThanDays,
+    archive: archiveDir ? createDirectoryArchiveSink(archiveDir) : undefined,
+    dryRun,
+  });
+
+  const rendered = formatOutput(
+    format,
+    summary,
+    () =>
+      `${summary.dryRun ? "[dry-run] " : ""}scanned: ${summary.scanned}, eligible: ${summary.eligible}, archived: ${summary.archived}, deleted: ${summary.deleted}, skipped (non-terminal: ${summary.skippedNonTerminal}, too-new: ${summary.skippedTooNew}, leased: ${summary.skippedLeased})`,
+  );
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
+}
+
+async function storeImportCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "store import");
+  const from = requiredStringFlag(parsed, "from");
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const summary = await importArchivedTransfers(store, from);
+  const rendered = formatOutput(
+    format,
+    summary,
+    () => `imported: ${summary.imported}, skipped: ${summary.skipped}`,
+  );
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
 }
 
 async function webhooksCommand(
@@ -1363,7 +1549,7 @@ async function webhooksCommand(
         : "Missing webhooks subcommand (expected: failed)",
     );
   }
-  assertKnownFlags(parsed, ["webhook-dir", "limit", "show", "json"]);
+  assertKnownFlags(parsed, "webhooks failed");
 
   const store = new FileWebhookDeliveryStore(
     stringFlag(parsed, "webhook-dir", DEFAULT_WEBHOOK_DIR) as string,
@@ -1436,15 +1622,7 @@ async function storeMigrateCommand(
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    "store-dir",
-    "cursor-dir",
-    "webhook-endpoints-dir",
-    "webhook-deliveries-dir",
-    "backup-dir",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "store migrate");
 
   const backupBase = stringFlag(parsed, "backup-dir");
   const targets: Array<{ kind: VersionedRecordKind; directory: string }> = [
@@ -1493,16 +1671,7 @@ async function storeCommand(
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, [
-    "store-dir",
-    "cursor-dir",
-    "inbox-dir",
-    "host",
-    "port",
-    "token",
-    "output",
-    "json",
-  ]);
+  assertKnownFlags(parsed, "store");
 
   const server = createStoreServer({
     transferStore: new FileTransferStore(
@@ -1517,8 +1686,224 @@ async function storeCommand(
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8788) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_STORE_TOKEN),
+    rateLimit: rateLimitOptionsFromArgs(parsed),
   });
   return await runUntilSignal(server, io, format);
+}
+
+async function approvalsCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  const [action, key, ...extra] = parsed.positionals;
+  const usage = () =>
+    new CliUsageError(
+      "Usage: parabola approvals list | approve <key> --approver <id> | reject <key> --approver <id>",
+      { command: "approvals" },
+    );
+  if (action === "list") {
+    if (key !== undefined) {
+      throw usage();
+    }
+    assertKnownFlags(parsed, "approvals list");
+    const { store } = openStores(parsed);
+    const pending = await listPendingApprovals(store);
+    write(
+      io,
+      formatOutput(format, pending, () =>
+        pending.length === 0
+          ? "no transfers awaiting approval"
+          : pending
+              .map((record) => {
+                const approval = record.approval;
+                const approved = (approval?.approvals ?? []).length;
+                return `${record.idempotencyKey}  ${record.amount} ${record.from}->${record.to}  ${approved}/${approval?.required ?? 0} approvals  requested by ${approval?.requestedBy ?? "unknown"}`;
+              })
+              .join("\n"),
+      ),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if ((action !== "approve" && action !== "reject") || !key || extra.length) {
+    throw usage();
+  }
+  assertKnownFlags(parsed, `approvals ${action}`);
+  const input = {
+    approver: requiredStringFlag(parsed, "approver"),
+    reason: stringFlag(parsed, "reason"),
+  };
+  const { store } = openStores(parsed);
+  const record =
+    action === "approve"
+      ? await approveTransfer(store, key, input)
+      : await rejectTransfer(store, key, input);
+  write(
+    io,
+    formatOutput(
+      format,
+      record,
+      () =>
+        `${record.idempotencyKey}: ${record.phase} (${record.approval?.status})`,
+    ),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
+async function keysCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  const [action, id, ...extra] = parsed.positionals;
+  const needsId = action === "revoke" || action === "rotate";
+  if (
+    !["create", "list", "revoke", "rotate", "usage"].includes(action ?? "") ||
+    (needsId ? id === undefined : id !== undefined) ||
+    extra.length > 0
+  ) {
+    throw new CliUsageError(
+      "Usage: parabola keys create --owner <name> --scope <scope> | list | revoke <id> | rotate <id> | usage",
+      { command: "keys" },
+    );
+  }
+  assertKnownFlags(parsed, "keys");
+  const store = new FileApiKeyStore(
+    stringFlag(parsed, "keys-file", DEFAULT_API_KEYS_FILE) as string,
+  );
+  const seconds = (name: string) => {
+    const value = integerFlag(parsed, name);
+    return value === undefined ? undefined : value * 1000;
+  };
+  const created = (key: string, record: { id: string; owner: string }) =>
+    `${key}\nkey id ${record.id} for ${record.owner}. Store the key now: it is not shown again.`;
+
+  if (action === "create") {
+    const expiresIn = seconds("expires-in");
+    const name = stringFlag(parsed, "name");
+    const result = await createApiKey(store, {
+      owner: requiredStringFlag(parsed, "owner"),
+      scopes: repeatedStringFlag(parsed, "scope"),
+      ...(name === undefined ? {} : { name }),
+      ...(expiresIn === undefined ? {} : { expiresAt: Date.now() + expiresIn }),
+    });
+    write(
+      io,
+      formatOutput(format, result, () => created(result.key, result.record)),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if (action === "rotate") {
+    const overlapMs = seconds("overlap");
+    const result = await rotateApiKey(store, id as string, {
+      ...(overlapMs === undefined ? {} : { overlapMs }),
+    });
+    write(
+      io,
+      formatOutput(format, result, () => created(result.key, result.record)),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if (action === "revoke") {
+    const record = await revokeApiKey(store, id as string);
+    write(
+      io,
+      formatOutput(format, record, () => `revoked ${record.id}`),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  if (action === "usage") {
+    const usage = await store.usage();
+    write(
+      io,
+      formatOutput(format, usage, () =>
+        usage
+          .map((entry) => `${entry.keyId}  ${entry.routeGroup}  ${entry.count}`)
+          .join("\n"),
+      ),
+    );
+    return CLI_EXIT_CODES.OK;
+  }
+  const keys = (await store.list()).map(apiKeyInfo);
+  const now = Date.now();
+  write(
+    io,
+    formatOutput(format, keys, () =>
+      keys
+        .map((key) => {
+          const state =
+            key.revokedAt !== undefined && key.revokedAt <= now
+              ? "revoked"
+              : key.expiresAt !== undefined && key.expiresAt <= now
+                ? "expired"
+                : "active";
+          return `${key.id}  ${key.owner}  ${key.scopes.join(",")}  ${state}`;
+        })
+        .join("\n"),
+    ),
+  );
+  return CLI_EXIT_CODES.OK;
+}
+
+async function policyCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  if (parsed.positionals.length !== 1 || parsed.positionals[0] !== "check") {
+    throw new CliUsageError(
+      "Usage: parabola policy check --policy <file> --from <chain> --to <chain> --amount <usdc> --recipient <address>",
+      { command: "policy" },
+    );
+  }
+  assertKnownFlags(parsed, "policy check");
+  const chain = (name: "from" | "to"): ChainId => {
+    const value = requiredStringFlag(parsed, name);
+    if (value !== "arc" && value !== "stellar") {
+      throw new CliUsageError(`--${name} must be arc or stellar`, {
+        option: name,
+        value,
+      });
+    }
+    return value;
+  };
+  const at = stringFlag(parsed, "at");
+  const now =
+    at === undefined
+      ? Date.now()
+      : /^\d+$/.test(at)
+        ? Number(at)
+        : Date.parse(at);
+  if (Number.isNaN(now)) {
+    throw new CliUsageError("--at must be epoch ms or an ISO time", {
+      option: "at",
+      value: at,
+    });
+  }
+  const file = requiredStringFlag(parsed, "policy");
+  const policy = await loadTransferPolicyFile(file);
+  const transfer = {
+    from: chain("from"),
+    to: chain("to"),
+    network: networkFlag(parsed),
+    amount: requiredStringFlag(parsed, "amount"),
+    recipient: requiredStringFlag(parsed, "recipient"),
+    sourceAddress: stringFlag(parsed, "source-address"),
+  };
+  const { store } = openStores(parsed);
+  const decision = await evaluateTransferPolicy(policy, transfer, {
+    now,
+    usage: storeUsage(store, policy.id),
+  });
+  write(
+    io,
+    formatOutput(format, decision, () =>
+      decision.allowed
+        ? `allowed by policy ${policy.id}`
+        : `denied by policy ${policy.id}, rule ${decision.ruleId} (${decision.ruleType}): ${decision.reason}`,
+    ),
+  );
+  return decision.allowed ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.CONFLICT;
 }
 
 async function tokenCommand(
@@ -1532,7 +1917,7 @@ async function tokenCommand(
       { command: "token" },
     );
   }
-  assertKnownFlags(parsed, ["bytes", "output", "json"]);
+  assertKnownFlags(parsed, "token generate");
   const bytes = integerFlag(
     parsed,
     "bytes",
@@ -1550,7 +1935,7 @@ async function openapiCommand(
   parsed: ParsedArgs,
   io: CliIo,
 ): Promise<CliExitCode> {
-  assertKnownFlags(parsed, ["server"]);
+  assertKnownFlags(parsed, "openapi");
   const target = stringFlag(parsed, "server", "api");
   if (target !== "api" && target !== "store") {
     throw new Error("--server must be api or store");
@@ -1597,6 +1982,44 @@ async function runUntilSignal(
   return CLI_EXIT_CODES.OK;
 }
 
+function completionCommand(parsed: ParsedArgs, io: CliIo): CliExitCode {
+  const [shell, ...extra] = parsed.positionals;
+  assertKnownFlags(parsed, "completion");
+  if (
+    extra.length > 0 ||
+    !COMPLETION_SHELLS.includes(shell as CompletionShell)
+  ) {
+    throw new CliUsageError(
+      `Usage: parabola completion <${COMPLETION_SHELLS.join("|")}>`,
+      { command: "completion" },
+    );
+  }
+  write(io, renderCompletion(shell as CompletionShell));
+  return CLI_EXIT_CODES.OK;
+}
+
+async function doctorCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "doctor");
+  const report = await runDoctor({
+    network: networkFlag(parsed),
+    storeDir: stringFlag(parsed, "store-dir"),
+    storeUrl: stringFlag(parsed, "store-url"),
+    storeToken: stringFlag(parsed, "store-token"),
+    apiPort: integerFlag(parsed, "api-port"),
+    storePort: integerFlag(parsed, "store-port"),
+    timeoutMs: integerFlag(parsed, "timeout-ms"),
+  });
+  write(
+    io,
+    formatOutput(format, report, () => formatDoctorReport(report)),
+  );
+  return report.ok ? CLI_EXIT_CODES.OK : CLI_EXIT_CODES.ERROR;
+}
+
 const STRUCTURED_EXIT_CODES_FLAG = "--structured-exit-codes";
 
 export async function main(
@@ -1626,14 +2049,47 @@ async function runCli(
 
   try {
     if (command === undefined || command === "help" || command === "--help") {
-      write(io, USAGE.trimEnd());
+      if (rest[0] === undefined) {
+        write(io, renderCliUsage());
+        return CLI_EXIT_CODES.OK;
+      }
+      const help = renderCommandHelp(rest);
+      if (help === undefined) {
+        throw new CliUsageError(`Unknown command: ${rest[0]}`, {
+          command: rest[0],
+        });
+      }
+      write(io, help);
       return CLI_EXIT_CODES.OK;
     }
 
     const parsed = parseArgs(rest);
+    if (parsed.values.has("help")) {
+      const help = renderCommandHelp([command, ...parsed.positionals]);
+      if (help === undefined) {
+        throw new CliUsageError(`Unknown command: ${command}`, { command });
+      }
+      write(io, help);
+      return CLI_EXIT_CODES.OK;
+    }
+    if (command === "completion") {
+      return completionCommand(parsed, io);
+    }
     if (command === "token") {
       format = outputFormatFlag(parsed);
       return await tokenCommand(parsed, io, format);
+    }
+    if (command === "approvals") {
+      format = outputFormatFlag(parsed);
+      return await approvalsCommand(parsed, io, format);
+    }
+    if (command === "keys") {
+      format = outputFormatFlag(parsed);
+      return await keysCommand(parsed, io, format);
+    }
+    if (command === "policy") {
+      format = outputFormatFlag(parsed);
+      return await policyCommand(parsed, io, format);
     }
     if (command === "inbox") {
       format = outputFormatFlag(parsed);
@@ -1646,12 +2102,30 @@ async function runCli(
       format = outputFormatFlag(parsed);
       return await storeMigrateCommand(parsed, io, format);
     }
+    if (command === "store" && parsed.positionals[0] === "prune") {
+      if (parsed.positionals.length > 1) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+      }
+      format = outputFormatFlag(parsed);
+      return await storePruneCommand(parsed, io, format);
+    }
+    if (command === "store" && parsed.positionals[0] === "import") {
+      if (parsed.positionals.length > 1) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+      }
+      format = outputFormatFlag(parsed);
+      return await storeImportCommand(parsed, io, format);
+    }
     if (command === "webhooks") {
       const [subcommand, ...extra] = parsed.positionals;
       if (extra.length > 0) {
         throw new Error(`Unexpected argument: ${extra[0]}`);
       }
       return await webhooksCommand(subcommand, parsed, io);
+    }
+    if (command === "config") {
+      format = outputFormatFlag(parsed);
+      return await configCommand(parsed, io, format);
     }
     if (parsed.positionals.length > 0) {
       throw new CliUsageError(`Unexpected argument: ${parsed.positionals[0]}`, {
@@ -1662,8 +2136,18 @@ async function runCli(
     format = outputFormatFlag(parsed);
 
     switch (command) {
+      case "doctor":
+        return await doctorCommand(parsed, io, format);
       case "list":
         return await listCommand(parsed, io, format);
+      case "watch":
+        return await watchCommand(parsed, io);
+      case "report":
+        return await reportCommand(parsed, io, format);
+      case "stuck":
+        return await stuckCommand(parsed, io, format);
+      case "unquarantine":
+        return await unquarantineCommand(parsed, io, format);
       case "reconcile":
         return await reconcileCommand(parsed, io, format, deps);
       case "resolve":
