@@ -135,11 +135,23 @@ const RATE_LIMIT: readonly CliFlag[] = [
   }),
 ];
 
+const CONFIG: readonly CliFlag[] = [
+  flag(
+    "config",
+    "Path to JSON config file (auto-discovers parabola.config.json)",
+    { value: "path" },
+  ),
+  flag("profile", "Named profile from config file, or set PARABOLA_PROFILE", {
+    value: "name",
+  }),
+];
+
 export const CLI_COMMANDS: readonly CliCommand[] = [
   {
     name: "list",
     summary: "List stored transfer records",
     flags: [
+      ...CONFIG,
       ...STORE,
       ...CLI_OUTPUT_FLAGS,
       optional("phase", "list", "Comma-separated transfer phases"),
@@ -177,6 +189,12 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
       "parabola list --phase recoverable,failed --limit 20",
       "parabola list --tag payroll --output json",
     ],
+  },
+  {
+    name: "config show",
+    summary: "Inspect resolved CLI configuration",
+    flags: [...CONFIG, flag("json", "Print machine-readable JSON")],
+    examples: ["parabola config show --profile production --json"],
   },
   {
     name: "watch",

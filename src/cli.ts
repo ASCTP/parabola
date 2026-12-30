@@ -20,6 +20,7 @@ import {
   DEFAULT_STORE_DIR,
   DEFAULT_WEBHOOK_DIR,
 } from "./cli-commands.js";
+import { loadCliConfig, maskResolvedConfig } from "./cli-config.js";
 import {
   COMPLETION_SHELLS,
   type CompletionShell,
@@ -422,7 +423,10 @@ interface StoreHandles {
   inboxStore: EventInboxStore;
 }
 
-function openStores(parsed: ParsedArgs): StoreHandles {
+function openStores(
+  parsed: ParsedArgs,
+  defaultStoreDir: string = DEFAULT_STORE_DIR,
+): StoreHandles {
   const storeUrl = stringFlag(
     parsed,
     "store-url",
@@ -442,7 +446,7 @@ function openStores(parsed: ParsedArgs): StoreHandles {
   }
   return {
     store: new FileTransferStore(
-      stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+      stringFlag(parsed, "store-dir", defaultStoreDir) as string,
     ),
     cursorStore: new FileIndexerCursorStore(
       stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
@@ -453,13 +457,61 @@ function openStores(parsed: ParsedArgs): StoreHandles {
   };
 }
 
+async function configCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  const subcommand = parsed.positionals[0];
+  if (subcommand !== "show" || parsed.positionals.length > 1) {
+    throw new Error(
+      "Usage: parabola config show [--config <path>] [--profile <name>] [--json]",
+    );
+  }
+  assertKnownFlags(parsed, "config show");
+  const resolved = await loadCliConfig({
+    configPath: stringFlag(parsed, "config"),
+    profile: stringFlag(parsed, "profile"),
+  });
+  const masked = maskResolvedConfig(resolved);
+  if (format === "json") {
+    write(io, json(masked));
+    return CLI_EXIT_CODES.OK;
+  }
+  write(io, `network: ${masked.network} (${masked.sources.network})`);
+  write(io, `store.dir: ${masked.store.dir} (${masked.sources["store.dir"]})`);
+  write(
+    io,
+    `store.cursorDir: ${masked.store.cursorDir} (${masked.sources["store.cursorDir"]})`,
+  );
+  write(io, `api.host: ${masked.api.host} (${masked.sources["api.host"]})`);
+  write(io, `api.port: ${masked.api.port} (${masked.sources["api.port"]})`);
+  if (masked.api.token !== undefined) {
+    write(
+      io,
+      `api.token: ${masked.api.token} (${masked.sources["api.token"]})`,
+    );
+  }
+  if (masked.store.token !== undefined) {
+    write(
+      io,
+      `store.token: ${masked.store.token} (${masked.sources["store.token"]})`,
+    );
+  }
+  return CLI_EXIT_CODES.OK;
+}
+
 async function listCommand(
   parsed: ParsedArgs,
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, "list");
-  const { store } = openStores(parsed);
+  const config = await loadCliConfig({
+    configPath: stringFlag(parsed, "config"),
+    profile: stringFlag(parsed, "profile"),
+  });
+  const { store } = openStores(parsed, config.store.dir);
   const showRaw = parsed.values.get("show");
   const showTimeline = showRaw !== undefined && showRaw !== false;
   const showKey = typeof showRaw === "string" ? showRaw : undefined;
@@ -2070,6 +2122,10 @@ async function runCli(
         throw new Error(`Unexpected argument: ${extra[0]}`);
       }
       return await webhooksCommand(subcommand, parsed, io);
+    }
+    if (command === "config") {
+      format = outputFormatFlag(parsed);
+      return await configCommand(parsed, io, format);
     }
     if (parsed.positionals.length > 0) {
       throw new CliUsageError(`Unexpected argument: ${parsed.positionals[0]}`, {
