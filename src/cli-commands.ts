@@ -196,6 +196,25 @@ export const CLI_COMMANDS: readonly CliCommand[] = [
     ],
   },
   {
+    name: "export",
+    summary: "Write transfers created in a time range as NDJSON or CSV",
+    flags: [
+      ...CONFIG,
+      ...STORE,
+      optional("from", "time", "Created at or after (ISO 8601 or epoch ms)"),
+      optional("to", "time", "Created at or before (ISO 8601 or epoch ms)"),
+      flag("format", "Row format (schema in docs/schemas)", {
+        value: "format",
+        choices: ["ndjson", "csv"],
+        default: "ndjson",
+      }),
+      optional("out", "path", "Write to a file instead of stdout"),
+    ],
+    examples: [
+      "parabola export --from 2026-01-01T00:00:00Z --to 2026-01-31T23:59:59Z --format csv --out settlements.csv",
+    ],
+  },
+  {
     name: "config show",
     summary: "Inspect resolved CLI configuration",
     flags: [...CONFIG, flag("json", "Print machine-readable JSON")],

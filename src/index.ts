@@ -79,7 +79,11 @@ export {
   type RetryOption,
   type RetryPolicy,
 } from "./utils/retry.js";
-export { arcTestnetChain, arcMainnetChain } from "./chains/arc.js";
+export {
+  arcTestnetChain,
+  arcMainnetChain,
+  isNonceUsedOnArc,
+} from "./chains/arc.js";
 export {
   ArcFeeCeilingExceededError,
   DEFAULT_PRIORITY_FEE_PER_GAS,
@@ -106,7 +110,10 @@ export type {
   Eip5792WalletRequest,
   SendAtomicBatchParams,
 } from "./chains/arc-batch.js";
-export { checkStellarRecipientReady } from "./chains/stellar.js";
+export {
+  checkStellarRecipientReady,
+  isNonceUsedOnStellar,
+} from "./chains/stellar.js";
 export { stellarSignerFromKit } from "./kit-signer.js";
 export type { StellarWalletsKitLike } from "./kit-signer.js";
 export {
@@ -176,6 +183,7 @@ export {
   PARABOLA_ERROR_CODES,
   errorCode,
   isRetryable,
+  AlreadyMintedError,
 } from "./errors.js";
 export type {
   ParabolaErrorMetadata,

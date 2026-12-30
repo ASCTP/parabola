@@ -234,6 +234,11 @@ export interface CompleteMintOptions {
   retry?: RetryOption;
   /** Stops the completion between steps. See TransferOptionsBase.signal. */
   signal?: AbortSignal;
+  /**
+   * When true, completeMint() returns a successful result instead of throwing
+   * AlreadyMintedError if the destination chain has already consumed the message nonce.
+   */
+  treatAlreadyMintedAsSuccess?: boolean;
 }
 
 /**
@@ -261,12 +266,19 @@ interface CompleteMintParamsBase {
   stellarRpcUrl?: RpcUrlInput;
   /** Overrides the Arc RPC URL (or list / comma-separated list of URLs). No effect on Stellar. */
   arcRpcUrl?: RpcUrlInput;
+  /**
+   * When true, completeMint() returns a successful result instead of throwing
+   * AlreadyMintedError if the destination chain has already consumed the message nonce.
+   */
+  treatAlreadyMintedAsSuccess?: boolean;
 }
 
 export interface CompleteMintResult {
   mintTxHash: string;
   attestationHash: string;
   costs?: TransferCosts;
+  /** True when the preflight check found the message nonce already consumed on-chain. */
+  alreadyMinted?: boolean;
 }
 
 export interface ResolveBurnParams {

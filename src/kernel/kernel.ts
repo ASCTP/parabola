@@ -12,6 +12,7 @@ import {
   FINALITY_THRESHOLD_STANDARD,
 } from "../constants.js";
 import {
+  AlreadyMintedError,
   AttestationNotReadyError,
   SubmissionTimeoutError,
   TransferAbortedError,
@@ -49,7 +50,9 @@ import { retryContext } from "../utils/retry.js";
 import { decodeCctpMessage } from "../utils/message.js";
 import { throwIfAborted } from "../utils/abort.js";
 import type {
+  ChainAdapter,
   DefaultSettlementKernel,
+  MintStatus,
   SettlementDependencies,
   TransferProgress,
   TransferProgressHandler,
@@ -59,6 +62,29 @@ import { simulateTransferWithDeps } from "./simulate.js";
 import { transition, type TransferPhase } from "./state.js";
 
 const FAST_ESTIMATED_DURATION_SECONDS = 15;
+
+async function checkAlreadyMinted(
+  adapter: ChainAdapter | undefined,
+  message: string,
+  network: Network,
+  rpcUrl?: RpcUrlInput,
+): Promise<MintStatus | undefined> {
+  if (!adapter?.checkMintStatus) {
+    return undefined;
+  }
+  let decoded: { sourceDomain: number; nonce: `0x${string}` };
+  try {
+    decoded = decodeCctpMessage(message);
+  } catch {
+    return undefined;
+  }
+  return adapter.checkMintStatus({
+    sourceDomain: decoded.sourceDomain,
+    nonce: decoded.nonce,
+    network,
+    rpcUrl,
+  });
+}
 
 function progressReporter(handler?: TransferProgressHandler) {
   return async (progress: TransferProgress): Promise<void> => {
@@ -406,6 +432,20 @@ export function createSettlementKernel(
             const message = attestation.message as `0x${string}`;
             const signature = attestation.attestation as `0x${string}`;
             throwIfAborted(signal, phase, burnTxHash);
+            const mintStatus = await checkAlreadyMinted(
+              destinationAdapter,
+              attestation.message,
+              network,
+              params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+            );
+            if (mintStatus?.minted) {
+              throw new AlreadyMintedError(
+                `Burn ${burnTxHash} has already been minted on ${params.to}`,
+                burnTxHash,
+                mintStatus.mintTxHash,
+                attestationHash,
+              );
+            }
             phase = transition(phase, { type: "MINT_STARTED" });
             await report({
               phase,
@@ -495,6 +535,7 @@ export function createSettlementKernel(
         } catch (err) {
           if (
             err instanceof TransferProgressError ||
+            err instanceof AlreadyMintedError ||
             err instanceof TransferAbortedError
           ) {
             throw err;
@@ -605,6 +646,38 @@ export function createSettlementKernel(
           ...withCosts(costs),
         });
 
+        const mintStatus = await checkAlreadyMinted(
+          deps.chains[params.to],
+          attestation.message,
+          network,
+          params.to === "arc" ? arcRpcUrl : stellarRpcUrl,
+        );
+        if (mintStatus?.minted) {
+          if (options.treatAlreadyMintedAsSuccess) {
+            phase = transition(phase, { type: "MINT_STARTED" });
+            phase = transition(phase, { type: "MINT_CONFIRMED" });
+            await report({
+              phase,
+              burnTxHash: params.burnTxHash,
+              attestationHash: attestation.attestation,
+              mintTxHash: mintStatus.mintTxHash,
+              ...withCosts(costs),
+            });
+            return {
+              mintTxHash: mintStatus.mintTxHash ?? "",
+              attestationHash: attestation.attestation,
+              alreadyMinted: true,
+              ...withCosts(costs),
+            };
+          }
+          throw new AlreadyMintedError(
+            `Burn ${params.burnTxHash} has already been minted on ${params.to}`,
+            params.burnTxHash,
+            mintStatus.mintTxHash,
+            attestation.attestation,
+          );
+        }
+
         if (params.to === "stellar") {
           const { forwardRecipient } = decodeCctpMessage(attestation.message);
           if (!forwardRecipient) {
@@ -712,6 +785,7 @@ export function createSettlementKernel(
         ownedRootSpan?.recordError(err);
         if (
           err instanceof TransferProgressError ||
+          err instanceof AlreadyMintedError ||
           err instanceof TransferAbortedError
         ) {
           throw err;

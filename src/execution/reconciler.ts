@@ -29,6 +29,8 @@ export interface TransferEvidence {
   burnTxHash?: string;
   attestationHash?: string;
   mintTxHash?: string;
+  /** Set when on-chain nonce state confirms the mint completed even if the mint tx hash is unknown. */
+  alreadyMinted?: boolean;
 }
 
 export interface ReconcileTransferOptions {
@@ -87,13 +89,22 @@ function normalizeEvidence(
     "mintTxHash",
     evidence.mintTxHash,
   );
-  if (burnTxHash === undefined && mintTxHash === undefined) {
+  if (
+    burnTxHash === undefined &&
+    mintTxHash === undefined &&
+    evidence.alreadyMinted !== true
+  ) {
     throw new TransferEvidenceError(
       idempotencyKey,
       "a burn or mint transaction hash is required",
     );
   }
-  return { burnTxHash, attestationHash, mintTxHash };
+  return {
+    burnTxHash,
+    attestationHash,
+    mintTxHash,
+    alreadyMinted: evidence.alreadyMinted,
+  };
 }
 
 function assertMatches(
@@ -110,7 +121,7 @@ function assertMatches(
   }
 }
 
-function reconcileRecord(
+export function reconcileRecord(
   record: TransferRecord,
   evidence: TransferEvidence,
   source: TransferTimelineSource,
@@ -141,7 +152,7 @@ function reconcileRecord(
     evidence.mintTxHash,
   );
 
-  if (evidence.mintTxHash !== undefined) {
+  if (evidence.mintTxHash !== undefined || evidence.alreadyMinted === true) {
     if (record.burnTxHash === undefined && evidence.burnTxHash === undefined) {
       throw new TransferEvidenceError(
         record.idempotencyKey,
@@ -162,7 +173,10 @@ function reconcileRecord(
       record.attestationHash = evidence.attestationHash;
       changed = true;
     }
-    if (record.mintTxHash !== evidence.mintTxHash) {
+    if (
+      evidence.mintTxHash !== undefined &&
+      record.mintTxHash !== evidence.mintTxHash
+    ) {
       record.mintTxHash = evidence.mintTxHash;
       changed = true;
     }
