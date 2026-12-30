@@ -48,6 +48,7 @@ import {
 import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
+  optionalString,
   readJson,
   requiredString,
   requireObject,
@@ -128,8 +129,26 @@ import {
 } from "./openapi.js";
 import { createSettlementRuntime, type SettlementRuntime } from "./runtime.js";
 import { migrateWebhookDelivery } from "./webhooks/attempt-history.js";
-import { WebhookDeliveryNotFoundError } from "./webhooks/errors.js";
-import type { TransferWebhookEvent } from "./webhooks/contracts.js";
+import { WebhookDispatcher } from "./webhooks/dispatcher.js";
+import { WebhookEndpointManager } from "./webhooks/endpoint-manager.js";
+import {
+  WebhookDeliveryNotFoundError,
+  WebhookConfigurationError,
+  WebhookDeliveryStateError,
+  WebhookEndpointConflictError,
+  WebhookEndpointNotFoundError,
+} from "./webhooks/errors.js";
+import type {
+  TransferWebhookEvent,
+  WebhookEndpoint,
+  WebhookEndpointStore,
+  WebhookFetch,
+} from "./webhooks/contracts.js";
+import { generateWebhookSecret } from "./webhooks/secrets.js";
+import {
+  maskWebhookEndpoint,
+  sendWebhookTestEvent,
+} from "./webhooks/test-event.js";
 import {
   TransferEventHub,
   type ApiEventsOptions,
@@ -163,20 +182,6 @@ export type ApiRuntime = Pick<
 > &
   Partial<Pick<SettlementRuntime, "simulateTransfer">>;
 
-export type ApiScope =
-  | "*"
-  | "transfers:read"
-  | "transfers:write"
-  | "indexer:write"
-  | "webhooks:read"
-  | "webhooks:write";
-
-export interface ApiTokenConfig {
-  token: string;
-  scopes: readonly ApiScope[];
-  subject?: string;
-}
-
 export interface AuditEntry {
   timestamp: number;
   action: string;
@@ -201,6 +206,14 @@ export interface ApiServerOptions {
   inboxStore?: EventInboxStore;
   onInboxEvent?: (event: InboxWebhookEvent) => void | Promise<void>;
   webhookDeliveryStore?: WebhookDeliveryStore;
+  /** Stores the endpoints managed through `/webhooks/endpoints`. */
+  webhookEndpointStore?: WebhookEndpointStore;
+  /** HTTP client used by endpoint test deliveries. Defaults to the global fetch. */
+  webhookHttp?: WebhookFetch;
+  /** Accepts credentials and private or loopback hosts in endpoint URLs. For tests and local development only. */
+  allowUnsafeWebhookUrls?: boolean;
+  /** Receives an entry for each endpoint management action. */
+  onAudit?: (entry: AuditEntry) => void | Promise<void>;
   runtime?: ApiRuntime;
   host?: string;
   port?: number;
@@ -352,6 +365,7 @@ function statusFor(error: unknown): number {
   if (
     error instanceof TransferNotFoundError ||
     error instanceof WebhookDeliveryNotFoundError ||
+    error instanceof WebhookEndpointNotFoundError ||
     error instanceof InboxEventNotFoundError ||
     error instanceof ApiKeyNotFoundError
   ) {
@@ -374,6 +388,7 @@ function statusFor(error: unknown): number {
     error instanceof InvalidLedgerRangeError ||
     error instanceof InvalidInboxEventError ||
     error instanceof InboxEventMismatchError ||
+    error instanceof WebhookConfigurationError ||
     error instanceof RangeError
   ) {
     return 400;
@@ -782,6 +797,100 @@ export const API_HANDLERS: Readonly<Record<ApiOperationId, ApiRouteHandler>> = {
   },
 };
 
+function requireWebhookManager(
+  options: ApiServerOptions,
+): WebhookEndpointManager {
+  if (!options.webhookEndpointStore) {
+    throw new HttpRequestError(501, "Webhook endpoint store is not configured");
+  }
+  return new WebhookEndpointManager(options.webhookEndpointStore);
+}
+
+function requireWebhookDispatcher(
+  options: ApiServerOptions,
+): WebhookDispatcher {
+  if (!options.webhookDeliveryStore) {
+    throw new HttpRequestError(501, "Webhook delivery store is not configured");
+  }
+  return new WebhookDispatcher({
+    store: options.webhookDeliveryStore,
+    ...(options.webhookEndpointStore
+      ? { endpointStore: options.webhookEndpointStore }
+      : { endpoints: [] }),
+  });
+}
+
+function optionalBoolean(
+  body: Record<string, unknown>,
+  name: string,
+): boolean | undefined {
+  const value = body[name];
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (typeof value !== "boolean") {
+    throw new HttpRequestError(400, `${name} must be a boolean`);
+  }
+  return value;
+}
+
+function optionalEvents(
+  body: Record<string, unknown>,
+): readonly string[] | undefined {
+  const value = body.events;
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if (
+    !Array.isArray(value) ||
+    !value.every((item) => typeof item === "string")
+  ) {
+    throw new HttpRequestError(400, "events must be an array of strings");
+  }
+  return value as string[];
+}
+
+async function readOptionalJsonObject(
+  request: IncomingMessage,
+  maxBodyBytes: number,
+): Promise<Record<string, unknown>> {
+  const contentLength = request.headers["content-length"];
+  const hasBody =
+    contentLength !== undefined
+      ? Number(contentLength) > 0
+      : request.headers["transfer-encoding"] !== undefined;
+  if (!hasBody) {
+    return {};
+  }
+  return requireObject(await readJson(request, maxBodyBytes));
+}
+
+function emitAudit(
+  options: ApiServerOptions,
+  actor: string,
+  request: IncomingMessage,
+  route: string,
+  action: string,
+  resource: string,
+  resourceId: string,
+  details?: Record<string, unknown>,
+): void {
+  if (!options.onAudit) {
+    return;
+  }
+  const entry: AuditEntry = {
+    timestamp: Date.now(),
+    action,
+    resource,
+    resourceId,
+    actor,
+    method: request.method ?? "GET",
+    route,
+    ...(details !== undefined ? { details } : {}),
+  };
+  Promise.resolve(options.onAudit(entry)).catch(() => undefined);
+}
+
 async function handle(
   request: IncomingMessage,
   response: ServerResponse,
@@ -879,7 +988,8 @@ async function handle(
     methodNotAllowed(response);
     return;
   }
-  if ((await authorizeAndLimit(base)) === undefined) {
+  const principal = await authorizeAndLimit(base);
+  if (principal === undefined) {
     return;
   }
   assertDecodablePath(rawPath);
@@ -935,14 +1045,12 @@ async function handle(
 
   if (path === "/webhooks/endpoints") {
     if (request.method === "GET") {
-      requireScope(principal, "webhooks:read");
       const manager = requireWebhookManager(options);
       const endpoints = (await manager.list()).map(maskWebhookEndpoint);
       sendJson(response, 200, { endpoints });
       return;
     }
     if (request.method === "POST") {
-      requireScope(principal, "webhooks:write");
       const manager = requireWebhookManager(options);
       const body = requireObject(
         await readJson(request, options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES),
@@ -987,7 +1095,6 @@ async function handle(
   if (webhookEndpointMatch) {
     const id = decodeURIComponent(webhookEndpointMatch[1] as string);
     if (request.method === "GET") {
-      requireScope(principal, "webhooks:read");
       const manager = requireWebhookManager(options);
       const endpoint = await manager.get(id);
       if (!endpoint) {
@@ -997,7 +1104,6 @@ async function handle(
       return;
     }
     if (request.method === "PATCH") {
-      requireScope(principal, "webhooks:write");
       const manager = requireWebhookManager(options);
       const existing = await manager.get(id);
       if (!existing) {
@@ -1039,7 +1145,6 @@ async function handle(
       return;
     }
     if (request.method === "DELETE") {
-      requireScope(principal, "webhooks:write");
       const manager = requireWebhookManager(options);
       await manager.remove(id);
       emitAudit(
@@ -1065,7 +1170,6 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
-    requireScope(principal, "webhooks:write");
     const id = decodeURIComponent(webhookToggleMatch[1] as string);
     const enabled = webhookToggleMatch[2] === "enable";
     const manager = requireWebhookManager(options);
@@ -1100,7 +1204,6 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
-    requireScope(principal, "webhooks:write");
     const id = decodeURIComponent(webhookRotateMatch[1] as string);
     const manager = requireWebhookManager(options);
     const existing = await manager.get(id);
@@ -1142,7 +1245,6 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
-    requireScope(principal, "webhooks:write");
     const id = decodeURIComponent(webhookTestMatch[1] as string);
     const manager = requireWebhookManager(options);
     const existing = await manager.get(id);
@@ -1181,7 +1283,6 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
-    requireScope(principal, "webhooks:write");
     const id = decodeURIComponent(webhookEndpointRedeliverMatch[1] as string);
     const manager = requireWebhookManager(options);
     const existing = await manager.get(id);
@@ -1215,7 +1316,6 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
-    requireScope(principal, "webhooks:read");
     const dispatcher = requireWebhookDispatcher(options);
     const endpointId = url.searchParams.get("endpointId") ?? undefined;
     const rawLimit = url.searchParams.get("limit");
@@ -1249,7 +1349,6 @@ async function handle(
       methodNotAllowed(response);
       return;
     }
-    requireScope(principal, "webhooks:write");
     const id = decodeURIComponent(webhookDeliveryRedeliverMatch[1] as string);
     const dispatcher = requireWebhookDispatcher(options);
     const delivery = await dispatcher.redeliver(id);
@@ -1270,7 +1369,7 @@ async function handle(
   sendJson(response, 404, { error: "Not found" });
 }
 
-export { buildOpenApiDocument, type OpenApiDocument };
+export { buildApiOpenApiDocument as buildOpenApiDocument } from "./api-explorer.js";
 
 export {
   RateLimiter,

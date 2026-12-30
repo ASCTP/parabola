@@ -9,6 +9,12 @@ import {
   type AuditEntry,
 } from "../../src/api.js";
 import { main, type CliIo } from "../../src/cli.js";
+import {
+  createApiKey,
+  MemoryApiKeyStore,
+  PARABOLA_OPERATE_SCOPE,
+  PARABOLA_READ_SCOPE,
+} from "../../src/api-keys.js";
 import { MemoryTransferStore } from "../../src/execution/memory-store.js";
 import { MemoryIndexerCursorStore } from "../../src/indexer/cursor.js";
 import { MemoryLogger } from "../../src/observability.js";
@@ -315,17 +321,22 @@ describe("Webhook HTTP API", () => {
     expect(serializedLogs).not.toContain(rotatedSecret);
   });
 
-  it("rejects unsafe destination URLs and enforces token scopes", async () => {
+  it("rejects unsafe destination URLs and enforces key scopes", async () => {
+    const apiKeys = new MemoryApiKeyStore();
+    const reader = await createApiKey(apiKeys, {
+      owner: "reader",
+      scopes: [PARABOLA_READ_SCOPE],
+    });
+    const writer = await createApiKey(apiKeys, {
+      owner: "writer",
+      scopes: [PARABOLA_OPERATE_SCOPE],
+    });
     const api = createApiServer({
       store: new MemoryTransferStore(),
       cursorStore: new MemoryIndexerCursorStore(),
       webhookEndpointStore: new MemoryWebhookEndpointStore(),
       webhookDeliveryStore: new MemoryWebhookDeliveryStore(),
-      tokens: [
-        { token: "read-only", scopes: ["webhooks:read"], subject: "reader" },
-        { token: "writer", scopes: ["webhooks:write"], subject: "writer" },
-        { token: "transfers", scopes: ["transfers:read"], subject: "ops" },
-      ],
+      apiKeys,
       host: "127.0.0.1",
       port: 0,
     });
@@ -336,19 +347,18 @@ describe("Webhook HTTP API", () => {
     const unauth = await requestJson(`${address.url}/webhooks/endpoints`);
     expect(unauth.status).toBe(401);
 
-    // Wrong scope -> 403
-    const forbiddenRead = await requestJson(
-      `${address.url}/webhooks/endpoints`,
-      { headers: { authorization: "Bearer transfers" } },
-    );
-    expect(forbiddenRead.status).toBe(403);
+    // Read-only key may list endpoints but not write them -> 403
+    const reads = await requestJson(`${address.url}/webhooks/endpoints`, {
+      headers: { authorization: `Bearer ${reader.key}` },
+    });
+    expect(reads.status).toBe(200);
 
     const forbiddenWrite = await requestJson(
       `${address.url}/webhooks/endpoints`,
       {
         method: "POST",
         headers: {
-          authorization: "Bearer read-only",
+          authorization: `Bearer ${reader.key}`,
           "content-type": "application/json",
         },
         body: JSON.stringify({ id: "a", url: "https://example.com/a" }),
@@ -367,7 +377,7 @@ describe("Webhook HTTP API", () => {
       const res = await requestJson(`${address.url}/webhooks/endpoints`, {
         method: "POST",
         headers: {
-          authorization: "Bearer writer",
+          authorization: `Bearer ${writer.key}`,
           "content-type": "application/json",
         },
         body: JSON.stringify({ id: "unsafe", url: unsafeUrl }),

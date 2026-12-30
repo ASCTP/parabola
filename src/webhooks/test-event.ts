@@ -6,7 +6,7 @@ import type {
 } from "./contracts.js";
 import {
   assertWebhookEndpoint,
-  type WebhookEndpointValidationOptions,
+  type AssertWebhookEndpointOptions,
 } from "./endpoint-validation.js";
 import { signWebhookPayload } from "./signature.js";
 
@@ -44,7 +44,7 @@ export interface WebhookTestOptions {
   timeoutMs?: number;
   now?: () => number;
   userAgent?: string;
-  validation?: WebhookEndpointValidationOptions;
+  validation?: AssertWebhookEndpointOptions;
 }
 
 export interface WebhookTestResult {
