@@ -4,10 +4,14 @@ const approveUsdcOnArc = vi.fn();
 const burnUsdcOnArc = vi.fn();
 const burnUsdcOnArcWithStellarForward = vi.fn();
 const receiveMessageOnArc = vi.fn();
+const getArcUsdcBalance = vi.fn();
+const getArcUsdcAllowance = vi.fn();
 const approveUsdcOnStellar = vi.fn();
 const burnUsdcOnStellar = vi.fn();
 const mintAndForwardOnStellar = vi.fn();
 const checkStellarRecipientReady = vi.fn();
+const getStellarUsdcBalance = vi.fn();
+const getStellarUsdcAllowance = vi.fn();
 const fetchFastTransferFeeBps = vi.fn();
 const pollForAttestation = vi.fn();
 const getAttestation = vi.fn();
@@ -18,6 +22,8 @@ vi.mock("../src/chains/arc.js", () => ({
   burnUsdcOnArcWithStellarForward: (...args: unknown[]) =>
     burnUsdcOnArcWithStellarForward(...args),
   receiveMessageOnArc: (...args: unknown[]) => receiveMessageOnArc(...args),
+  getArcUsdcBalance: (...args: unknown[]) => getArcUsdcBalance(...args),
+  getArcUsdcAllowance: (...args: unknown[]) => getArcUsdcAllowance(...args),
 }));
 
 vi.mock("../src/chains/stellar.js", () => ({
@@ -27,6 +33,9 @@ vi.mock("../src/chains/stellar.js", () => ({
     mintAndForwardOnStellar(...args),
   checkStellarRecipientReady: (...args: unknown[]) =>
     checkStellarRecipientReady(...args),
+  getStellarUsdcBalance: (...args: unknown[]) => getStellarUsdcBalance(...args),
+  getStellarUsdcAllowance: (...args: unknown[]) =>
+    getStellarUsdcAllowance(...args),
 }));
 
 vi.mock("../src/iris/poll.js", () => ({
@@ -36,7 +45,7 @@ vi.mock("../src/iris/poll.js", () => ({
   getAttestation: (...args: unknown[]) => getAttestation(...args),
 }));
 
-const { transfer, completeMint, resolveBurn } = await import(
+const { transfer, completeMint, resolveBurn, simulateTransfer } = await import(
   "../src/transfer.js"
 );
 const { TransferError, SubmissionTimeoutError, AttestationNotReadyError } =
@@ -98,6 +107,11 @@ beforeEach(() => {
   });
   receiveMessageOnArc.mockResolvedValue("0xminthash");
   mintAndForwardOnStellar.mockResolvedValue("stellarminthash");
+  getArcUsdcBalance.mockResolvedValue(100_000_000n);
+  getArcUsdcAllowance.mockResolvedValue(50_000_000n);
+  getStellarUsdcBalance.mockResolvedValue(1_000_000_000n);
+  getStellarUsdcAllowance.mockResolvedValue(500_000_000n);
+  fetchFastTransferFeeBps.mockResolvedValue(1);
 });
 
 describe("transfer (Arc -> Stellar)", () => {
@@ -756,5 +770,90 @@ describe("transfer fast/standard fee handling", () => {
 
     expect(result.transferMode).toBe("fast");
     expect(result.fee).toBe("0.1");
+  });
+});
+
+describe("simulateTransfer SDK entry point", () => {
+  it("runs pre-flight checks through default providers without calling any write path", async () => {
+    const writeContract = vi.fn();
+    const signTransaction = vi.fn();
+
+    const report = await simulateTransfer({
+      from: "arc",
+      to: "stellar",
+      amount: "10",
+      recipient: "GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI",
+      speed: "fast",
+      network: "testnet",
+      signer: {
+        walletClient: {
+          account: { address: "0x1111111111111111111111111111111111111111" },
+          writeContract,
+        },
+      } as any,
+      options: {
+        destinationSigner: {
+          publicKey: FORWARD_RECIPIENT,
+          signTransaction,
+        },
+      },
+    });
+
+    expect(report.ok).toBe(true);
+    expect(report.transferMode).toBe("fast");
+    expect(report.approvalNeeded).toBe(false);
+    expect(report.singleCallCompletion).toBe(true);
+    expect(getArcUsdcBalance).toHaveBeenCalledWith(
+      "0x1111111111111111111111111111111111111111",
+      "testnet",
+      undefined,
+    );
+    expect(getArcUsdcAllowance).toHaveBeenCalledWith(
+      "0x1111111111111111111111111111111111111111",
+      "testnet",
+      undefined,
+    );
+    expect(checkStellarRecipientReady).toHaveBeenCalledWith(
+      "GBZXN7PIRZGNMHGA7MUUUF4GWPY5AYPV6LY4UV2GL6VJGIQRXFDNMADI",
+      "testnet",
+      undefined,
+    );
+    expect(approveUsdcOnArc).not.toHaveBeenCalled();
+    expect(burnUsdcOnArcWithStellarForward).not.toHaveBeenCalled();
+    expect(mintAndForwardOnStellar).not.toHaveBeenCalled();
+    expect(writeContract).not.toHaveBeenCalled();
+    expect(signTransaction).not.toHaveBeenCalled();
+  });
+
+  it("queries Stellar read-only balance and allowance through default providers", async () => {
+    const signTransaction = vi.fn();
+
+    const report = await simulateTransfer({
+      from: "stellar",
+      to: "arc",
+      amount: "10",
+      recipient: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+      speed: "standard",
+      network: "testnet",
+      signer: {
+        publicKey: FORWARD_RECIPIENT,
+        signTransaction,
+      },
+    });
+
+    expect(report.ok).toBe(true);
+    expect(getStellarUsdcBalance).toHaveBeenCalledWith(
+      FORWARD_RECIPIENT,
+      "testnet",
+      undefined,
+    );
+    expect(getStellarUsdcAllowance).toHaveBeenCalledWith(
+      FORWARD_RECIPIENT,
+      "testnet",
+      undefined,
+    );
+    expect(approveUsdcOnStellar).not.toHaveBeenCalled();
+    expect(burnUsdcOnStellar).not.toHaveBeenCalled();
+    expect(signTransaction).not.toHaveBeenCalled();
   });
 });

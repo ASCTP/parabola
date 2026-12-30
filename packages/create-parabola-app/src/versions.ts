@@ -1,0 +1,11 @@
+export const PARABOLA_VERSION = "^0.5.0";
+export const VIEM_VERSION = "2.55.2";
+export const STELLAR_SDK_VERSION = "^17.4.0";
+export const FREIGHTER_VERSION = "^6.0.1";
+export const NEXT_VERSION = "^15.1.0";
+export const REACT_VERSION = "^18.3.0";
+export const TYPESCRIPT_VERSION = "^5.6.0";
+export const TSX_VERSION = "^4.19.0";
+export const NODE_TYPES_VERSION = "^26.1.1";
+export const PG_VERSION = "^8.13.0";
+export const PG_TYPES_VERSION = "^8.11.10";
