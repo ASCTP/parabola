@@ -20,6 +20,7 @@ import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
+  StaleLeaseError,
   TransferConflictError,
   TransferLeaseLostError,
   TransferNotFoundError,
@@ -60,6 +61,7 @@ import {
   type ReadinessCheck,
   type ReadinessProbeRunner,
 } from "./probes.js";
+import { RateLimiter, type RateLimitOptions } from "./rate-limit.js";
 import {
   deserializeInboxEvent,
   serializeInboxEvent,
@@ -104,6 +106,7 @@ export interface StoreServerOptions {
   token?: string;
   auth?: AuthOptions;
   maxBodyBytes?: number;
+  rateLimit?: RateLimitOptions;
   /** Request, header, timeout and connection limits applied before routing. */
   limits?: HttpServerLimits;
   eventKeepaliveMs?: number;
@@ -150,6 +153,7 @@ interface StoreHandlerContext {
   params: Record<string, string>;
   maxBodyBytes: number;
   broadcaster?: StoreEventBroadcaster;
+  rateLimiter?: RateLimiter;
 }
 
 type StoreRouteHandler = (context: StoreHandlerContext) => Promise<void>;
@@ -169,6 +173,25 @@ async function authorizeStoreRequest(
     return false;
   }
   return true;
+}
+
+/** Charges the caller's rate limit only after the request is authorized. */
+async function authorizeAndLimitStore(
+  context: Pick<
+    StoreHandlerContext,
+    "request" | "response" | "authGuard" | "options" | "rateLimiter"
+  >,
+): Promise<boolean> {
+  if (!(await authorizeStoreRequest(context))) {
+    return false;
+  }
+  return (
+    context.rateLimiter?.checkRequest(
+      context.request,
+      context.response,
+      context.options.metrics,
+    ) ?? true
+  );
 }
 
 function requireInboxStore(options: StoreServerOptions): EventInboxStore {
@@ -485,6 +508,7 @@ export const STORE_HANDLERS: Readonly<
     params,
     maxBodyBytes,
     broadcaster,
+    url,
   }) {
     const idempotencyKey = params.idempotencyKey as string;
     const record = parseValidatedTransferRecord(
@@ -496,13 +520,42 @@ export const STORE_HANDLERS: Readonly<
         "idempotencyKey must match the request path",
       );
     }
+    const rawToken = url.searchParams.get("fencingToken");
+    let fencingToken: number | undefined;
+    if (rawToken !== null) {
+      const parsed = Number(rawToken);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new HttpRequestError(
+          400,
+          "fencingToken must be a non-negative integer",
+        );
+      }
+      fencingToken = parsed;
+    }
     const previous =
       broadcaster &&
       !broadcaster.hasNativeSubscribe &&
       broadcaster.activeCount() > 0
         ? await options.transferStore.get(idempotencyKey)
         : undefined;
-    await options.transferStore.put(record);
+    try {
+      await options.transferStore.put(
+        record,
+        fencingToken !== undefined ? { fencingToken } : undefined,
+      );
+    } catch (err) {
+      if (err instanceof StaleLeaseError) {
+        sendJson(response, 409, {
+          error: err.message,
+          code: "STALE_LEASE",
+          idempotencyKey: err.idempotencyKey,
+          providedToken: err.providedToken,
+          currentToken: err.currentToken,
+        });
+        return;
+      }
+      throw err;
+    }
     broadcaster?.notifyFallback({
       record,
       previousPhase: previous?.phase,
@@ -595,12 +648,20 @@ export const STORE_HANDLERS: Readonly<
     const report = await readiness.run();
     sendJson(response, report.status === "ok" ? 200 : 503, report);
   },
-  async getStoreMetrics({ request, response, options, authGuard }) {
+  async getStoreMetrics({
+    request,
+    response,
+    options,
+    authGuard,
+    rateLimiter,
+  }) {
     if (options.metricsPublic !== true) {
-      const authorized = await authorizeStoreRequest({
+      const authorized = await authorizeAndLimitStore({
         request,
         response,
         authGuard,
+        options,
+        rateLimiter,
       });
       if (!authorized) {
         return;
@@ -702,6 +763,7 @@ async function handle(
   broadcaster: StoreEventBroadcaster,
   readiness: ReadinessProbeRunner,
   authGuard: BearerAuthGuard | undefined,
+  rateLimiter: RateLimiter | undefined,
   limits: Required<HttpServerLimits>,
 ): Promise<void> {
   if (!enforceRequestGuards(request, response, limits)) {
@@ -720,10 +782,11 @@ async function handle(
     url,
     maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
     broadcaster,
+    rateLimiter,
   };
 
   if (matched.status === "matched") {
-    if (matched.route.authenticated && !(await authorizeStoreRequest(base))) {
+    if (matched.route.authenticated && !(await authorizeAndLimitStore(base))) {
       return;
     }
     assertDecodablePath(rawPath);
@@ -734,7 +797,7 @@ async function handle(
     return;
   }
   if (matched.status === "method_not_allowed") {
-    if (matched.authenticated && !(await authorizeStoreRequest(base))) {
+    if (matched.authenticated && !(await authorizeAndLimitStore(base))) {
       return;
     }
     assertDecodablePath(rawPath);
@@ -745,7 +808,7 @@ async function handle(
     methodNotAllowed(response);
     return;
   }
-  if (!(await authorizeStoreRequest(base))) {
+  if (!(await authorizeAndLimitStore(base))) {
     return;
   }
   assertDecodablePath(rawPath);
@@ -755,6 +818,9 @@ async function handle(
 export { STORE_ROUTES };
 
 export function createStoreServer(options: StoreServerOptions): StoreServer {
+  const rateLimiter = options.rateLimit
+    ? new RateLimiter(options.rateLimit)
+    : undefined;
   const authGuard =
     options.token !== undefined
       ? new BearerAuthGuard(options.token, options.auth, options.logger)
@@ -851,6 +917,7 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
         broadcaster,
         readiness,
         authGuard,
+        rateLimiter,
         limits,
       ).then(observe, (error) => {
         reportUnexpectedError(options.errorReporter, error, {

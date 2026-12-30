@@ -6,9 +6,11 @@ import type {
   TransferDurationQuery,
   TransferLease,
   TransferListQuery,
+  TransferPutOptions,
   TransferRecord,
   TransferStore,
 } from "./contracts.js";
+import { StaleLeaseError } from "./errors.js";
 import {
   queryTransferRecords,
   type TransferPage,
@@ -28,6 +30,7 @@ function clone(record: TransferRecord): TransferRecord {
 export class MemoryTransferStore implements TransferStore {
   private readonly records = new Map<string, TransferRecord>();
   private readonly leases = new Map<string, TransferLease>();
+  private readonly fencingTokens = new Map<string, number>();
   private readonly listeners = new Set<TransferChangeListener>();
 
   subscribe(listener: TransferChangeListener): TransferChangeUnsubscribe {
@@ -58,9 +61,13 @@ export class MemoryTransferStore implements TransferStore {
     }
   }
 
-  async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
+  private read(idempotencyKey: string): TransferRecord | undefined {
     const record = this.records.get(idempotencyKey);
     return record ? clone(record) : undefined;
+  }
+
+  async get(idempotencyKey: string): Promise<TransferRecord | undefined> {
+    return this.read(idempotencyKey);
   }
 
   async list(query: TransferListQuery = {}): Promise<TransferRecord[]> {
@@ -95,7 +102,21 @@ export class MemoryTransferStore implements TransferStore {
     return true;
   }
 
-  async put(record: TransferRecord): Promise<void> {
+  async put(
+    record: TransferRecord,
+    options?: TransferPutOptions,
+  ): Promise<void> {
+    const currentToken = this.fencingTokens.get(record.idempotencyKey) ?? 0;
+    if (
+      options?.fencingToken !== undefined &&
+      options.fencingToken < currentToken
+    ) {
+      throw new StaleLeaseError(
+        record.idempotencyKey,
+        options.fencingToken,
+        currentToken,
+      );
+    }
     const previousPhase = this.records.get(record.idempotencyKey)?.phase;
     const stored = clone(record);
     this.records.set(record.idempotencyKey, stored);
@@ -119,11 +140,16 @@ export class MemoryTransferStore implements TransferStore {
     if (lease && lease.expiresAt > now && lease.owner !== owner) {
       return { status: "busy", record };
     }
+    const nextToken = (this.fencingTokens.get(idempotencyKey) ?? 0) + 1;
+    this.fencingTokens.set(idempotencyKey, nextToken);
     this.leases.set(idempotencyKey, {
       owner,
       expiresAt: now + leaseMs,
+      fencingToken: nextToken,
     });
-    return record ? { status: "claimed", record } : { status: "claimed" };
+    return record
+      ? { status: "claimed", fencingToken: nextToken, record }
+      : { status: "claimed", fencingToken: nextToken };
   }
 
   async renew(

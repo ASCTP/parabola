@@ -1,7 +1,13 @@
 import {
+  createDirectoryArchiveSink,
+  importArchivedTransfers,
+  pruneTransfers,
+} from "./execution/prune.js";
+import {
   createApiOpenApiDocument,
   createApiServer,
   createStoreOpenApiDocument,
+  type RateLimitOptions,
 } from "./api.js";
 import {
   CLI_COMMANDS,
@@ -14,6 +20,7 @@ import {
   DEFAULT_STORE_DIR,
   DEFAULT_WEBHOOK_DIR,
 } from "./cli-commands.js";
+import { loadCliConfig, maskResolvedConfig } from "./cli-config.js";
 import {
   COMPLETION_SHELLS,
   type CompletionShell,
@@ -42,6 +49,7 @@ import {
   rejectTransfer,
 } from "./execution/approvals.js";
 import { DEFAULT_GENERATED_TOKEN_BYTES, generateAuthToken } from "./auth.js";
+import { parseRpcUrls } from "./rpc-pool.js";
 import { formatDoctorReport, runDoctor } from "./doctor.js";
 import {
   CLI_EXIT_CODES,
@@ -93,6 +101,7 @@ import type {
 } from "./indexer/status.js";
 import { createSettlementRuntime } from "./runtime.js";
 import { createStoreServer } from "./store-server.js";
+import { loadWatchSnapshot, runWatch } from "./watch.js";
 import type {
   ChainId,
   Network,
@@ -414,7 +423,10 @@ interface StoreHandles {
   inboxStore: EventInboxStore;
 }
 
-function openStores(parsed: ParsedArgs): StoreHandles {
+function openStores(
+  parsed: ParsedArgs,
+  defaultStoreDir: string = DEFAULT_STORE_DIR,
+): StoreHandles {
   const storeUrl = stringFlag(
     parsed,
     "store-url",
@@ -434,7 +446,7 @@ function openStores(parsed: ParsedArgs): StoreHandles {
   }
   return {
     store: new FileTransferStore(
-      stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+      stringFlag(parsed, "store-dir", defaultStoreDir) as string,
     ),
     cursorStore: new FileIndexerCursorStore(
       stringFlag(parsed, "cursor-dir", DEFAULT_CURSOR_DIR) as string,
@@ -445,13 +457,61 @@ function openStores(parsed: ParsedArgs): StoreHandles {
   };
 }
 
+async function configCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  const subcommand = parsed.positionals[0];
+  if (subcommand !== "show" || parsed.positionals.length > 1) {
+    throw new Error(
+      "Usage: parabola config show [--config <path>] [--profile <name>] [--json]",
+    );
+  }
+  assertKnownFlags(parsed, "config show");
+  const resolved = await loadCliConfig({
+    configPath: stringFlag(parsed, "config"),
+    profile: stringFlag(parsed, "profile"),
+  });
+  const masked = maskResolvedConfig(resolved);
+  if (format === "json") {
+    write(io, json(masked));
+    return CLI_EXIT_CODES.OK;
+  }
+  write(io, `network: ${masked.network} (${masked.sources.network})`);
+  write(io, `store.dir: ${masked.store.dir} (${masked.sources["store.dir"]})`);
+  write(
+    io,
+    `store.cursorDir: ${masked.store.cursorDir} (${masked.sources["store.cursorDir"]})`,
+  );
+  write(io, `api.host: ${masked.api.host} (${masked.sources["api.host"]})`);
+  write(io, `api.port: ${masked.api.port} (${masked.sources["api.port"]})`);
+  if (masked.api.token !== undefined) {
+    write(
+      io,
+      `api.token: ${masked.api.token} (${masked.sources["api.token"]})`,
+    );
+  }
+  if (masked.store.token !== undefined) {
+    write(
+      io,
+      `store.token: ${masked.store.token} (${masked.sources["store.token"]})`,
+    );
+  }
+  return CLI_EXIT_CODES.OK;
+}
+
 async function listCommand(
   parsed: ParsedArgs,
   io: CliIo,
   format: CliOutputFormat,
 ): Promise<CliExitCode> {
   assertKnownFlags(parsed, "list");
-  const { store } = openStores(parsed);
+  const config = await loadCliConfig({
+    configPath: stringFlag(parsed, "config"),
+    profile: stringFlag(parsed, "profile"),
+  });
+  const { store } = openStores(parsed, config.store.dir);
   const showRaw = parsed.values.get("show");
   const showTimeline = showRaw !== undefined && showRaw !== false;
   const showKey = typeof showRaw === "string" ? showRaw : undefined;
@@ -749,6 +809,41 @@ async function unquarantineCommand(
   return CLI_EXIT_CODES.OK;
 }
 
+async function watchCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "watch");
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const runtime = createSettlementRuntime(store);
+
+  if (booleanFlag(parsed, "json")) {
+    const snapshot = await loadWatchSnapshot(store);
+    write(io, json(snapshot));
+    return CLI_EXIT_CODES.OK;
+  }
+
+  return (await runWatch({
+    loadSnapshot: () => loadWatchSnapshot(store),
+    intervalMs: integerFlag(parsed, "interval", 2_000),
+    allowReconcile: booleanFlag(parsed, "allow-reconcile"),
+    stdout: io.stdout,
+    onReconcile: async (record) => {
+      const outcome = await runtime.reconcile({
+        idempotencyKey: record.idempotencyKey,
+        evidence: {
+          burnTxHash: record.burnTxHash,
+          attestationHash: record.attestationHash,
+          mintTxHash: record.mintTxHash,
+        },
+      });
+      return `${outcome.record.idempotencyKey}: ${outcome.record.phase} (${outcome.changed ? "changed" : "unchanged"})`;
+    },
+  })) as CliExitCode;
+}
+
 async function reconcileCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -947,6 +1042,21 @@ function arcModeFlag(parsed: ParsedArgs): "poll" | "stream" | undefined {
   return value;
 }
 
+function rpcUrlListFlag(
+  parsed: ParsedArgs,
+  name: string,
+): string | string[] | undefined {
+  const raw = stringFlag(parsed, name);
+  if (raw === undefined) {
+    return undefined;
+  }
+  const urls = parseRpcUrls(raw);
+  if (urls.length === 0) {
+    throw new Error(`--${name} must contain at least one URL`);
+  }
+  return urls.length === 1 ? urls[0] : urls;
+}
+
 function arcOptions(
   parsed: ParsedArgs,
   network: Network,
@@ -964,6 +1074,7 @@ function arcOptions(
       DEFAULT_ARC_CONFIRMATIONS,
     ) as number,
     reorgWindow: bigintFlag(parsed, "arc-reorg-window"),
+    rpcUrl: rpcUrlListFlag(parsed, "arc-rpc-url"),
     mode: arcModeFlag(parsed),
     wsUrl: stringFlag(parsed, "arc-ws-url"),
     burns: booleanFlag(parsed, "arc-burns", true),
@@ -982,6 +1093,7 @@ function stellarOptions(
   return {
     network,
     startLedger,
+    rpcUrl: rpcUrlListFlag(parsed, "stellar-rpc-url"),
     burns: booleanFlag(parsed, "stellar-burns", true),
     mints: booleanFlag(parsed, "stellar-mints", true),
   };
@@ -1292,6 +1404,48 @@ export function parseIndexerThresholdsFlags(
   };
 }
 
+const DEFAULT_RATE_LIMIT_INTERVAL_MS = 60_000;
+
+function rateLimitOptionsFromArgs(
+  parsed: ParsedArgs,
+): RateLimitOptions | undefined {
+  const readRequests = integerFlag(parsed, "rate-limit-read");
+  const readBurst = integerFlag(parsed, "rate-limit-read-burst");
+  const operateRequests = integerFlag(parsed, "rate-limit-operate");
+  const operateBurst = integerFlag(parsed, "rate-limit-operate-burst");
+  const intervalMs = integerFlag(
+    parsed,
+    "rate-limit-interval",
+    DEFAULT_RATE_LIMIT_INTERVAL_MS,
+  ) as number;
+  const maxIdentities = integerFlag(parsed, "rate-limit-max-identities");
+
+  if (readRequests === undefined && operateRequests === undefined) {
+    if (readBurst !== undefined || operateBurst !== undefined) {
+      throw new Error(
+        "Rate limit burst flags require --rate-limit-read or --rate-limit-operate",
+      );
+    }
+    return undefined;
+  }
+
+  return {
+    ...(readRequests !== undefined
+      ? { read: { requests: readRequests, intervalMs, burst: readBurst } }
+      : {}),
+    ...(operateRequests !== undefined
+      ? {
+          operate: {
+            requests: operateRequests,
+            intervalMs,
+            burst: operateBurst,
+          },
+        }
+      : {}),
+    ...(maxIdentities !== undefined ? { maxIdentities } : {}),
+  };
+}
+
 async function serveCommand(
   parsed: ParsedArgs,
   io: CliIo,
@@ -1320,12 +1474,67 @@ async function serveCommand(
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8787) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_API_TOKEN),
+    rateLimit: rateLimitOptionsFromArgs(parsed),
     ...(apiKeysFile ? { apiKeys: new FileApiKeyStore(apiKeysFile) } : {}),
     ...(indexerStreams ? { indexerStreams } : {}),
     ...(indexerThresholds ? { indexerThresholds } : {}),
   });
 
   return await runUntilSignal(api, io, format);
+}
+
+async function storePruneCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "store prune");
+  const olderThanDays = integerFlag(parsed, "older-than");
+  if (olderThanDays === undefined) {
+    throw new CliUsageError("Missing required option --older-than", {
+      option: "older-than",
+    });
+  }
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const archiveDir = stringFlag(parsed, "archive-dir");
+  const dryRun = !booleanFlag(parsed, "yes");
+
+  const summary = await pruneTransfers(store, {
+    olderThanDays,
+    archive: archiveDir ? createDirectoryArchiveSink(archiveDir) : undefined,
+    dryRun,
+  });
+
+  const rendered = formatOutput(
+    format,
+    summary,
+    () =>
+      `${summary.dryRun ? "[dry-run] " : ""}scanned: ${summary.scanned}, eligible: ${summary.eligible}, archived: ${summary.archived}, deleted: ${summary.deleted}, skipped (non-terminal: ${summary.skippedNonTerminal}, too-new: ${summary.skippedTooNew}, leased: ${summary.skippedLeased})`,
+  );
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
+}
+
+async function storeImportCommand(
+  parsed: ParsedArgs,
+  io: CliIo,
+  format: CliOutputFormat,
+): Promise<CliExitCode> {
+  assertKnownFlags(parsed, "store import");
+  const from = requiredStringFlag(parsed, "from");
+  const store = new FileTransferStore(
+    stringFlag(parsed, "store-dir", DEFAULT_STORE_DIR) as string,
+  );
+  const summary = await importArchivedTransfers(store, from);
+  const rendered = formatOutput(
+    format,
+    summary,
+    () => `imported: ${summary.imported}, skipped: ${summary.skipped}`,
+  );
+  write(io, rendered);
+  return CLI_EXIT_CODES.OK;
 }
 
 async function webhooksCommand(
@@ -1477,6 +1686,7 @@ async function storeCommand(
     host: stringFlag(parsed, "host", "127.0.0.1"),
     port: integerFlag(parsed, "port", 8788) as number,
     token: stringFlag(parsed, "token", process.env.PARABOLA_STORE_TOKEN),
+    rateLimit: rateLimitOptionsFromArgs(parsed),
   });
   return await runUntilSignal(server, io, format);
 }
@@ -1892,12 +2102,30 @@ async function runCli(
       format = outputFormatFlag(parsed);
       return await storeMigrateCommand(parsed, io, format);
     }
+    if (command === "store" && parsed.positionals[0] === "prune") {
+      if (parsed.positionals.length > 1) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+      }
+      format = outputFormatFlag(parsed);
+      return await storePruneCommand(parsed, io, format);
+    }
+    if (command === "store" && parsed.positionals[0] === "import") {
+      if (parsed.positionals.length > 1) {
+        throw new Error(`Unexpected argument: ${parsed.positionals[1]}`);
+      }
+      format = outputFormatFlag(parsed);
+      return await storeImportCommand(parsed, io, format);
+    }
     if (command === "webhooks") {
       const [subcommand, ...extra] = parsed.positionals;
       if (extra.length > 0) {
         throw new Error(`Unexpected argument: ${extra[0]}`);
       }
       return await webhooksCommand(subcommand, parsed, io);
+    }
+    if (command === "config") {
+      format = outputFormatFlag(parsed);
+      return await configCommand(parsed, io, format);
     }
     if (parsed.positionals.length > 0) {
       throw new CliUsageError(`Unexpected argument: ${parsed.positionals[0]}`, {
@@ -1912,6 +2140,8 @@ async function runCli(
         return await doctorCommand(parsed, io, format);
       case "list":
         return await listCommand(parsed, io, format);
+      case "watch":
+        return await watchCommand(parsed, io);
       case "report":
         return await reportCommand(parsed, io, format);
       case "stuck":
