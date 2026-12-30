@@ -1,0 +1,18 @@
+Parabola has been installed.
+
+Store mode: {{ if .Values.store.file.enabled }}file{{ else if .Values.store.postgres.enabled }}postgres{{ else }}remote{{ end }}
+
+The API is available inside the cluster at:
+  http://{{ include "parabola.fullname" . }}-api.{{ .Release.Namespace }}.svc:{{ .Values.api.service.port }}
+
+{{- if include "parabola.storeServerEnabled" . }}
+The store server is available inside the cluster at:
+  http://{{ include "parabola.fullname" . }}-store.{{ .Release.Namespace }}.svc:{{ .Values.storeServer.service.port }}
+{{- else }}
+The API and worker connect to the external remote store at:
+  {{ .Values.store.remote.url }}
+{{- end }}
+
+All bearer tokens, database URLs, and other credentials come from existing
+Kubernetes Secrets referenced by name in values. Never put secret values in a
+values file.

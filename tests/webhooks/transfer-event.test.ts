@@ -64,6 +64,28 @@ describe("transfer webhook events", () => {
     expect(source.result?.mintTxHash).toBe("0xmint");
   });
 
+  it("includes metadata and tags in the payload without sharing them", () => {
+    const source = record({
+      metadata: { order_id: "order-123" },
+      tags: ["payroll"],
+    });
+
+    const event = transferWebhookEvent(source);
+    const data = event.data as {
+      metadata: Record<string, string>;
+      tags: string[];
+    };
+    data.metadata.order_id = "changed";
+    data.tags.push("changed");
+
+    expect(event.data).toMatchObject({
+      metadata: { order_id: "changed" },
+      tags: ["payroll", "changed"],
+    });
+    expect(source.metadata).toEqual({ order_id: "order-123" });
+    expect(source.tags).toEqual(["payroll"]);
+  });
+
   it("allows an explicit event type", () => {
     const event = transferWebhookEvent(record(), {
       type: "transfer.failed",

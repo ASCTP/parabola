@@ -51,7 +51,7 @@ Participation in this project is governed by the [Parabola Code of Conduct](CODE
 - Unsolicited refactors of code you did not introduce (if cleanup is needed, open a `[Chore]` issue first)
 - Features that have not been approved in a GitHub Discussion: PRs for unapproved features will be closed without review
 - PRs that bundle multiple unrelated changes: one PR per issue, always
-- New runtime dependencies beyond `viem` and `@stellar/stellar-sdk` without prior discussion, since Parabola is deliberately dependency-light
+- New runtime dependencies beyond `viem` and `@stellar/stellar-sdk` without prior discussion, since Parabola is deliberately dependency-light. Production dependency rules (allowed licenses, banned packages, direct/total dependency limits, approved install scripts, and registry-only resolution) are codified in [`dependency-policy.json`](dependency-policy.json) and enforced in CI via `pnpm check:deps`
 - Support for CCTP V1: out of scope for this SDK
 
 If you are unsure whether a contribution fits, open a GitHub Discussion before writing any code.
@@ -392,6 +392,7 @@ pnpm typecheck        # tsc --noEmit
 pnpm test             # vitest
 pnpm test:coverage    # vitest with v8 coverage and the enforced thresholds
 pnpm build            # tsup, emits ESM + CJS + type declarations to dist/
+pnpm check:deps       # checks production dependencies against dependency-policy.json
 node dist/cli-entry.js --help # inspect the operator CLI after a build
 pnpm verify:addresses # confirms src/constants.ts addresses are live on-chain (no funded account needed)
 pnpm smoke            # real end-to-end transfer against a live network (needs funded keys, see Testing Strategy)
