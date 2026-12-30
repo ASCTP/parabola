@@ -18,6 +18,16 @@ export {
 } from "./estimate.js";
 export { getAttestation } from "./iris/poll.js";
 export {
+  SOLANA_CCTP_DOMAIN,
+  extractCctpMessageFromMessageSentAccount,
+  isSolanaSignature,
+  resolveSolanaBurn,
+} from "./iris/solana-burn.js";
+export type {
+  ResolveSolanaBurnParams,
+  ResolvedSolanaBurn,
+} from "./iris/solana-burn.js";
+export {
   IrisSchemaError,
   validateIrisFeesResponse,
   assertIrisFeesResponse,
@@ -155,6 +165,8 @@ export {
   SubmissionTimeoutError,
   AttestationNotReadyError,
   IrisRequestError,
+  SolanaBurnNotFinalizedError,
+  SolanaNotCctpBurnError,
   TransferAbortedError,
   PARABOLA_ERROR_CODES,
   errorCode,
