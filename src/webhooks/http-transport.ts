@@ -10,6 +10,10 @@ import type {
   WebhookTransportResult,
 } from "./contracts.js";
 import { WebhookConfigurationError } from "./errors.js";
+import {
+  assertSafeWebhookDestination,
+  type WebhookSsrfPolicy,
+} from "./ssrf.js";
 
 export const DEFAULT_WEBHOOK_TRANSPORT = "http";
 const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
@@ -19,6 +23,7 @@ export interface HttpWebhookTransportOptions {
   timeoutMs?: number;
   now?: () => number;
   maxResponseBodyChars?: number;
+  ssrfPolicy?: WebhookSsrfPolicy;
 }
 
 async function readResponseBody(
@@ -91,6 +96,7 @@ export class HttpWebhookTransport implements WebhookTransport {
   private readonly timeoutMs: number;
   private readonly now: () => number;
   private readonly maxResponseBodyChars: number;
+  private readonly ssrfPolicy: WebhookSsrfPolicy;
 
   constructor(options: HttpWebhookTransportOptions = {}) {
     this.timeoutMs = options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS;
@@ -107,11 +113,13 @@ export class HttpWebhookTransport implements WebhookTransport {
     }
     this.http = options.http ?? (globalThis.fetch as WebhookFetch);
     this.now = options.now ?? Date.now;
+    this.ssrfPolicy = options.ssrfPolicy ?? {};
   }
 
   async send(
     message: WebhookTransportMessage,
   ): Promise<WebhookTransportResult> {
+    await assertSafeWebhookDestination(message.endpoint.url, this.ssrfPolicy);
     const response = await this.http(message.endpoint.url, {
       method: "POST",
       headers: message.headers,
