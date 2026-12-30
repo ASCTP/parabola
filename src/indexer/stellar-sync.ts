@@ -1,8 +1,8 @@
-import { rpc } from "@stellar/stellar-sdk";
 import type { Hex } from "viem";
 import { stellarConfig } from "../constants.js";
 import type { TransferStore } from "../execution/contracts.js";
 import type { TransferEventSink } from "../events.js";
+import { stellarReaderFor, type RpcUrlInput } from "../rpc-pool.js";
 import {
   runInSpan,
   type SettlementMetrics,
@@ -33,7 +33,7 @@ export interface StellarLedgerReader {
 export interface StellarSyncOptions extends InboxHookOptions {
   network: Network;
   startLedger: number;
-  rpcUrl?: string;
+  rpcUrl?: RpcUrlInput;
   cursorStore: IndexerCursorStore;
   stream?: string;
   ledgerReader?: StellarLedgerReader;
@@ -78,9 +78,9 @@ function normalizeLedgerHash(hash: string): Hex {
 
 function stellarLedgerReader(
   network: Network,
-  rpcUrl?: string,
+  rpcUrl?: RpcUrlInput,
 ): StellarLedgerReader {
-  const server = new rpc.Server(rpcUrl ?? stellarConfig(network).sorobanRpcUrl);
+  const server = stellarReaderFor(rpcUrl, stellarConfig(network).sorobanRpcUrl);
 
   return {
     getLatestLedger: async () => {
