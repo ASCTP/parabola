@@ -16,6 +16,11 @@ import {
   type StoreServer,
   type StoreServerOptions,
 } from "../../src/store-server.js";
+import { transferHooks } from "../stores/hooks.js";
+import {
+  runIndexerCursorStoreSuite,
+  runTransferStoreSuite,
+} from "../../src/conformance/stores.js";
 
 const servers: StoreServer[] = [];
 
@@ -528,3 +533,15 @@ describe("store server routes", () => {
     }
   });
 });
+
+runTransferStoreSuite(
+  "RemoteTransferStore",
+  async () => new RemoteTransferStore({ url: (await start()).url }),
+  transferHooks,
+);
+
+runIndexerCursorStoreSuite(
+  "RemoteIndexerCursorStore",
+  async () => new RemoteIndexerCursorStore({ url: (await start()).url }),
+  { describe, it, expect },
+);
