@@ -2,6 +2,7 @@ import { BlockNotFoundError, createPublicClient, type Hex } from "viem";
 import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { arcConfig } from "../constants.js";
 import type { TransferStore } from "../execution/contracts.js";
+import type { TransferEventSink } from "../events.js";
 import { arcTransportFor, type RpcUrlInput } from "../rpc-pool.js";
 import {
   runInSpan,
@@ -56,6 +57,7 @@ export interface ArcSyncResult {
 type ArcIndexer = (
   store: TransferStore,
   options: ArcBurnIndexOptions | ArcMintIndexOptions,
+  emit?: TransferEventSink,
 ) => Promise<IndexerSummary>;
 
 function emptySummary(): IndexerSummary {
@@ -110,6 +112,7 @@ async function syncArcIndexer(
   stream: string,
   kind: IndexerKind,
   index: ArcIndexer,
+  emit?: TransferEventSink,
 ): Promise<ArcSyncResult> {
   if (options.startBlock < 0n) {
     throw new RangeError("startBlock must not be negative");
@@ -261,17 +264,21 @@ async function syncArcIndexer(
           };
         }
 
-        const summary = await index(store, {
-          network: options.network,
-          fromBlock,
-          toBlock: tip,
-          rpcUrl: options.rpcUrl,
-          logReader: options.logReader,
-          inboxStore: options.inboxStore,
-          onInboxEvent: options.onInboxEvent,
-          tracer: options.tracer,
-          parentTraceContext: syncSpan.context,
-        });
+        const summary = await index(
+          store,
+          {
+            network: options.network,
+            fromBlock,
+            toBlock: tip,
+            rpcUrl: options.rpcUrl,
+            logReader: options.logReader,
+            inboxStore: options.inboxStore,
+            onInboxEvent: options.onInboxEvent,
+            tracer: options.tracer,
+            parentTraceContext: syncSpan.context,
+          },
+          emit,
+        );
 
         const tipBlock = await runInSpan(
           options.tracer,
@@ -337,15 +344,17 @@ async function syncArcIndexer(
 export async function syncArcBurns(
   store: TransferStore,
   options: ArcSyncOptions,
+  emit?: TransferEventSink,
 ): Promise<ArcSyncResult> {
   const stream = options.stream ?? `arc:${options.network}:burns`;
-  return syncArcIndexer(store, options, stream, "burns", indexArcBurns);
+  return syncArcIndexer(store, options, stream, "burns", indexArcBurns, emit);
 }
 
 export async function syncArcMints(
   store: TransferStore,
   options: ArcSyncOptions,
+  emit?: TransferEventSink,
 ): Promise<ArcSyncResult> {
   const stream = options.stream ?? `arc:${options.network}:mints`;
-  return syncArcIndexer(store, options, stream, "mints", indexArcMints);
+  return syncArcIndexer(store, options, stream, "mints", indexArcMints, emit);
 }
