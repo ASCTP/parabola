@@ -83,7 +83,7 @@ describe("AuditLog store conformance", () => {
       transferStore: new MemoryTransferStore(),
       auditLog: new MemoryAuditLog(),
       port: 0,
-      token: "store-secret",
+      token: "store-secret-audit-log-test-token-0123456789",
     });
     const address = await storeServer.listen();
     try {
@@ -91,7 +91,7 @@ describe("AuditLog store conformance", () => {
         () =>
           new RemoteAuditLog({
             url: address.url,
-            token: "store-secret",
+            token: "store-secret-audit-log-test-token-0123456789",
           }),
       );
     } finally {
@@ -285,7 +285,7 @@ describe("AuditLog HTTP API routes and CLI commands", () => {
       cursorStore,
       auditLog,
       port: 0,
-      token: "api-secret-token",
+      token: "api-secret-token-audit-route-test-0123456789",
       resolveActor: (req) =>
         typeof req.headers["x-operator"] === "string"
           ? req.headers["x-operator"]
@@ -294,7 +294,7 @@ describe("AuditLog HTTP API routes and CLI commands", () => {
     const address = await api.listen();
     try {
       const headers = {
-        authorization: "Bearer api-secret-token",
+        authorization: "Bearer api-secret-token-audit-route-test-0123456789",
         "content-type": "application/json",
         "x-operator": "alice@example.com",
       };
@@ -329,7 +329,9 @@ describe("AuditLog HTTP API routes and CLI commands", () => {
       expect(listBody.entries[0]?.action).toBe("transfer.reconcile");
       expect(listBody.entries[0]?.actor).toBe("alice@example.com");
       expect(listBody.entries[0]?.target).toBe("tx-api-1");
-      expect(JSON.stringify(listBody)).not.toContain("api-secret-token");
+      expect(JSON.stringify(listBody)).not.toContain(
+        "api-secret-token-audit-route-test-0123456789",
+      );
 
       const verifyRes = await fetch(`${address.url}/audit/verify`, { headers });
       expect(verifyRes.status).toBe(200);
