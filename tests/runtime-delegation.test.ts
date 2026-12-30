@@ -155,6 +155,7 @@ describe("settlement runtime delegation", () => {
     const params = { from: "arc" } as never;
     const executeOptions = { idempotencyKey: "k" };
     const reconcileOptions = { idempotencyKey: "k" } as never;
+    const expectedReconcileOptions = { idempotencyKey: "k" };
 
     expect(await runtime.execute(params, executeOptions)).toBe("executed");
     expect(await runtime.reconcile(reconcileOptions)).toBe("reconciled");
@@ -173,7 +174,11 @@ describe("settlement runtime delegation", () => {
     );
     expect(reconcileTransfer).toHaveBeenCalledWith(
       store,
-      reconcileOptions,
+      {
+        auditLog: undefined,
+        actor: expect.any(String),
+        ...expectedReconcileOptions,
+      },
       expect.any(Function),
     );
     expect(kernel.simulateTransfer).toHaveBeenCalledWith(params);

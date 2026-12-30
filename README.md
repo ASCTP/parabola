@@ -160,6 +160,38 @@ console.log(result);
 
 See [`examples/stellar-to-arc.ts`](examples/stellar-to-arc.ts) for the full working file.
 
+## Signing with Stellar Wallets Kit
+
+If your app lets users pick a Stellar wallet, pass the Stellar Wallets Kit instance to `stellarSignerFromKit(kit, address)`. The kit is typed structurally, so Parabola does not depend on the kit package:
+
+```typescript
+import { StellarWalletsKit } from "@creit.tech/stellar-wallets-kit";
+import { transfer, stellarSignerFromKit, StellarSignerError } from "@asctp/parabola";
+
+const kit = new StellarWalletsKit({ network: "TESTNET", selectedWalletId: "freighter" });
+const address = (await kit.getAddress()).address;
+const signer = stellarSignerFromKit(kit, address);
+
+try {
+  await transfer({
+    from: "stellar",
+    to: "arc",
+    amount: "25.00",
+    recipient: "0x70997970C51812dc3A010C7d01b50e0d17dc79C8",
+    speed: "standard",
+    signer,
+    network: "testnet",
+  });
+} catch (err) {
+  if (err instanceof StellarSignerError && err.code === "USER_REJECTED") {
+    // the user declined in the wallet
+  }
+  throw err;
+}
+```
+
+On every signature the kit is called with the SDK's network passphrase and the address. The returned envelope must be the same transaction hash that was sent and carry a signature from that address for that network, so a wallet or extension that swaps or edits the transaction is rejected with `StellarSignerError` code `MODIFIED_TRANSACTION` instead of submitting something the caller did not build. User rejection, a locked wallet and an unsupported network map to `USER_REJECTED`, `WALLET_LOCKED` and `UNSUPPORTED_NETWORK`; signing for a different network maps to `NETWORK_MISMATCH`. See [`demos/wallet-transfer-demo/src/hooks/useStellarSigner.ts`](demos/wallet-transfer-demo/src/hooks/useStellarSigner.ts) for a React hook wrapper.
+
 ## Fee estimation
 
 ```typescript
@@ -381,11 +413,11 @@ try {
 }
 ```
 
-### Idempotency is yours to enforce at the raw SDK layer
+### Preflight already-minted check and idempotency
 
-The stateless `transfer()` and `completeMint()` entry points do not check whether a burn was already minted. A repeated `completeMint()` call is rejected by CCTP, which refuses a re-used message, and the rejected submission costs gas on the destination chain. The durable runtime with an idempotency key prevents repeats.
+Before submitting `receiveMessage` on Arc or `mint_and_forward` on Stellar, the kernel checks the destination chain's `MessageTransmitterV2` used-nonce state (`usedNonces` on Arc, `is_nonce_used` on Stellar). When the nonce has already been consumed, no destination transaction is submitted and Parabola throws `AlreadyMintedError` carrying `burnTxHash` and, when found in recent destination logs/events, `mintTxHash` and `attestationHash`. Pass `options.treatAlreadyMintedAsSuccess: true` to `completeMint()` to return `{ mintTxHash, attestationHash, alreadyMinted: true }` instead of throwing.
 
-Keep a ledger keyed on the burn hash and network, and return the recorded mint transaction hash for a repeat request instead of resubmitting. If you need to know whether a message was already received for a burn, check Circle's attestation plus the destination chain's own message state rather than calling `completeMint` again to find out.
+The durable runtime still prevents concurrent races and duplicate burns via idempotency keys and leases, and automatically reconciles an already-minted preflight result to `minted`. For stateless callers, keeping a ledger keyed on `(burn hash, network)` avoids unnecessary RPC reads and guarantees you always have the historical mint transaction hash even after logs age out.
 
 ### Durable execution and indexing
 
@@ -557,6 +589,7 @@ await api.listen();
 | `/reports/settlement` | `GET` | Settlement report for transfers created from `from` to `to` (`YYYY-MM-DD`, inclusive) in `tz` (default `UTC`), as JSON or `format=csv`. See [Settlement reports](#settlement-reports) |
 | `/simulate` | `GET` | Run pre-flight transfer simulation (`from`, `to`, `amount`, `recipient`, optional `speed`, `network`, `sourceAddress`, `maxFee`, `maxWait`, `arcRpcUrl`, `stellarRpcUrl`) |
 | `/transfers` | `GET` | List stored transfer records |
+| `/transfers/export` | `GET` | Stream the transfers created in a range (`from`, `to`) as settlement export rows, `format=ndjson` or `csv` ([schema](./docs/settlement-export.md)) |
 | `/transfers/:idempotencyKey` | `GET` | Read one record |
 | `/transfers/:idempotencyKey/reconcile` | `POST` | Apply `burnTxHash`, `attestationHash`, or `mintTxHash` evidence |
 | `/index/:chain/:kind` | `POST` | Scan an Arc block range or Stellar ledger range for `burns` or `mints` |
@@ -615,6 +648,7 @@ The CLI is published as the `parabola` bin:
 ```bash
 parabola list --store-dir .parabola/transfers
 parabola list --store-dir .parabola/transfers --show
+parabola export --from 2026-01-01T00:00:00Z --format csv --out transfers.csv
 parabola report --from 2026-12-01 --to 2026-12-31 --tz Africa/Lagos --format csv
 parabola reconcile --key order-123 --mint-tx 0x...
 parabola resolve --from arc --burn-tx 0x...
@@ -998,7 +1032,7 @@ This section collects what an integrator needs to know before running Parabola i
 ### Defaults and safety
 
 - **`network` defaults to mainnet.** With `network` omitted, `transfer()` moves real USDC and spends real Arc gas. Pass `network: "testnet"` for development against faucet funds. See [Choosing a network](#choosing-a-network).
-- **Raw `transfer()` and `completeMint()` do not check whether a burn was already minted.** A repeated `completeMint()` call is rejected on-chain and costs gas. Use the durable runtime with an idempotency key, or keep your own ledger keyed on the burn hash and network. See [Idempotency is yours to enforce at the raw SDK layer](#idempotency-is-yours-to-enforce-at-the-raw-sdk-layer).
+- **Preflight already-minted check prevents duplicate mint gas.** Before submitting `receiveMessage` or `mint_and_forward`, Parabola reads the destination `MessageTransmitterV2` used-nonce state and throws `AlreadyMintedError` (or returns `{ alreadyMinted: true }` when `options.treatAlreadyMintedAsSuccess` is `true`) without sending a transaction. Use the durable runtime with an idempotency key to also prevent duplicate burns and concurrent races. See [Preflight already-minted check and idempotency](#preflight-already-minted-check-and-idempotency).
 - **Parabola never holds or transmits private keys.** Completing a transfer's mint step on the destination chain requires a signer native to that chain (see `destinationSigner` above), and the signer stays with the caller.
 
 ### Stellar requirements

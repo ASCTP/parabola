@@ -74,6 +74,18 @@ export interface AllowanceCheckRequest {
   retry?: RetryContext;
 }
 
+export interface MintStatusRequest {
+  sourceDomain: number;
+  nonce: `0x${string}`;
+  network: Network;
+  rpcUrl?: RpcUrlInput;
+}
+
+export interface MintStatus {
+  minted: boolean;
+  mintTxHash?: string;
+}
+
 export interface ChainAdapter {
   readonly chain: ChainId;
   burn(request: BurnRequest): Promise<BurnReceipt>;
@@ -81,6 +93,7 @@ export interface ChainAdapter {
   assertCanReceive?(request: RecipientCheckRequest): Promise<void>;
   getUsdcBalance?(request: BalanceCheckRequest): Promise<bigint>;
   getUsdcAllowance?(request: AllowanceCheckRequest): Promise<bigint>;
+  checkMintStatus?(request: MintStatusRequest): Promise<MintStatus>;
 }
 
 export interface AttestationRecord {

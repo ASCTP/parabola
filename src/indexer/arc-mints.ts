@@ -6,7 +6,7 @@ import {
 } from "viem";
 import { arcMainnetChain, arcTestnetChain } from "../chains/arc.js";
 import { STELLAR_DOMAIN, arcConfig, stellarConfig } from "../constants.js";
-import { arcTransportFor } from "../rpc-pool.js";
+import { arcTransportFor, type RpcUrlInput } from "../rpc-pool.js";
 import type { TransferRecord, TransferStore } from "../execution/contracts.js";
 import { TransferConflictError } from "../execution/errors.js";
 import type { TransferEventSink } from "../events.js";
@@ -417,4 +417,54 @@ export async function indexArcMints(
       return summary;
     },
   );
+}
+
+const DEFAULT_MINT_LOOKUP_LOOKBACK_BLOCKS = 10_000n;
+
+/**
+ * Best-effort lookup for the Arc MessageReceived transaction hash matching a
+ * used CCTP V2 nonce in recent blocks. Returns undefined when no matching log
+ * is found or the RPC query fails.
+ */
+export async function findArcMintTxHashByNonce(params: {
+  nonce: Hex;
+  sourceDomain?: number;
+  network: ArcMintIndexOptions["network"];
+  rpcUrl?: RpcUrlInput;
+  lookbackBlocks?: bigint;
+}): Promise<string | undefined> {
+  try {
+    const arc = arcConfig(params.network);
+    const chain =
+      params.network === "mainnet" ? arcMainnetChain : arcTestnetChain;
+    const client = createPublicClient({
+      chain,
+      transport: arcTransportFor(params.rpcUrl, arc.rpcUrl),
+    });
+    const toBlock = await client.getBlockNumber();
+    const lookback =
+      params.lookbackBlocks ?? DEFAULT_MINT_LOOKUP_LOOKBACK_BLOCKS;
+    const fromBlock = toBlock > lookback ? toBlock - lookback : 0n;
+
+    const logs = (await client.getLogs({
+      address: arc.messageTransmitterV2 as Hex,
+      event: messageReceivedEvent,
+      args: { nonce: params.nonce },
+      fromBlock,
+      toBlock,
+    })) as Array<{
+      transactionHash?: Hex | null;
+      args?: MessageReceivedArgs;
+    }>;
+
+    const match = logs.find(
+      (log) =>
+        log.transactionHash &&
+        (params.sourceDomain === undefined ||
+          log.args?.sourceDomain === params.sourceDomain),
+    );
+    return match?.transactionHash ?? undefined;
+  } catch {
+    return undefined;
+  }
 }
