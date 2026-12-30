@@ -107,6 +107,8 @@ export type {
   SendAtomicBatchParams,
 } from "./chains/arc-batch.js";
 export { checkStellarRecipientReady } from "./chains/stellar.js";
+export { stellarSignerFromKit } from "./kit-signer.js";
+export type { StellarWalletsKitLike } from "./kit-signer.js";
 export {
   RpcPoolExhaustedError,
   RpcQuorumError,
@@ -149,6 +151,7 @@ export type {
   StellarFeeHeadroomResult,
   SubmitSorobanResilientOptions,
 } from "./chains/stellar-resilience.js";
+
 // Re-exported so a consumer building a StellarSigner does not have to add @stellar/stellar-sdk
 // as a second direct dependency. Two copies of that package at different versions produce
 // structurally similar but distinct Keypair types, which the compiler cannot reconcile and
@@ -166,6 +169,7 @@ export {
   AttestationNotReadyError,
   CctpMessageDecodeError,
   IrisRequestError,
+  StellarSignerError,
   SolanaBurnNotFinalizedError,
   SolanaNotCctpBurnError,
   TransferAbortedError,
@@ -173,7 +177,11 @@ export {
   errorCode,
   isRetryable,
 } from "./errors.js";
-export type { ParabolaErrorMetadata, TransferErrorCode } from "./errors.js";
+export type {
+  ParabolaErrorMetadata,
+  TransferErrorCode,
+  StellarSignerErrorCode,
+} from "./errors.js";
 export { InvalidTransferMetadataError } from "./execution/errors.js";
 export type { StellarRecipientStatus } from "./chains/stellar.js";
 export type {
