@@ -20,6 +20,7 @@ import { parseTransferRequest, queryTransferStore } from "./execution/query.js";
 import {
   InvalidIdempotencyKeyError,
   InvalidTransferMetadataError,
+  StaleLeaseError,
   TransferConflictError,
   TransferLeaseLostError,
   TransferNotFoundError,
@@ -32,12 +33,29 @@ import {
   UnsupportedSchemaVersionError,
 } from "./execution/schema-version.js";
 import {
+  applyServerHardening,
+  assertDecodablePath,
+  enforceRequestGuards,
+  type HttpServerLimits,
+  normalizeRequestPath,
+  resolveHttpLimits,
+} from "./http-hardening.js";
+import {
   DEFAULT_MAX_BODY_BYTES,
   HttpRequestError,
   readJson,
+  requiredNumber,
+  requiredString,
   requireObject,
   sendJson,
 } from "./http-json.js";
+import type {
+  AuditEntryInput,
+  AuditFilter,
+  AuditLog,
+  AuditOutcome,
+  AuditPage,
+} from "./execution/audit.js";
 import type { IndexerCursorStore } from "./indexer/cursor.js";
 import {
   InboxEventNotFoundError,
@@ -52,6 +70,7 @@ import {
   type ReadinessCheck,
   type ReadinessProbeRunner,
 } from "./probes.js";
+import { RateLimiter, type RateLimitOptions } from "./rate-limit.js";
 import {
   deserializeInboxEvent,
   serializeInboxEvent,
@@ -90,12 +109,17 @@ const DEFAULT_EVENT_KEEPALIVE_MS = 15_000;
 export interface StoreServerOptions {
   transferStore: TransferStore;
   cursorStore?: IndexerCursorStore;
+  /** Backs the authenticated `GET /audit`, `POST /audit` and `GET /audit/verify` routes. */
+  auditLog?: AuditLog;
   inboxStore?: EventInboxStore;
   host?: string;
   port?: number;
   token?: string;
   auth?: AuthOptions;
   maxBodyBytes?: number;
+  rateLimit?: RateLimitOptions;
+  /** Request, header, timeout and connection limits applied before routing. */
+  limits?: HttpServerLimits;
   eventKeepaliveMs?: number;
   metrics?: SettlementMetrics;
   /** When true, `GET /metrics` bypasses bearer token authentication for scrapers. Defaults to false. */
@@ -140,6 +164,7 @@ interface StoreHandlerContext {
   params: Record<string, string>;
   maxBodyBytes: number;
   broadcaster?: StoreEventBroadcaster;
+  rateLimiter?: RateLimiter;
 }
 
 type StoreRouteHandler = (context: StoreHandlerContext) => Promise<void>;
@@ -159,6 +184,25 @@ async function authorizeStoreRequest(
     return false;
   }
   return true;
+}
+
+/** Charges the caller's rate limit only after the request is authorized. */
+async function authorizeAndLimitStore(
+  context: Pick<
+    StoreHandlerContext,
+    "request" | "response" | "authGuard" | "options" | "rateLimiter"
+  >,
+): Promise<boolean> {
+  if (!(await authorizeStoreRequest(context))) {
+    return false;
+  }
+  return (
+    context.rateLimiter?.checkRequest(
+      context.request,
+      context.response,
+      context.options.metrics,
+    ) ?? true
+  );
 }
 
 function requireInboxStore(options: StoreServerOptions): EventInboxStore {
@@ -221,6 +265,26 @@ function requestUrl(request: IncomingMessage): URL {
 
 function requestPath(request: IncomingMessage): string {
   return requestUrl(request).pathname;
+}
+
+function transferKeyFromPath(path: string): string | undefined {
+  const match = /^\/transfers\/([^/]+)$/.exec(path);
+  if (!match?.[1]) {
+    return undefined;
+  }
+  try {
+    return decodeURIComponent(match[1]);
+  } catch {
+    return match[1];
+  }
+}
+
+function headerTraceId(request: IncomingMessage): string | undefined {
+  const raw = request.headers["x-trace-id"] ?? request.headers["x-request-id"];
+  if (typeof raw === "string" && raw.trim().length > 0) {
+    return raw.trim();
+  }
+  return undefined;
 }
 
 function methodNotAllowed(response: ServerResponse): void {
@@ -455,6 +519,7 @@ export const STORE_HANDLERS: Readonly<
     params,
     maxBodyBytes,
     broadcaster,
+    url,
   }) {
     const idempotencyKey = params.idempotencyKey as string;
     const record = parseValidatedTransferRecord(
@@ -466,13 +531,42 @@ export const STORE_HANDLERS: Readonly<
         "idempotencyKey must match the request path",
       );
     }
+    const rawToken = url.searchParams.get("fencingToken");
+    let fencingToken: number | undefined;
+    if (rawToken !== null) {
+      const parsed = Number(rawToken);
+      if (!Number.isInteger(parsed) || parsed < 0) {
+        throw new HttpRequestError(
+          400,
+          "fencingToken must be a non-negative integer",
+        );
+      }
+      fencingToken = parsed;
+    }
     const previous =
       broadcaster &&
       !broadcaster.hasNativeSubscribe &&
       broadcaster.activeCount() > 0
         ? await options.transferStore.get(idempotencyKey)
         : undefined;
-    await options.transferStore.put(record);
+    try {
+      await options.transferStore.put(
+        record,
+        fencingToken !== undefined ? { fencingToken } : undefined,
+      );
+    } catch (err) {
+      if (err instanceof StaleLeaseError) {
+        sendJson(response, 409, {
+          error: err.message,
+          code: "STALE_LEASE",
+          idempotencyKey: err.idempotencyKey,
+          providedToken: err.providedToken,
+          currentToken: err.currentToken,
+        });
+        return;
+      }
+      throw err;
+    }
     broadcaster?.notifyFallback({
       record,
       previousPhase: previous?.phase,
@@ -565,12 +659,20 @@ export const STORE_HANDLERS: Readonly<
     const report = await readiness.run();
     sendJson(response, report.status === "ok" ? 200 : 503, report);
   },
-  async getStoreMetrics({ request, response, options, authGuard }) {
+  async getStoreMetrics({
+    request,
+    response,
+    options,
+    authGuard,
+    rateLimiter,
+  }) {
     if (options.metricsPublic !== true) {
-      const authorized = await authorizeStoreRequest({
+      const authorized = await authorizeAndLimitStore({
         request,
         response,
         authGuard,
+        options,
+        rateLimiter,
       });
       if (!authorized) {
         return;
@@ -665,6 +767,66 @@ export const STORE_HANDLERS: Readonly<
   },
 };
 
+function optionalQueryNumber(
+  params: URLSearchParams,
+  name: string,
+): number | undefined {
+  const raw = params.get(name);
+  if (raw === null || raw === "") {
+    return undefined;
+  }
+  const value = Number(raw);
+  if (!Number.isFinite(value)) {
+    throw new HttpRequestError(400, `${name} must be a valid number`);
+  }
+  return value;
+}
+
+function parseAuditQuery(url: URL): { filter: AuditFilter; page: AuditPage } {
+  const params = url.searchParams;
+  const outcomeRaw = params.get("outcome") ?? undefined;
+  if (
+    outcomeRaw !== undefined &&
+    outcomeRaw !== "ok" &&
+    outcomeRaw !== "error"
+  ) {
+    throw new HttpRequestError(400, "outcome must be ok or error");
+  }
+  const filter: AuditFilter = {
+    action: params.get("action") ?? undefined,
+    actor: params.get("actor") ?? undefined,
+    target: params.get("target") ?? undefined,
+    outcome: outcomeRaw as AuditOutcome | undefined,
+    since: optionalQueryNumber(params, "since"),
+    until: optionalQueryNumber(params, "until"),
+  };
+  const page: AuditPage = {
+    limit: optionalQueryNumber(params, "limit"),
+    offset: optionalQueryNumber(params, "offset"),
+  };
+  return { filter, page };
+}
+
+function requireAuditEntryInput(
+  body: Record<string, unknown>,
+): AuditEntryInput {
+  const action = requiredString(body, "action");
+  const actor = requiredString(body, "actor");
+  const target =
+    body.target === undefined ? undefined : requiredString(body, "target");
+  const timestamp =
+    body.timestamp === undefined
+      ? undefined
+      : requiredNumber(body, "timestamp");
+  const outcome =
+    body.outcome === undefined
+      ? undefined
+      : (requiredString(body, "outcome") as AuditOutcome);
+  const details =
+    body.details === undefined ? undefined : requireObject(body.details);
+  return { action, actor, target, timestamp, outcome, details };
+}
+
 async function handle(
   request: IncomingMessage,
   response: ServerResponse,
@@ -672,7 +834,13 @@ async function handle(
   broadcaster: StoreEventBroadcaster,
   readiness: ReadinessProbeRunner,
   authGuard: BearerAuthGuard | undefined,
+  rateLimiter: RateLimiter | undefined,
+  limits: Required<HttpServerLimits>,
 ): Promise<void> {
+  if (!enforceRequestGuards(request, response, limits)) {
+    return;
+  }
+  const rawPath = normalizeRequestPath(request.url);
   const url = requestUrl(request);
   const method = request.method ?? "GET";
   const matched = matchRouteTable(STORE_ROUTE_TABLE, url.pathname, method);
@@ -685,12 +853,14 @@ async function handle(
     url,
     maxBodyBytes: options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES,
     broadcaster,
+    rateLimiter,
   };
 
   if (matched.status === "matched") {
-    if (matched.route.authenticated && !(await authorizeStoreRequest(base))) {
+    if (matched.route.authenticated && !(await authorizeAndLimitStore(base))) {
       return;
     }
+    assertDecodablePath(rawPath);
     await STORE_HANDLERS[matched.route.operation.operationId]({
       ...base,
       params: decodeRouteParams(matched.params),
@@ -698,9 +868,10 @@ async function handle(
     return;
   }
   if (matched.status === "method_not_allowed") {
-    if (matched.authenticated && !(await authorizeStoreRequest(base))) {
+    if (matched.authenticated && !(await authorizeAndLimitStore(base))) {
       return;
     }
+    assertDecodablePath(rawPath);
     if (matched.metricRoute === "/cursors/:stream" && !options.cursorStore) {
       sendJson(response, 501, { error: "Cursor store is not configured" });
       return;
@@ -708,7 +879,37 @@ async function handle(
     methodNotAllowed(response);
     return;
   }
-  if (!(await authorizeStoreRequest(base))) {
+  if (!(await authorizeAndLimitStore(base))) {
+    return;
+  }
+  assertDecodablePath(rawPath);
+  if (url.pathname === "/audit" || url.pathname === "/audit/verify") {
+    if (!options.auditLog) {
+      sendJson(response, 501, { error: "Audit log is not configured" });
+      return;
+    }
+    if (url.pathname === "/audit/verify") {
+      if (method !== "GET") {
+        methodNotAllowed(response);
+        return;
+      }
+      sendJson(response, 200, await options.auditLog.verify());
+      return;
+    }
+    if (method === "GET") {
+      const { filter, page } = parseAuditQuery(url);
+      sendJson(response, 200, await options.auditLog.list(filter, page));
+      return;
+    }
+    if (method === "POST") {
+      const input = requireAuditEntryInput(
+        requireObject(await readJson(request, base.maxBodyBytes)),
+      );
+      const entry = await options.auditLog.append(input);
+      sendJson(response, 200, { entry });
+      return;
+    }
+    methodNotAllowed(response);
     return;
   }
   sendJson(response, 404, { error: "Not found" });
@@ -717,12 +918,16 @@ async function handle(
 export { STORE_ROUTES };
 
 export function createStoreServer(options: StoreServerOptions): StoreServer {
+  const rateLimiter = options.rateLimit
+    ? new RateLimiter(options.rateLimit)
+    : undefined;
   const authGuard =
     options.token !== undefined
       ? new BearerAuthGuard(options.token, options.auth, options.logger)
       : undefined;
   const host = options.host ?? DEFAULT_HOST;
   const port = options.port ?? DEFAULT_PORT;
+  const limits = resolveHttpLimits(options.limits);
   const eventKeepaliveMs =
     options.eventKeepaliveMs ?? DEFAULT_EVENT_KEEPALIVE_MS;
   if (!Number.isInteger(eventKeepaliveMs) || eventKeepaliveMs <= 0) {
@@ -742,93 +947,98 @@ export function createStoreServer(options: StoreServerOptions): StoreServer {
     metrics: options.metrics,
   });
 
-  const server = createServer((request, response) => {
-    const startedAt = Date.now();
-    const method = request.method ?? "GET";
-    const route = metricRouteFor(STORE_ROUTE_TABLE, requestPath(request));
+  const server = createServer(
+    { maxHeaderSize: limits.maxHeaderSize },
+    (request, response) => {
+      const startedAt = Date.now();
+      const method = request.method ?? "GET";
+      const route = metricRouteFor(STORE_ROUTE_TABLE, requestPath(request));
+      const transferKey = transferKeyFromPath(requestPath(request));
+      const traceId = headerTraceId(request);
 
-    const observe = () => {
-      const status = response.statusCode;
-      const durationMs = Date.now() - startedAt;
-      options.metrics?.counter("parabola_store_requests_total", 1, {
-        method,
-        route,
-        status: String(status),
-      });
-      options.metrics?.histogram(
-        "parabola_store_request_duration_ms",
-        durationMs,
-        {
+      const observe = (error?: unknown) => {
+        const status = response.statusCode;
+        const durationMs = Date.now() - startedAt;
+        options.metrics?.counter("parabola_store_requests_total", 1, {
           method,
           route,
           status: String(status),
-        },
-      );
-      if (error !== undefined) {
-        options.logger?.log({
-          time: new Date().toISOString(),
-          level: status >= 500 ? "error" : "warn",
-          component: "store-server",
-          event: "store.request.failed",
-          message: `${method} ${route} failed with ${status}`,
-          transferKey,
-          traceId,
-          context: {
+        });
+        options.metrics?.histogram(
+          "parabola_store_request_duration_ms",
+          durationMs,
+          {
             method,
             route,
-            status,
-            durationMs,
-            error: error instanceof Error ? error.message : String(error),
+            status: String(status),
           },
-        });
-      } else {
-        options.logger?.log({
-          time: new Date().toISOString(),
-          level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
-          component: "store-server",
-          event: "store.request.completed",
-          message: `${method} ${route} ${status}`,
-          transferKey,
-          traceId,
-          context: {
-            method,
-            route,
-            status,
-            durationMs,
-          },
-        });
-      }
-      options.onRequest?.({ method, route, status, durationMs });
-    };
+        );
+        if (error !== undefined) {
+          options.logger?.log({
+            time: new Date().toISOString(),
+            level: status >= 500 ? "error" : "warn",
+            component: "store-server",
+            event: "store.request.failed",
+            message: `${method} ${route} failed with ${status}`,
+            transferKey,
+            traceId,
+            context: {
+              method,
+              route,
+              status,
+              durationMs,
+              error: error instanceof Error ? error.message : String(error),
+            },
+          });
+        } else {
+          options.logger?.log({
+            time: new Date().toISOString(),
+            level: status >= 500 ? "error" : status >= 400 ? "warn" : "info",
+            component: "store-server",
+            event: "store.request.completed",
+            message: `${method} ${route} ${status}`,
+            transferKey,
+            traceId,
+            context: {
+              method,
+              route,
+              status,
+              durationMs,
+            },
+          });
+        }
+        options.onRequest?.({ method, route, status, durationMs });
+      };
 
-    void handle(
-      request,
-      response,
-      options,
-      broadcaster,
-      readiness,
-      authGuard,
-    ).then(observe, (error) => {
-      const traceHeader =
-        request.headers["x-trace-id"] ?? request.headers["x-request-id"];
-      const traceId = Array.isArray(traceHeader) ? traceHeader[0] : traceHeader;
-      reportUnexpectedError(options.errorReporter, error, {
-        component: "store-server",
-        phase: route,
-        traceId,
-        extra: { method, route },
+      void handle(
+        request,
+        response,
+        options,
+        broadcaster,
+        readiness,
+        authGuard,
+        rateLimiter,
+        limits,
+      ).then(observe, (error) => {
+        reportUnexpectedError(options.errorReporter, error, {
+          component: "store-server",
+          phase: route,
+          traceId,
+          extra: { method, route },
+        });
+        if (response.headersSent) {
+          response.destroy();
+          observe(error);
+          return;
+        }
+        sendJson(response, statusFor(error), {
+          error: messageFor(error),
+        });
+        observe(error);
       });
-      if (response.headersSent) {
-        response.destroy();
-        observe();
-        return;
-      }
-      sendJson(response, statusFor(error), {
-        error: messageFor(error),
-      });
-      observe();
-    });
-  });
+    },
+  );
+  applyServerHardening(server, limits);
 
   return {
     server,

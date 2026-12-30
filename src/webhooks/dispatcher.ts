@@ -11,11 +11,13 @@ import {
 import {
   injectTraceContext,
   isValidTraceContext,
+  REDACTED_VALUE,
   runInSpan,
   type SettlementLogger,
   type SettlementMetrics,
   type SettlementTracer,
   type SpanAttributes,
+  transferTraceId,
   type TraceContext,
 } from "../observability.js";
 import type {
@@ -259,6 +261,23 @@ export function webhookDeliveryId(eventId: string, endpointId: string): string {
     throw new RangeError("Webhook event id and endpoint id must not be empty");
   }
   return `${eventId.length}:${eventId}:${endpointId}`;
+}
+
+function redactEndpointSecrets(
+  text: string,
+  endpoint: WebhookEndpoint,
+): string {
+  const values = [
+    endpoint.secret,
+    ...(endpoint.secrets ?? []).map((s) => s.value),
+  ];
+  let redacted = text;
+  for (const value of values) {
+    if (value.length > 0) {
+      redacted = redacted.split(value).join(REDACTED_VALUE);
+    }
+  }
+  return redacted;
 }
 
 function transferKeyFromEvent(event: WebhookEvent): string | undefined {
@@ -909,8 +928,10 @@ export class WebhookDispatcher {
           if (result.statusCode !== undefined) {
             delivery.responseStatus = result.statusCode;
           }
-          delivery.lastError =
-            result.error ?? `Transport ${transportName} failed`;
+          delivery.lastError = redactEndpointSecrets(
+            result.error ?? `Transport ${transportName} failed`,
+            endpoint,
+          );
           span.recordError(new Error(delivery.lastError));
           const retry =
             result.retryable === true && attempt < delivery.maxAttempts;
@@ -971,7 +992,7 @@ export class WebhookDispatcher {
             },
           });
           span.recordError(err);
-          delivery.lastError = message;
+          delivery.lastError = redactEndpointSecrets(message, endpoint);
           const retry = attempt < delivery.maxAttempts;
           const outcome: DeliveryOutcome = retry ? "retry" : "failed";
           if (retry) {
@@ -1019,6 +1040,7 @@ export class WebhookDispatcher {
     duration: number,
   ): void {
     this.updateAdaptiveState(delivery.endpointId, outcome, delivery.updatedAt);
+    const transferKey = transferKeyFromEvent(delivery.event);
     this.metrics?.counter("parabola_webhook_delivery_attempt_total", 1, {
       outcome,
     });

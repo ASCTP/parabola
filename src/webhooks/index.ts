@@ -119,6 +119,18 @@ export type { TransferWebhookEventOptions } from "./transfer-event.js";
 export { inboxWebhookEvent } from "./inbox-event.js";
 export type { InboxWebhookEventOptions } from "./inbox-event.js";
 export {
+  buildAllWebhookJsonSchemas,
+  buildTransferEventJsonSchema,
+  TRANSFER_WEBHOOK_EVENT_TYPES,
+  validateTransferWebhookEvent,
+  validateWebhookEvent,
+  WEBHOOK_EVENT_SCHEMA_VERSION,
+} from "./schemas.js";
+export type {
+  WebhookSchemaValidationError,
+  WebhookSchemaValidationResult,
+} from "./schemas.js";
+export {
   selectRoundRobinByEndpoint,
   WebhookDispatcher,
   webhookDeliveryId,
