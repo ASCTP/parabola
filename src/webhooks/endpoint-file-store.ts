@@ -9,6 +9,10 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import {
+  type SchemaMigrationRegistry,
+  webhookEndpointSchemaRegistry,
+} from "../execution/schema-version.js";
 import type { WebhookEndpoint, WebhookEndpointStore } from "./contracts.js";
 
 function isNodeError(err: unknown): err is NodeJS.ErrnoException {
@@ -25,9 +29,14 @@ function isAlreadyPresent(err: unknown): boolean {
 
 export class FileWebhookEndpointStore implements WebhookEndpointStore {
   private readonly directory: string;
+  private readonly registry: SchemaMigrationRegistry<WebhookEndpoint>;
 
-  constructor(directory: string) {
+  constructor(
+    directory: string,
+    registry: SchemaMigrationRegistry<WebhookEndpoint> = webhookEndpointSchemaRegistry as SchemaMigrationRegistry<WebhookEndpoint>,
+  ) {
     this.directory = directory;
+    this.registry = registry;
   }
 
   private pathFor(id: string): string {
@@ -46,9 +55,15 @@ export class FileWebhookEndpointStore implements WebhookEndpointStore {
   }
 
   async get(id: string): Promise<WebhookEndpoint | undefined> {
+    const path = this.pathFor(id);
     try {
-      const raw = await readFile(this.pathFor(id), "utf8");
-      return JSON.parse(raw) as WebhookEndpoint;
+      const raw = await readFile(path, "utf8");
+      const parsed = JSON.parse(raw) as Record<string, unknown>;
+      const upgraded = this.registry.upgrade(parsed);
+      if (upgraded.migrated) {
+        await this.writeJson(path, upgraded.record);
+      }
+      return upgraded.record;
     } catch (err) {
       if (isNotFound(err)) {
         return undefined;
@@ -83,8 +98,9 @@ export class FileWebhookEndpointStore implements WebhookEndpointStore {
   }
 
   async create(endpoint: WebhookEndpoint): Promise<boolean> {
+    const stamped = this.registry.stamp(endpoint);
     await mkdir(this.directory, { recursive: true });
-    const path = this.pathFor(endpoint.id);
+    const path = this.pathFor(stamped.id);
     let handle: Awaited<ReturnType<typeof open>>;
     try {
       handle = await open(path, "wx");
@@ -96,7 +112,7 @@ export class FileWebhookEndpointStore implements WebhookEndpointStore {
     }
 
     try {
-      await handle.writeFile(JSON.stringify(endpoint, null, 2), "utf8");
+      await handle.writeFile(JSON.stringify(stamped, null, 2), "utf8");
     } catch (err) {
       await handle.close().catch(() => undefined);
       await unlink(path).catch(() => undefined);
@@ -107,8 +123,9 @@ export class FileWebhookEndpointStore implements WebhookEndpointStore {
   }
 
   async put(endpoint: WebhookEndpoint): Promise<void> {
+    const stamped = this.registry.stamp(endpoint);
     await mkdir(this.directory, { recursive: true });
-    await this.writeJson(this.pathFor(endpoint.id), endpoint);
+    await this.writeJson(this.pathFor(stamped.id), stamped);
   }
 
   async delete(id: string): Promise<void> {

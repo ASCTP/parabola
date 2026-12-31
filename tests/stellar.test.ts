@@ -12,6 +12,8 @@ import {
   mintAndForwardOnStellar,
   approveUsdcOnStellar,
   checkStellarRecipientReady,
+  getStellarUsdcAllowance,
+  getStellarUsdcBalance,
 } from "../src/chains/stellar.js";
 import { STELLAR_TESTNET } from "../src/constants.js";
 import { stellarAddressToBytes32 } from "../src/utils/encoding.js";
@@ -279,5 +281,68 @@ describe("mintAndForwardOnStellar (CctpForwarder.mint_and_forward)", () => {
       STELLAR_TESTNET.cctpForwarder,
     );
     expect(callSpy.mock.calls[0]?.[0]).toBe("mint_and_forward");
+  });
+});
+
+describe("Stellar read-only USDC queries", () => {
+  it("reads Stellar USDC balance via Soroban simulation without signing", async () => {
+    const address = Keypair.random().publicKey();
+    vi.spyOn(rpc.Server.prototype, "getAccount").mockResolvedValue(
+      new Account(address, "1"),
+    );
+    vi.spyOn(rpc.Server.prototype, "simulateTransaction").mockResolvedValue({
+      transactionData: {},
+      result: { retval: nativeToScVal(250_000_000n, { type: "i128" }) },
+    } as any);
+
+    const balance = await getStellarUsdcBalance(address, "testnet");
+
+    expect(balance).toBe(250_000_000n);
+  });
+
+  it("throws clear errors when Stellar source account is missing or lacks a USDC trustline", async () => {
+    const address = Keypair.random().publicKey();
+    vi.spyOn(rpc.Server.prototype, "getAccount").mockRejectedValueOnce(
+      new Error("Account not found"),
+    );
+    await expect(getStellarUsdcBalance(address, "testnet")).rejects.toThrow(
+      /does not exist yet/,
+    );
+
+    vi.spyOn(rpc.Server.prototype, "getAccount").mockResolvedValue(
+      new Account(address, "1"),
+    );
+    vi.spyOn(rpc.Server.prototype, "simulateTransaction").mockResolvedValueOnce(
+      {
+        error: 'HostError: ... "trustline entry is missing for account" ...',
+      } as any,
+    );
+    await expect(getStellarUsdcBalance(address, "testnet")).rejects.toThrow(
+      /no USDC trustline/,
+    );
+
+    vi.spyOn(rpc.Server.prototype, "simulateTransaction").mockResolvedValueOnce(
+      {
+        error: "HostError: unexpected failure",
+      } as any,
+    );
+    await expect(getStellarUsdcBalance(address, "testnet")).rejects.toThrow(
+      /Failed to read Stellar USDC balance/,
+    );
+  });
+
+  it("reads Stellar USDC allowance for TokenMessengerMinter without signing", async () => {
+    const owner = Keypair.random().publicKey();
+    vi.spyOn(rpc.Server.prototype, "getAccount").mockResolvedValue(
+      new Account(owner, "1"),
+    );
+    vi.spyOn(rpc.Server.prototype, "simulateTransaction").mockResolvedValue({
+      transactionData: {},
+      result: { retval: nativeToScVal(100_000_000n, { type: "i128" }) },
+    } as any);
+
+    const allowance = await getStellarUsdcAllowance(owner, "testnet");
+
+    expect(allowance).toBe(100_000_000n);
   });
 });

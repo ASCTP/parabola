@@ -1,7 +1,10 @@
 import { describe, it, expect } from "vitest";
+import { MemoryTransferStore } from "../src/execution/memory-store.js";
+import { createSettlementRuntime } from "../src/runtime.js";
 import type {
   ArcSigner,
   CompleteMintParams,
+  SimulateTransferParams,
   StellarSigner,
   TransferParams,
 } from "../src/types.js";
@@ -202,5 +205,62 @@ describe("completeMint direction and signer", () => {
     };
 
     expect(wrong.to).toBe("arc");
+  });
+});
+
+describe("runtime event subscription types", () => {
+  it("accepts known event names and rejects unknown ones", () => {
+    const runtime = createSettlementRuntime(new MemoryTransferStore());
+
+    runtime.on("transfer.minted", (event) => {
+      expect(event.type).toBeTypeOf("string");
+      expect(event.data.idempotencyKey).toBeTypeOf("string");
+    });
+    runtime.once("transfer.updated", () => {});
+    runtime.off("transfer.pending", () => {});
+
+    // @ts-expect-error unknown event names are rejected by the typed emitter
+    runtime.on("transfer.unknown", () => {});
+
+    expect(runtime.on).toBeTypeOf("function");
+  });
+});
+
+describe("simulateTransfer params", () => {
+  it("accepts TransferParams directly and also allows omitting signer", () => {
+    const fullTransfer: TransferParams = {
+      from: "arc",
+      to: "stellar",
+      amount: "10",
+      recipient: STELLAR_ACCOUNT,
+      speed: "fast",
+      signer: arcSigner,
+      options: { destinationSigner: keypairSigner },
+    };
+    const fromTransfer: SimulateTransferParams = fullTransfer;
+    const withoutSigner: SimulateTransferParams = {
+      from: "arc",
+      to: "stellar",
+      amount: "10",
+      recipient: STELLAR_ACCOUNT,
+      speed: "standard",
+      sourceAddress: EVM_ACCOUNT,
+    };
+
+    expect([fromTransfer.from, withoutSigner.from]).toEqual(["arc", "arc"]);
+  });
+
+  it("rejects a mismatched signer on simulateTransfer", () => {
+    // @ts-expect-error an Arc-sourced simulation cannot use a StellarSigner
+    const wrong: SimulateTransferParams = {
+      from: "arc",
+      to: "stellar",
+      amount: "10",
+      recipient: STELLAR_ACCOUNT,
+      speed: "standard",
+      signer: keypairSigner,
+    };
+
+    expect(wrong.from).toBe("arc");
   });
 });

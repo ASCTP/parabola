@@ -5,6 +5,8 @@ import type {
   CompleteMintResult,
   ResolveBurnParams,
   ResolvedBurn,
+  SimulateTransferParams,
+  SimulateTransferReport,
   TransferParams,
   TransferResult,
 } from "./types.js";
@@ -48,4 +50,17 @@ export function completeMint(
   params: CompleteMintParams,
 ): Promise<CompleteMintResult> {
   return kernel.completeMint(params);
+}
+
+/**
+ * Runs every pre-flight check for a transfer without signing or broadcasting anything:
+ * route support, Iris reachability, fee and finality mode, source USDC balance against
+ * amount plus fee, source USDC allowance and whether approval would be needed,
+ * destination recipient readiness, and destination signer availability for single-call
+ * completion.
+ */
+export function simulateTransfer(
+  params: SimulateTransferParams,
+): Promise<SimulateTransferReport> {
+  return kernel.simulateTransfer(params);
 }
