@@ -102,6 +102,20 @@ export interface WebhookDeliveryStore {
   create(delivery: WebhookDelivery): Promise<boolean>;
   put(delivery: WebhookDelivery): Promise<void>;
   delete(id: string): Promise<void>;
+  /**
+   * Optional. Atomically marks up to `limit` due deliveries `delivering`,
+   * leased to `owner` for `leaseMs`, and returns them in due order. A
+   * delivery whose lease has expired is due again. Stores that implement it
+   * let several dispatchers share one queue without attempting a delivery
+   * twice at once; `WebhookDispatcher` uses it when present and `listDue`
+   * otherwise. Writing the delivery back with `put` ends the lease.
+   */
+  claimDue?(
+    now: number,
+    limit: number,
+    owner: string,
+    leaseMs: number,
+  ): Promise<WebhookDelivery[]>;
 }
 
 export interface WebhookHttpResponse {

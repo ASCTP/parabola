@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   appendAttemptLog,
   DEFAULT_MAX_ATTEMPT_LOG_ENTRIES,
@@ -55,6 +56,7 @@ const DEFAULT_MAX_ATTEMPTS = 5;
 const DEFAULT_BASE_DELAY_MS = 1_000;
 const DEFAULT_MAX_DELAY_MS = 60_000;
 const DEFAULT_BATCH_SIZE = 100;
+const DEFAULT_CLAIM_LEASE_MS = 300_000;
 const DEFAULT_CONCURRENCY = 1;
 const DEFAULT_ADAPTIVE_FAILURE_THRESHOLD = 3;
 const DEFAULT_USER_AGENT = "parabola-webhooks/0.4";
@@ -97,6 +99,15 @@ export interface WebhookDispatcherOptions {
   auditLog?: AuditLog;
   /** Default actor for audit entries when `redeliver` is called without one. */
   actor?: string;
+  /**
+   * How long a delivery claimed through the store's `claimDue` stays leased
+   * to this dispatcher (default 5 minutes). A delivery not finished in time
+   * is claimed again by another dispatcher, so this must exceed `timeoutMs`.
+   * Ignored for stores without `claimDue`.
+   */
+  claimLeaseMs?: number;
+  /** Lease owner used with `claimDue` (default: a random id per dispatcher). */
+  claimOwner?: string;
 }
 
 export interface WebhookDeliveryResult {
@@ -325,6 +336,8 @@ export class WebhookDispatcher {
   private readonly userAgent: string;
   private readonly auditLog?: AuditLog;
   private readonly actor?: string;
+  private readonly claimLeaseMs: number;
+  private readonly claimOwner: string;
   private readonly endpointSendTimestamps = new Map<string, number[]>();
   private readonly endpointFailureCount = new Map<string, number>();
   private readonly endpointCooldownUntil = new Map<string, number>();
@@ -408,6 +421,17 @@ export class WebhookDispatcher {
     }
     assertPositiveInteger("maxAttemptLogEntries", this.maxAttemptLogEntries);
     assertPositiveInteger("maxResponseBodyChars", this.maxResponseBodyChars);
+    this.claimLeaseMs = options.claimLeaseMs ?? DEFAULT_CLAIM_LEASE_MS;
+    this.claimOwner = options.claimOwner ?? `dispatcher-${randomUUID()}`;
+    if (this.store.claimDue) {
+      assertPositiveInteger("claimLeaseMs", this.claimLeaseMs);
+      if (this.claimLeaseMs <= this.timeoutMs) {
+        throw new RangeError("claimLeaseMs must be greater than timeoutMs");
+      }
+      if (this.claimOwner.trim() === "") {
+        throw new RangeError("claimOwner must not be empty");
+      }
+    }
 
     this.transports = resolveTransports(
       options,
@@ -665,7 +689,12 @@ export class WebhookDispatcher {
 
   private async runDispatch(now: number): Promise<WebhookDispatchResult> {
     const startedAt = this.now();
-    const due = await this.store.listDue(now, this.batchSize);
+    // A store with claimDue hands each delivery to one dispatcher at a time.
+    const claimDue = this.store.claimDue?.bind(this.store);
+    const due = claimDue
+      ? await claimDue(now, this.batchSize, this.claimOwner, this.claimLeaseMs)
+      : await this.store.listDue(now, this.batchSize);
+    const throttled: WebhookDelivery[] = [];
 
     const queueDepth = new Map<string, number>();
     for (const delivery of due) {
@@ -691,7 +720,7 @@ export class WebhookDispatcher {
         const candidate = pending[i] as WebhookDelivery;
         const ep = candidate.endpointId;
         if (this.isInAdaptiveCooldown(ep, currentNow)) {
-          pending.splice(i, 1);
+          throttled.push(...pending.splice(i, 1));
           i -= 1;
           this.metrics?.counter("parabola_webhook_throttled_total", 1, {
             endpoint_id: ep,
@@ -700,7 +729,7 @@ export class WebhookDispatcher {
           continue;
         }
         if (this.isRateLimited(ep, currentNow)) {
-          pending.splice(i, 1);
+          throttled.push(...pending.splice(i, 1));
           i -= 1;
           this.metrics?.counter("parabola_webhook_throttled_total", 1, {
             endpoint_id: ep,
@@ -730,7 +759,7 @@ export class WebhookDispatcher {
         this.metrics?.gauge("parabola_webhook_in_flight", this.inFlightCount);
 
         let task: Promise<void>;
-        task = this.deliver(delivery)
+        task = this.deliver(delivery, claimDue !== undefined)
           .then((result) => {
             deliveries.push(result);
           })
@@ -757,6 +786,14 @@ export class WebhookDispatcher {
       await Promise.race(running);
     }
 
+    // Throttled deliveries stay due; hand claimed ones back so they are not
+    // held until their lease runs out.
+    if (claimDue) {
+      for (const delivery of throttled) {
+        await this.store.put({ ...delivery, status: "pending" });
+      }
+    }
+
     return {
       startedAt,
       finishedAt: this.now(),
@@ -766,6 +803,7 @@ export class WebhookDispatcher {
 
   private async deliver(
     delivery: WebhookDelivery,
+    claimed = false,
   ): Promise<WebhookDeliveryResult> {
     const endpoint = await this.endpointFor(delivery.endpointId);
     if (!endpoint || endpoint.enabled === false) {
@@ -793,7 +831,8 @@ export class WebhookDispatcher {
       return this.resultFor(delivery);
     }
 
-    if (delivery.status !== "pending") {
+    // A delivery claimed through claimDue is already marked delivering.
+    if (delivery.status !== (claimed ? "delivering" : "pending")) {
       return this.resultFor(delivery);
     }
 
