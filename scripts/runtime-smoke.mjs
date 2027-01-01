@@ -21,6 +21,7 @@ export const REQUIRED_ENTRY_POINTS = [
   "@asctp/parabola/webhooks",
   "@asctp/parabola/postgres",
   "@asctp/parabola/redis",
+  "@asctp/parabola/sqlite",
 ];
 
 function detectRuntime() {
@@ -52,6 +53,7 @@ export async function runRuntimeSmoke() {
     webhooks,
     postgres,
     redis,
+    sqlite,
   ] = await Promise.all(
     REQUIRED_ENTRY_POINTS.map((specifier) => import(specifier)),
   );
@@ -114,6 +116,12 @@ export async function runRuntimeSmoke() {
     "function",
     "postgres.PostgresTransferStore",
   );
+  assert.equal(
+    typeof sqlite.SqliteTransferStore,
+    "function",
+    "sqlite.SqliteTransferStore",
+  );
+  assert.equal(typeof sqlite.migrateSqlite, "function", "sqlite.migrateSqlite");
   assert.equal(
     typeof redis.RedisTransferStore,
     "function",
