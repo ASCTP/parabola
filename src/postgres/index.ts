@@ -12,4 +12,5 @@ export {
   POSTGRES_SCHEMA_VERSION,
   type PostgresMigrationResult,
 } from "./migrations.js";
+export { PostgresIndexerCursorStore } from "./cursor-store.js";
 export { PostgresTransferStore } from "./transfer-store.js";

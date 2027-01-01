@@ -71,11 +71,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - name: Install pg driver in temporary directory for integration test
         run: npm install --no-save --prefix /tmp/pg-driver pg
-      - name: Run PostgreSQL transfer store suite
+      - name: Run PostgreSQL store suites
         env:
           DATABASE_URL: postgres://postgres:postgres@localhost:5432/parabola_test
           NODE_PATH: /tmp/pg-driver/node_modules
-        run: pnpm vitest run tests/postgres/transfer-store.test.ts
+        run: pnpm vitest run tests/postgres
 
   runtime-smoke:
     name: Runtime Smoke (${{ matrix.runtime }})
