@@ -1,3 +1,4 @@
+import { CctpMessageDecodeError } from "../errors.js";
 import { decodeStellarForwardHook } from "./encoding.js";
 
 /**
@@ -99,7 +100,9 @@ export interface CctpBurnMessage {
 function hexToBuffer(hex: string): Buffer {
   const clean = hex.startsWith("0x") ? hex.slice(2) : hex;
   if (clean.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(clean)) {
-    throw new Error(`Not a valid hex string: ${hex}`);
+    throw new CctpMessageDecodeError(
+      `Not a valid hex string: ${hex.length > 80 ? `${hex.slice(0, 80)}...` : hex}`,
+    );
   }
   return Buffer.from(clean, "hex");
 }
@@ -116,7 +119,7 @@ function readBytes32(raw: Buffer, offset: number): `0x${string}` {
 export function decodeCctpBurnBody(body: string): CctpBurnBody {
   const raw = hexToBuffer(body);
   if (raw.length < V2_BURN_BODY_MINIMUM_LENGTH) {
-    throw new Error(
+    throw new CctpMessageDecodeError(
       `CCTP burn body is ${raw.length} bytes, shorter than the ${V2_BURN_BODY_MINIMUM_LENGTH}-byte V2 burn body minimum`,
     );
   }
@@ -153,7 +156,7 @@ export function decodeCctpBurnBody(body: string): CctpBurnBody {
 export function decodeCctpMessage(message: string): CctpBurnMessage {
   const raw = hexToBuffer(message);
   if (raw.length < V2_BURN_MESSAGE_MINIMUM_LENGTH) {
-    throw new Error(
+    throw new CctpMessageDecodeError(
       `CCTP message is ${raw.length} bytes, shorter than the ${V2_BURN_MESSAGE_MINIMUM_LENGTH}-byte V2 burn message minimum`,
     );
   }

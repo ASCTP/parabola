@@ -1,0 +1,104 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Parabola Operations API",
+    "version": "0.5.0",
+    "description": "HTTP operations and health probe endpoints for Parabola API and remote store servers."
+  },
+  "paths": {
+    "/health": {
+      "get": {
+        "summary": "Legacy health endpoint",
+        "description": "Backward-compatible unauthenticated health check.",
+        "responses": {
+          "200": {
+            "description": "Process is up",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": { "type": "string", "const": "ok" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/livez": {
+      "get": {
+        "summary": "Liveness probe",
+        "description": "Unauthenticated Kubernetes-style liveness probe confirming event-loop responsiveness.",
+        "responses": {
+          "200": {
+            "description": "Event loop is responsive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["status"],
+                  "properties": {
+                    "status": { "type": "string", "const": "ok" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/readyz": {
+      "get": {
+        "summary": "Readiness probe",
+        "description": "Unauthenticated Kubernetes-style readiness probe checking configured dependencies (store, RPCs, Iris API, indexer freshness, and custom checks) with caching and per-check timeouts.",
+        "responses": {
+          "200": {
+            "description": "All required dependency checks passed",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ReadinessReport" }
+              }
+            }
+          },
+          "503": {
+            "description": "One or more required dependency checks failed or timed out",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ReadinessReport" }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "ReadinessCheckResult": {
+        "type": "object",
+        "required": ["name", "ok", "required", "durationMs"],
+        "properties": {
+          "name": { "type": "string" },
+          "ok": { "type": "boolean" },
+          "required": { "type": "boolean" },
+          "durationMs": { "type": "number" },
+          "reason": { "type": "string" }
+        }
+      },
+      "ReadinessReport": {
+        "type": "object",
+        "required": ["status", "checks"],
+        "properties": {
+          "status": { "type": "string", "enum": ["ok", "not_ready"] },
+          "checks": {
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/ReadinessCheckResult" }
+          }
+        }
+      }
+    }
+  }
+}

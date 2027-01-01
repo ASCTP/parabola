@@ -1,3 +1,4 @@
+import { runWebhookEndpointStoreSuite } from "../../src/conformance/stores.js";
 import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +11,7 @@ function endpoint(
   overrides: Partial<WebhookEndpoint> = {},
 ): WebhookEndpoint {
   return {
+    schemaVersion: 1,
     id,
     url: `https://example.com/${id}`,
     secret: `secret_${id}`,
@@ -103,3 +105,9 @@ describe("file webhook endpoint store", () => {
     ).toEqual(["a", "b"]);
   });
 });
+
+runWebhookEndpointStoreSuite(
+  "FileWebhookEndpointStore",
+  () => new FileWebhookEndpointStore(directory),
+  { describe, it, expect },
+);

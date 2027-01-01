@@ -113,11 +113,11 @@ try {
 
 The Stellar recipient check `transfer()` performs is built into `completeMint()` as well, and it reads the account out of the burn message's forward hook rather than accepting a recipient argument. A relayer therefore cannot accidentally preflight a different account than the one that gets paid.
 
-### Idempotency is yours to enforce at the raw SDK layer
+### Preflight already-minted check and idempotency
 
-Nothing in the stateless root SDK dedupes, and `completeMint()` will submit again for a burn that was already minted. The chain rejects the re-used CCTP message, so no funds move, but you pay gas to learn that.
+Before submitting a destination mint, `completeMint()` and `transfer()` read the destination `MessageTransmitterV2` used-nonce state (`usedNonces` on Arc, `is_nonce_used` on Stellar). If the message was already completed, no destination transaction is submitted and `AlreadyMintedError` is thrown carrying `burnTxHash` and (when found in recent logs/events) `mintTxHash`. Pass `options.treatAlreadyMintedAsSuccess: true` to `completeMint()` to treat an already-minted message as a successful idempotent result.
 
-Keep a ledger keyed on `(burn hash, network)` and return the recorded mint transaction hash for a repeated request instead of resubmitting. A relayer is precisely the caller that retries, so this is a required component rather than a nicety.
+Keeping a ledger keyed on `(burn hash, network)` is still recommended for relayers so repeat requests return the recorded mint transaction hash immediately without extra RPC reads.
 
 The durable runtime at `@asctp/parabola/runtime` adds idempotency keys, leases, persisted progress, evidence reconciliation, and cursor-backed indexing around the same kernel. If your service can adopt a `TransferStore`, start there instead of rebuilding that ledger. See [README.md's durable execution section](README.md#durable-execution-and-indexing) and [ARCHITECTURE.md](ARCHITECTURE.md#durable-execution).
 
@@ -157,7 +157,43 @@ Every client calls the same server, so lease claims, renewals, and releases shar
 
 ## Delivering transfer events to your own systems
 
-`@asctp/parabola/webhooks` is the outbound counterpart to the operations API. It signs a JSON event with HMAC-SHA256, retries transient failures, and leaves replay protection to the receiver. It does not watch the store for changes. After an execution or reconciliation step, map the stored record with `transferWebhookEvent()` and call `enqueue()`.
+There are three places to observe transfer changes in Parabola. They share the same
+`TransferWebhookEvent` payload shape, but differ in transport, durability, and who the
+consumer is:
+
+| Surface | How it is consumed | Delivery model | Best for |
+| --- | --- | --- | --- |
+| In-process events | `runtime.on()`, `once()`, `off()` | Awaited per transfer; ordered per transfer; no retries after the process exits | An application embedding the runtime that wants to update its own database or UI |
+| Webhooks | `WebhookDispatcher` with signed HTTP requests | At least once over HTTP, with retries, replay protection, and a delivery store | Another service or external system behind an HTTP endpoint |
+| Event stream | `SettlementLogger` records (`JsonLogger`, or your own logger) | Structured log records emitted as work happens; no replay or acknowledgement | Shipping events to a log, metrics, or audit pipeline you already run |
+
+In-process subscriptions are the lightest option when the code that updates your state
+lives in the same process as the runtime:
+
+```typescript
+runtime.on("transfer.minted", async (event) => {
+  await database.markMinted(event.data.idempotencyKey, event.data.mintTxHash);
+});
+runtime.once("transfer.failed", async (event) => {
+  await alerts.notify(event.data);
+});
+```
+
+`on()` and `once()` are typed by event name, so an unknown event name is a compile error.
+Events are emitted by the executor, reconciler, and indexers. Each handler is awaited
+sequentially for one transfer, while handlers for different transfers run in parallel.
+A throwing or slow handler is isolated: it is logged as `transfer.event.handler_failed`
+and passed to the configured `errorReporter` instead of failing the transfer or blocking
+the remaining handlers. Configure `handlerTimeoutMs` on `createSettlementRuntime` to cap
+a slow handler (5000 ms by default). Subscriptions are process-local and disappear on
+restart, so persist anything you need to keep before returning from a handler.
+
+The structured event stream through `SettlementLogger` is the observability counterpart:
+it records runtime, worker, API, and webhook activity as log entries, including
+in-process handler failures, without delivering to an external endpoint. Use it for
+auditing and alerting; use webhooks when a remote system needs its own copy with retries.
+
+`@asctp/parabola/webhooks` is the outbound counterpart to the operations API. It signs a JSON event with HMAC-SHA256, retries transient failures, and leaves replay protection to the receiver. It does not watch the store for changes. After an execution or reconciliation step, map the stored record with `transferWebhookEvent()` and call `enqueue()`, or call `enqueue(event)` from an in-process subscription to forward each event.
 
 ```typescript
 import {
@@ -192,6 +228,8 @@ await dispatcher.dispatchDue();
 ```
 
 Treat delivery as at least once. Verify `x-parabola-signature` against the raw request body before parsing it, reject timestamps outside your tolerance, then pass the event id to `WebhookReplayGuard` or your own durable dedupe table. The timestamp window blocks old captures. The event id blocks a replay inside the window. A process-local replay guard is enough for one receiver process. Multiple receiver processes need a shared dedupe store.
+
+**Webhook payload change:** `event.data` carries the stored transfer record, including `schemaVersion`, `metadata`, and `tags` when supplied on `TransferParams`. Metadata and tags are stored in the transfer store and sent to webhook receivers; they are never placed on chain. Treat metadata and tags as visible to anyone who can read the store or receives webhooks, and reject strict payload validators that do not allow these additive fields. New records use `schemaVersion: 2`; legacy records are upgraded on read by `migrateTransferRecord()`.
 
 `FileWebhookEndpointStore` and `FileWebhookDeliveryStore` coordinate one host, like the other file stores. For more than one dispatcher process, use shared `WebhookEndpointStore` and `WebhookDeliveryStore` implementations. Endpoints are read on each enqueue and delivery, so manager changes apply without rebuilding the dispatcher. `dispatchDue()` sends one batch of due deliveries, so run it on a timer or at the end of your worker cycle. Failed deliveries stay in the store for inspection. Use `listFailed()` to read them and `redeliver(id)` to reset one to pending with a fresh attempt budget, then call `dispatchDue()` again.
 
@@ -240,5 +278,44 @@ No user-key custody at all, ever -> Pattern B. Already have an operational walle
 ready to sign -> Pattern A is simpler, one fewer moving part. Nothing stops a single application
 from using both for different flows (e.g. Pattern A for automated payouts, Pattern B for
 user-initiated transfers).
+
+## Health, liveness, and readiness probes
+
+Both `createApiServer` and `createStoreServer` expose three unauthenticated operational endpoints (documented in [`docs/openapi.json`](docs/openapi.json)):
+
+- `GET /health` returns the backward-compatible basic status check (`200 { "status": "ok" }`).
+- `GET /livez` is a liveness probe verifying Node.js event-loop responsiveness (`200 { "status": "ok" }`). Point Kubernetes `livenessProbe` here so transient dependency outages do not restart healthy processes.
+- `GET /readyz` is a readiness probe running the default store check plus any configured `readinessChecks` (e.g., `createRpcReadinessCheck`, `createIrisReadinessCheck`, `createIndexerFreshnessCheck`, or custom checks). Returns `200` when all required checks pass and `503` when any required check fails or times out. Results are cached (`readinessCacheTtlMs`, default `2000ms`), never expose credentials or raw URLs, and emit `parabola_probe_check_ok` and `parabola_probe_check_duration_ms` gauges.
+## Error reporting and context scrubbing
+
+Pass an `errorReporter` (`ErrorReporter` from `@asctp/parabola/observability`) to `createSettlementRuntime`, `createIndexerWorker`, `createApiServer`, `createStoreServer`, or `WebhookDispatcher` to forward unexpected exceptions without leaking secrets. Expected typed errors (such as `TransferConflictError`, `TransferNotFoundError`, or `AttestationNotReadyError`) are not reported; unexpected exceptions and persistence/state-machine failures are reported once with scrubbed `transferKey`, `component`, `phase`, and `traceId` context.
+
+Example Sentry-style adapter:
+
+```typescript
+import type { ErrorReporter } from "@asctp/parabola/observability";
+
+export function createSentryErrorReporter(sentry: {
+  captureException(
+    error: unknown,
+    hint?: { tags?: Record<string, string>; extra?: Record<string, unknown> },
+  ): void;
+}): ErrorReporter {
+  return {
+    captureException(error, context) {
+      const tags: Record<string, string> = { component: context.component };
+      if (context.phase) tags.phase = context.phase;
+      if (context.traceId) tags.trace_id = context.traceId;
+      sentry.captureException(error, {
+        tags,
+        extra: {
+          transferKey: context.transferKey,
+          ...context.extra,
+        },
+      });
+    },
+  };
+}
+```
 
 If Parabola is useful to you, consider starring the [ASCTP/parabola](https://github.com/ASCTP/parabola) repository.
