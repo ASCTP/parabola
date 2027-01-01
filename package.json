@@ -85,6 +85,11 @@
       "types": "./dist/redis/index.d.ts",
       "import": "./dist/redis/index.js",
       "require": "./dist/redis/index.cjs"
+    },
+    "./sqlite": {
+      "types": "./dist/sqlite/index.d.ts",
+      "import": "./dist/sqlite/index.js",
+      "require": "./dist/sqlite/index.cjs"
     }
   },
   "files": [

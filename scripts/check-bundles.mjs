@@ -47,6 +47,7 @@ const entrypoints = [
   },
   { name: "webhooks", source: "src/webhooks/index.ts", subpath: "./webhooks" },
   { name: "redis", source: "src/redis/index.ts", subpath: "./redis" },
+  { name: "sqlite", source: "src/sqlite/index.ts", subpath: "./sqlite" },
   {
     name: "postgres",
     source: "src/postgres/index.ts",
