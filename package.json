@@ -85,6 +85,11 @@
       "types": "./dist/redis/index.d.ts",
       "import": "./dist/redis/index.js",
       "require": "./dist/redis/index.cjs"
+    },
+    "./dynamodb": {
+      "types": "./dist/dynamodb/index.d.ts",
+      "import": "./dist/dynamodb/index.js",
+      "require": "./dist/dynamodb/index.cjs"
     }
   },
   "files": [

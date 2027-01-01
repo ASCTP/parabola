@@ -77,6 +77,31 @@ jobs:
           NODE_PATH: /tmp/pg-driver/node_modules
         run: pnpm vitest run tests/postgres/transfer-store.test.ts
 
+  dynamodb-store:
+    name: DynamoDB Stores (DynamoDB Local)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      dynamodb:
+        image: amazon/dynamodb-local:3.3.2
+        ports:
+          - 8000:8000
+    steps:
+      - uses: actions/checkout@v5
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Install AWS SDK in temporary directory for integration test
+        run: npm install --no-save --prefix /tmp/dynamodb-driver @aws-sdk/client-dynamodb @aws-sdk/lib-dynamodb
+      - name: Run DynamoDB store suites against DynamoDB Local
+        env:
+          DYNAMODB_ENDPOINT: http://localhost:8000
+          NODE_PATH: /tmp/dynamodb-driver/node_modules
+        run: pnpm vitest run tests/dynamodb
+
   runtime-smoke:
     name: Runtime Smoke (${{ matrix.runtime }})
     runs-on: ubuntu-latest

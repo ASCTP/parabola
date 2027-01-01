@@ -12,5 +12,6 @@
   "webhooks": 307200,
   "redis": 307200,
   "postgres": 1635,
+  "dynamodb": 3422,
   "cli": 819200
 }

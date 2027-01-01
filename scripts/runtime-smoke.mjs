@@ -21,6 +21,7 @@ export const REQUIRED_ENTRY_POINTS = [
   "@asctp/parabola/webhooks",
   "@asctp/parabola/postgres",
   "@asctp/parabola/redis",
+  "@asctp/parabola/dynamodb",
 ];
 
 function detectRuntime() {
@@ -52,6 +53,7 @@ export async function runRuntimeSmoke() {
     webhooks,
     postgres,
     redis,
+    dynamodb,
   ] = await Promise.all(
     REQUIRED_ENTRY_POINTS.map((specifier) => import(specifier)),
   );
@@ -113,6 +115,11 @@ export async function runRuntimeSmoke() {
     typeof postgres.PostgresTransferStore,
     "function",
     "postgres.PostgresTransferStore",
+  );
+  assert.equal(
+    typeof dynamodb.DynamoTransferStore,
+    "function",
+    "dynamodb.DynamoTransferStore",
   );
   assert.equal(
     typeof redis.RedisTransferStore,
