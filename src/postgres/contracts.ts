@@ -23,6 +23,10 @@ export interface PostgresStoreOptions {
   leaseTableName?: string;
   /** Table storing schema migration versions (default: `"parabola_schema_migrations"`). */
   migrationsTableName?: string;
+  /** Table storing webhook endpoints (default: `"parabola_webhook_endpoints"`). */
+  webhookEndpointTableName?: string;
+  /** Table storing webhook deliveries (default: `"parabola_webhook_deliveries"`). */
+  webhookDeliveryTableName?: string;
 }
 
 export class PostgresSchemaVersionError extends Error {
@@ -55,6 +59,8 @@ export interface ResolvedPostgresTables {
   readonly transfers: string;
   readonly leases: string;
   readonly migrations: string;
+  readonly webhookEndpoints: string;
+  readonly webhookDeliveries: string;
 }
 
 export function resolvePostgresTables(
@@ -73,11 +79,21 @@ export function resolvePostgresTables(
     options.migrationsTableName ?? "parabola_schema_migrations",
     "migrationsTableName",
   );
+  const webhookEndpointTableName = assertSqlIdentifier(
+    options.webhookEndpointTableName ?? "parabola_webhook_endpoints",
+    "webhookEndpointTableName",
+  );
+  const webhookDeliveryTableName = assertSqlIdentifier(
+    options.webhookDeliveryTableName ?? "parabola_webhook_deliveries",
+    "webhookDeliveryTableName",
+  );
 
   return {
     schema,
     transfers: `"${schema}"."${tableName}"`,
     leases: `"${schema}"."${leaseTableName}"`,
     migrations: `"${schema}"."${migrationsTableName}"`,
+    webhookEndpoints: `"${schema}"."${webhookEndpointTableName}"`,
+    webhookDeliveries: `"${schema}"."${webhookDeliveryTableName}"`,
   };
 }

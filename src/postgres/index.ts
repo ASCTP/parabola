@@ -13,3 +13,7 @@ export {
   type PostgresMigrationResult,
 } from "./migrations.js";
 export { PostgresTransferStore } from "./transfer-store.js";
+export {
+  PostgresWebhookDeliveryStore,
+  PostgresWebhookEndpointStore,
+} from "./webhook-stores.js";
