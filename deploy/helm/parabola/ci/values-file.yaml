@@ -1,0 +1,45 @@
+image:
+  repository: parabola
+  tag: ci
+  pullPolicy: IfNotPresent
+
+store:
+  file:
+    enabled: true
+  postgres:
+    enabled: false
+  remote:
+    enabled: false
+
+api:
+  auth:
+    existingSecret: parabola-api-token
+    tokenKey: token
+  ingress:
+    enabled: true
+    className: nginx
+    hosts:
+      - host: api.parabola.example
+        paths:
+          - path: /
+            pathType: Prefix
+
+worker:
+  arc:
+    enabled: true
+    startBlock: 0
+  stellar:
+    enabled: false
+
+storeServer:
+  auth:
+    existingSecret: parabola-store-token
+    tokenKey: token
+  ingress:
+    enabled: true
+    className: nginx
+    hosts:
+      - host: store.parabola.example
+        paths:
+          - path: /
+            pathType: Prefix
