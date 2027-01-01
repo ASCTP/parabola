@@ -120,4 +120,18 @@ export class RemoteStoreClient {
       clearTimeout(timer);
     }
   }
+
+  async openEventStream(path: string, signal: AbortSignal): Promise<Response> {
+    const headers: Record<string, string> = {
+      accept: "text/event-stream",
+    };
+    if (this.token !== undefined) {
+      headers.authorization = `Bearer ${this.token}`;
+    }
+    return this.fetchImpl(`${this.baseUrl}${path}`, {
+      method: "GET",
+      headers,
+      signal,
+    });
+  }
 }

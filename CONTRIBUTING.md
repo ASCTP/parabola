@@ -51,7 +51,7 @@ Participation in this project is governed by the [Parabola Code of Conduct](CODE
 - Unsolicited refactors of code you did not introduce (if cleanup is needed, open a `[Chore]` issue first)
 - Features that have not been approved in a GitHub Discussion: PRs for unapproved features will be closed without review
 - PRs that bundle multiple unrelated changes: one PR per issue, always
-- New runtime dependencies beyond `viem` and `@stellar/stellar-sdk` without prior discussion, since Parabola is deliberately dependency-light
+- New runtime dependencies beyond `viem` and `@stellar/stellar-sdk` without prior discussion, since Parabola is deliberately dependency-light. Production dependency rules (allowed licenses, banned packages, direct/total dependency limits, approved install scripts, and registry-only resolution) are codified in [`dependency-policy.json`](dependency-policy.json) and enforced in CI via `pnpm check:deps`
 - Support for CCTP V1: out of scope for this SDK
 
 If you are unsure whether a contribution fits, open a GitHub Discussion before writing any code.
@@ -221,9 +221,43 @@ Parabola uses three layers of testing, each catching a different class of bug:
 
 3. **Smoke test (`pnpm smoke`, `scripts/testnet-smoke.mjs`).** Runs a real `transfer()` end-to-end in both directions against a live network: real `depositForBurn`, real Iris attestation polling, real `receiveMessage` / `mint_and_forward`. It defaults to testnet; set `NETWORK=mainnet` to run against mainnet, which moves real USDC and spends real Arc gas. This is the only layer that would catch a bug in the actual burn-attest-mint flow, bundling regressions in `dist/` (it imports the built package, not `src/`), or a live API contract change from Circle. It needs funded keys (on testnet, see `.env.example` and fund via [faucet.circle.com](https://faucet.circle.com)) and takes anywhere from 20 seconds to several minutes per case, so it is **not** run automatically in CI. `pnpm smoke:ops` (`scripts/testnet-ops-smoke.mjs`) uses the same keys and runs one real transfer through the durable runtime backed by a remote store server, then reads it through the HTTP API, replays it from a second client, runs the indexer sync wrappers against live RPC, and delivers a signed webhook to a local receiver. Run both manually before a release, or after changing anything in `src/transfer.ts`, `src/chains/`, or `src/iris/`.
 
+**Fuzz tests (`tests/fuzz/`).** Every decoder that reads bytes from outside the library (the CCTP message and burn body decoders, the Stellar forward hook decoder, and the Stellar burn and mint event decoders) is fuzzed with inputs mutated from real fixtures: flipped bits, truncations, extensions, splices and random bytes. Each must return a value that re-encodes to the same bytes, or throw the library's typed error, and never take longer than 50 ms. `pnpm test` runs them with a short budget and a fixed seed, so they are deterministic. The Fuzz workflow (`.github/workflows/fuzz.yml`) runs them nightly with a two-minute budget per decoder and a fresh seed, prints the seed, and uploads any failing input as an artifact. Replay a run with `FUZZ_SEED=<seed> pnpm vitest run tests/fuzz`; `FUZZ_BUDGET_MS` and `FUZZ_MAX_CASES` lengthen it.
+
 Two checks need no keys. `pnpm check:endpoints` confirms that the Arc and Stellar RPC hosts, the Arc explorer, Horizon, and Circle's Iris fee endpoint still answer with the expected shape on both networks, and `pnpm verify:addresses` confirms every address in `src/constants.ts` has live code. The Canary workflow runs both every six hours and runs the transfer smoke weekly when `ARC_PRIVATE_KEY` and `STELLAR_SECRET_KEY` are set as repository secrets.
 
 You do not need funded Arc or Stellar accounts to work on the SDK day-to-day; layers 1 and 2 cover most contributions. Layer 3 matters most for changes to the transfer/mint/burn flow itself.
+
+### Testing a new store
+
+Import the suites from `@asctp/parabola/conformance`. Each test calls the
+factory for a fresh, empty store. The factory can return a promise. Use your
+runner's teardown hook to close clients and remove temporary data.
+
+```ts
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { runTransferStoreSuite } from "@asctp/parabola/conformance";
+import { MemoryTransferStore } from "@asctp/parabola/execution";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+});
+
+runTransferStoreSuite("my transfer store", () => new MemoryTransferStore(), {
+  describe, it, expect,
+  advanceTime(ms) {
+    const now = Date.now();
+    vi.spyOn(Date, "now").mockReturnValue(now + ms);
+  },
+});
+```
+
+Replace the memory store with your implementation and run
+`pnpm vitest run tests/my-store.test.ts` using the path of your test.
+The transfer suite calls `advanceTime(0)` to freeze the lease clock and
+then advances it in milliseconds. For a remote store, control the server's
+clock. The other suites take just `{ describe, it, expect }` as their third
+argument: `runIndexerCursorStoreSuite`, `runWebhookEndpointStoreSuite` and
+`runWebhookDeliveryStoreSuite`. Keep backend-specific tests alongside them.
 
 ---
 
@@ -392,6 +426,7 @@ pnpm typecheck        # tsc --noEmit
 pnpm test             # vitest
 pnpm test:coverage    # vitest with v8 coverage and the enforced thresholds
 pnpm build            # tsup, emits ESM + CJS + type declarations to dist/
+pnpm check:deps       # checks production dependencies against dependency-policy.json
 node dist/cli-entry.js --help # inspect the operator CLI after a build
 pnpm verify:addresses # confirms src/constants.ts addresses are live on-chain (no funded account needed)
 pnpm smoke            # real end-to-end transfer against a live network (needs funded keys, see Testing Strategy)

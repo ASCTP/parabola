@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Parabola batch payouts</title>
+    <link rel="stylesheet" href="./styles.css" />
+  </head>
+  <body>
+    <main>
+      <h1>Batch payouts</h1>
+      <p class="lede">
+        Upload a CSV, review the validation report, get a second approver, then
+        execute. Every row is simulated before money moves and carries an
+        idempotency key derived from the batch id and row number.
+      </p>
+
+      <section>
+        <h2>1. Upload</h2>
+        <input id="csv" type="file" accept=".csv,text/csv" />
+        <p class="hint">
+          Columns: <code>from,to,amount,recipient,speed[,network]</code>
+        </p>
+      </section>
+
+      <section>
+        <h2>2. Review</h2>
+        <div id="report" class="report">No file uploaded yet.</div>
+      </section>
+
+      <section>
+        <h2>3. Approve</h2>
+        <label>
+          Approver
+          <input id="approver" type="text" placeholder="second@example.com" />
+        </label>
+        <button id="approve" type="button" disabled>Approve batch</button>
+        <p id="approval-status" class="hint"></p>
+      </section>
+
+      <section>
+        <h2>4. Execute</h2>
+        <button id="execute" type="button" disabled>Execute batch</button>
+        <progress id="progress" value="0" max="1"></progress>
+        <p id="progress-label" class="hint"></p>
+      </section>
+
+      <section>
+        <h2>5. Result report</h2>
+        <button id="download" type="button" disabled>
+          Download result report
+        </button>
+      </section>
+    </main>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

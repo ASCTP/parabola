@@ -26,7 +26,8 @@ export const ARC_TESTNET = {
 export const ARC_MAINNET = {
   chainId: 5042,
   rpcUrl: "https://rpc.mainnet.arc.io",
-  // Arc docs list no primary mainnet wss endpoint (only third-party providers). Unused by the SDK.
+  // Arc docs list no primary mainnet wss endpoint (only third-party providers).
+  // Mainnet streaming requires a caller-supplied wsUrl and otherwise falls back to range polling.
   wsUrl: "",
   explorerUrl: "https://explorer.arc.io",
   tokenMessengerV2: "0x28b5a0e9C621a5BadaA536219b3a228C8168cf5d",
@@ -41,9 +42,15 @@ export const STELLAR_TESTNET = {
   networkPassphrase: "Test SDF Network ; September 2015",
   tokenMessengerMinter:
     "CDNG7HXAPBWICI2E3AUBP3YZWZELJLYSB6F5CC7WLDTLTHVM74SLRTHP",
+  messageTransmitter:
+    "CBJ6MTCKKZG73PMDZCJMSFRD7DQEMI4FKDH7CGDSV4W6FHCRBCQAVVJY",
   cctpForwarder: "CA66Q2WFBND6V4UEB7RD4SAXSVIWMD6RA4X3U32ELVFGXV5PJK4T4VSZ",
   usdc: "CBIELTK6YBZJU5UP2WWQEUCYKLPU6AUNZ2BQ4WWFEIE3USCIHMXQDAMA",
   usdcDecimals: 7,
+  // The classic asset behind `usdc`: a trustline names this code and issuer. Its Stellar Asset
+  // Contract id is `usdc` (checked in tests).
+  usdcCode: "USDC",
+  usdcIssuer: "GBBD47IF6LWK7P7MDEVSCWR7DPUWV3NY3DTQEVFL4NAT4AQH3ZLLFLA5",
 } as const;
 
 export const STELLAR_MAINNET = {
@@ -55,9 +62,13 @@ export const STELLAR_MAINNET = {
   networkPassphrase: "Public Global Stellar Network ; September 2015",
   tokenMessengerMinter:
     "CAE2G5Z77UP7GYPYGFOWFGW7C7J6I4YP2AFGSADRKQY62SYUFLPNFTXL",
+  messageTransmitter:
+    "CACMENFFJPJMSDAJQLX4R7K3SFZIW2LJSE3R2UMLGSWHFHS353FVXAZV",
   cctpForwarder: "CBZL2IH7F6BIDAA3WBNXYKIXSATJGMSW7K5P5MJ6STX5RXN47TZJDF5T",
   usdc: "CCW67TSZV3SSS2HXMBQ5JFGCKJNXKZM7UQUWUZPUTHXSTZLEO7SJMI75",
   usdcDecimals: 7,
+  usdcCode: "USDC",
+  usdcIssuer: "GA5ZSEJYB37JRC5AVCIA5MOP4RHTM335X2KGX3IHOJAPP5RE34K4KZVN",
 } as const;
 
 export type ArcConfig = typeof ARC_TESTNET | typeof ARC_MAINNET;
@@ -80,6 +91,9 @@ export const FINALITY_THRESHOLD_FAST = 1000;
 
 export const DEFAULT_POLL_INTERVAL_MS = 3000;
 export const DEFAULT_POLL_TIMEOUT_MS = 300_000;
+
+// Upper bound on a single Iris reattestation POST so a stalled request cannot hang the caller.
+export const REATTESTATION_TIMEOUT_MS = 15_000;
 
 // A Stellar transaction's time bound is fixed at build time, before prepareTransaction's
 // RPC round trip and before signTransaction. Extension wallets such as Freighter add human
