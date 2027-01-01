@@ -7,7 +7,7 @@ import {
   cursorSchemaRegistry,
   type SchemaMigrationRegistry,
 } from "../execution/schema-version.js";
-import { InvalidIndexerCursorError } from "./errors.js";
+import { validateIndexerCursor } from "./cursor-validation.js";
 
 export interface IndexerCursor {
   /** Persisted record schema version. Missing values are treated as version 1. */
@@ -22,27 +22,6 @@ export interface IndexerCursorStore {
   get(stream: string): Promise<IndexerCursor | undefined>;
   put(cursor: IndexerCursor): Promise<void>;
   delete(stream: string): Promise<void>;
-}
-
-const BLOCK_HASH = /^0x[0-9a-fA-F]{64}$/;
-
-function validate(cursor: IndexerCursor): void {
-  if (cursor.stream.trim() === "") {
-    throw new InvalidIndexerCursorError("stream must be a non-empty string");
-  }
-  if (cursor.blockNumber < 0n) {
-    throw new InvalidIndexerCursorError("blockNumber must not be negative");
-  }
-  if (!BLOCK_HASH.test(cursor.blockHash)) {
-    throw new InvalidIndexerCursorError(
-      "blockHash must be a 32-byte hex string",
-    );
-  }
-  if (!Number.isFinite(cursor.updatedAt) || cursor.updatedAt < 0) {
-    throw new InvalidIndexerCursorError(
-      "updatedAt must be a non-negative finite number",
-    );
-  }
 }
 
 function clone(cursor: IndexerCursor): IndexerCursor {
@@ -66,7 +45,7 @@ export class MemoryIndexerCursorStore implements IndexerCursorStore {
   }
 
   async put(cursor: IndexerCursor): Promise<void> {
-    validate(cursor);
+    validateIndexerCursor(cursor);
     this.cursors.set(cursor.stream, clone(cursor));
   }
 
@@ -136,7 +115,7 @@ export class FileIndexerCursorStore implements IndexerCursorStore {
   }
 
   async put(cursor: IndexerCursor): Promise<void> {
-    validate(cursor);
+    validateIndexerCursor(cursor);
     const stored = this.registry.stamp({
       schemaVersion: cursor.schemaVersion ?? CURRENT_SCHEMA_VERSIONS.cursor,
       stream: cursor.stream,

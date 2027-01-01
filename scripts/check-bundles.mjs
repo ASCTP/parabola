@@ -48,6 +48,11 @@ const entrypoints = [
   { name: "webhooks", source: "src/webhooks/index.ts", subpath: "./webhooks" },
   { name: "redis", source: "src/redis/index.ts", subpath: "./redis" },
   {
+    name: "dynamodb",
+    source: "src/dynamodb/index.ts",
+    subpath: "./dynamodb",
+  },
+  {
     name: "postgres",
     source: "src/postgres/index.ts",
     subpath: "./postgres",
