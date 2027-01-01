@@ -23,6 +23,8 @@ export interface PostgresStoreOptions {
   leaseTableName?: string;
   /** Table storing schema migration versions (default: `"parabola_schema_migrations"`). */
   migrationsTableName?: string;
+  /** Table storing indexer cursors (default: `"parabola_indexer_cursors"`). */
+  cursorTableName?: string;
 }
 
 export class PostgresSchemaVersionError extends Error {
@@ -55,6 +57,7 @@ export interface ResolvedPostgresTables {
   readonly transfers: string;
   readonly leases: string;
   readonly migrations: string;
+  readonly cursors: string;
 }
 
 export function resolvePostgresTables(
@@ -73,11 +76,16 @@ export function resolvePostgresTables(
     options.migrationsTableName ?? "parabola_schema_migrations",
     "migrationsTableName",
   );
+  const cursorTableName = assertSqlIdentifier(
+    options.cursorTableName ?? "parabola_indexer_cursors",
+    "cursorTableName",
+  );
 
   return {
     schema,
     transfers: `"${schema}"."${tableName}"`,
     leases: `"${schema}"."${leaseTableName}"`,
     migrations: `"${schema}"."${migrationsTableName}"`,
+    cursors: `"${schema}"."${cursorTableName}"`,
   };
 }

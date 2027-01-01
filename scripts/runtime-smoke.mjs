@@ -115,6 +115,11 @@ export async function runRuntimeSmoke() {
     "postgres.PostgresTransferStore",
   );
   assert.equal(
+    typeof postgres.PostgresIndexerCursorStore,
+    "function",
+    "postgres.PostgresIndexerCursorStore",
+  );
+  assert.equal(
     typeof redis.RedisTransferStore,
     "function",
     "redis.RedisTransferStore",
